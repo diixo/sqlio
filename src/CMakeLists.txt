@@ -5,8 +5,11 @@ add_library(multisqlite
   core/latch.cpp
   core/limits.cpp
   core/status.cpp
+  core/test_points.cpp
   core/version.cpp
   storage/ordered_table.cpp
+  storage/versioned_table.cpp
+  transaction/snapshot_registry.cpp
   vfs/memory_vfs.cpp)
 add_library(multisqlite::multisqlite ALIAS multisqlite)
 
@@ -26,5 +29,11 @@ target_compile_definitions(multisqlite PRIVATE
 # threads library on some systems.
 find_package(Threads REQUIRED)
 target_link_libraries(multisqlite PUBLIC Threads::Threads)
+
+# Test sync points (core/test_points.h) are compiled in only for builds with
+# tests, so release builds of the engine carry no hooks.
+if(MULTISQLITE_TEST_POINTS)
+  target_compile_definitions(multisqlite PUBLIC MULTISQLITE_TEST_POINTS=1)
+endif()
 
 multisqlite_configure_target(multisqlite)

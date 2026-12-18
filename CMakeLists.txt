@@ -19,6 +19,7 @@ endif()
 option(MULTISQLITE_BUILD_TESTS "Build the multisqlite tests" ${multisqlite_is_top_level})
 option(MULTISQLITE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MULTISQLITE_BUILD_FUZZERS "Build libFuzzer targets (Clang or MSVC)" OFF)
+option(MULTISQLITE_TEST_POINTS "Compile test sync points into the engine" ${MULTISQLITE_BUILD_TESTS})
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(ProjectOptions)
