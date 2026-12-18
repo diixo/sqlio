@@ -3,11 +3,15 @@
 #include "core/check.h"
 #include "core/test_points.h"
 
+#include <new>
+
 namespace sqlite_mt {
 namespace {
 
 constexpr Status kConflict(StatusCode::kConflict,
                            "serialization conflict; transaction rolled back");
+constexpr Status kNoMemory(StatusCode::kNoMemory,
+                           "out of memory while committing; transaction rolled back");
 
 }  // namespace
 
@@ -61,7 +65,8 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) {
 }
 
 void TransactionManager::rollback(Transaction& txn) {
-  txn.check_active();
+  if (txn.state_ == Transaction::State::kAborted) return;  // e.g. after a failed commit
+  SQLITE_MT_CHECK(txn.state_ == Transaction::State::kActive, "rollback after commit");
   finish(txn, Transaction::State::kAborted);
 }
 
@@ -73,43 +78,60 @@ Status TransactionManager::commit(Transaction& txn) {
   }
 
   const Timestamp snapshot = txn.snapshot();
+  Status outcome = Status::Ok();
   {
     std::lock_guard<std::mutex> guard(commit_mutex_);
-
-    // Step 1: every read of shared state is still current.
-    for (const Transaction::ReadEntry& read : txn.reads_) {
-      const VersionInfo newest = read.table->newest_accepted(read.key);
-      const bool still_current = read.found
-                                     ? newest.state == VersionState::kLive && newest.cts == read.cts
-                                     : newest.state != VersionState::kLive;
-      if (!still_current) {
-        finish(txn, Transaction::State::kAborted);
-        return kConflict;
-      }
-    }
-
-    // Step 3: no written key changed after the snapshot.
-    for (const auto& table_writes : txn.writes_) {
-      for (const auto& write : table_writes.second) {
-        if (table_writes.first->newest_accepted(write.first).cts > snapshot) {
-          finish(txn, Transaction::State::kAborted);
-          return kConflict;
-        }
-      }
-    }
-
-    // Inside the commit mutex: a handler must not begin a commit itself.
-    SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.validated");
-
-    // Step 5: assign the CTS, install everywhere, then publish.
-    const Timestamp cts = ++commit_counter_;
-    for (const auto& table_writes : txn.writes_) {
-      if (!table_writes.second.empty()) table_writes.first->install(table_writes.second, cts);
-    }
-    snapshots_.publish(cts);  // visible before commit() returns
+    outcome = validate_and_install(txn, snapshot);
   }
-  finish(txn, Transaction::State::kCommitted);
+  // Freeing the read and write sets happens outside the critical section.
+  finish(txn, outcome.ok() ? Transaction::State::kCommitted : Transaction::State::kAborted);
+  return outcome;
+}
+
+// Called with commit_mutex_ held.
+Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snapshot) {
+  // Step 1: every read of shared state is still current.
+  for (const Transaction::ReadEntry& read : txn.reads_) {
+    const VersionInfo newest = read.table->newest_accepted(read.key);
+    const bool still_current = read.found
+                                   ? newest.state == VersionState::kLive && newest.cts == read.cts
+                                   : newest.state != VersionState::kLive;
+    if (!still_current) return kConflict;
+  }
+
+  // Step 3: no written key changed after the snapshot.
+  for (const auto& table_writes : txn.writes_) {
+    for (const auto& write : table_writes.second) {
+      if (table_writes.first->newest_accepted(write.first).cts > snapshot) return kConflict;
+    }
+  }
+
+  // Allocate everything the install needs while failing is still harmless.
+  try {
+    for (const auto& table_writes : txn.writes_) {
+      if (!table_writes.second.empty()) table_writes.first->prepare_install(table_writes.second);
+    }
+  } catch (const std::bad_alloc&) {
+    return kNoMemory;
+  }
+
+  // Inside the commit mutex: a handler must not begin a commit itself.
+  SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.validated");
+
+  install_and_publish(txn);
   return Status::Ok();
+}
+
+// Step 5. Cannot fail: a half-installed commit must never exist, because a
+// later commit's publish would make it visible.
+void TransactionManager::install_and_publish(Transaction& txn) noexcept {
+  const Timestamp cts = ++commit_counter_;
+  for (auto& table_writes : txn.writes_) {
+    if (!table_writes.second.empty()) {
+      table_writes.first->install_prepared(std::move(table_writes.second), cts);
+    }
+  }
+  snapshots_.publish(cts);  // visible before commit() returns
 }
 
 }  // namespace sqlite_mt

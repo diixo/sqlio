@@ -83,9 +83,22 @@ class VersionedTable {
   // but not yet visible to new snapshots.
   VersionInfo newest_accepted(std::string_view key) const;
 
-  // Installs every staged write as a new version with commit timestamp
-  // `cts`. `cts` must be greater than the CTS of every existing version of
-  // each key (commits are installed in CTS order).
+  // Installing a commit is split so that nothing can fail once a commit
+  // timestamp is assigned (a half-installed commit would later become
+  // visible):
+  // - prepare_install() allocates everything installing `writes` needs (a
+  //   chain per key, room for one more version). It may throw
+  //   std::bad_alloc; the table then only holds unused capacity.
+  // - install_prepared(writes, cts) moves the values in and cannot fail.
+  //   `cts` must be greater than the CTS of every existing version of each
+  //   key (commits are installed in CTS order), and nothing else may change
+  //   the table between the two calls (both run inside the commit critical
+  //   section; garbage collection must not shrink chains concurrently).
+  void prepare_install(const StagedWrites& writes);
+  void install_prepared(StagedWrites&& writes, Timestamp cts) noexcept;
+
+  // prepare_install + install_prepared with a copy of `writes`; for tests and simple
+  // callers outside a commit.
   void install(const StagedWrites& writes, Timestamp cts);
 
   // Number of versions kept for `key`; for tests and diagnostics.

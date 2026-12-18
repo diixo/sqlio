@@ -39,7 +39,7 @@ Snapshot SnapshotRegistry::take() {
   return Snapshot(this, visible_);
 }
 
-void SnapshotRegistry::publish(Timestamp ts) {
+void SnapshotRegistry::publish(Timestamp ts) noexcept {
   std::lock_guard<std::mutex> guard(mutex_);
   SQLITE_MT_CHECK(ts > visible_, "visible_ts must increase");
   visible_ = ts;

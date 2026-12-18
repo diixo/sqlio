@@ -88,20 +88,39 @@ VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
   return info;
 }
 
-void VersionedTable::install(const StagedWrites& writes, Timestamp cts) {
+void VersionedTable::prepare_install(const StagedWrites& writes) {
+  SQLITE_MT_TEST_POINT("storage.versioned_table.prepare_install.before_latch");
+  std::unique_lock<SharedLatch> guard(latch_);
+  for (const auto& write : writes) {
+    Chain& chain = rows_[write.first];  // may allocate the key and its chain
+    if (chain.capacity() == chain.size()) chain.reserve(chain.size() * 2 + 1);
+  }
+}
+
+void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noexcept {
   SQLITE_MT_CHECK(cts != kNoTimestamp, "install needs a commit timestamp");
   SQLITE_MT_TEST_POINT("storage.versioned_table.install.before_latch");
+  StagedWrites::Map entries = std::move(writes).release();
   std::unique_lock<SharedLatch> guard(latch_);
   // Check every key first, so that a violated precondition aborts before
   // anything is installed.
-  for (const auto& write : writes) {
+  for (const auto& write : entries) {
     const auto it = rows_.find(write.first);
-    SQLITE_MT_CHECK(it == rows_.end() || it->second.empty() || it->second.back().cts < cts,
+    SQLITE_MT_CHECK(it != rows_.end() && it->second.capacity() > it->second.size(),
+                      "install without prepare_install");
+    SQLITE_MT_CHECK(it->second.empty() || it->second.back().cts < cts,
                       "commit timestamps must increase per key");
   }
-  for (const auto& write : writes) {
-    rows_[write.first].push_back(Version{cts, write.second});
+  for (auto& write : entries) {
+    // Within reserved capacity, with a moved value: cannot throw.
+    rows_.find(write.first)->second.push_back(Version{cts, std::move(write.second)});
   }
+}
+
+void VersionedTable::install(const StagedWrites& writes, Timestamp cts) {
+  StagedWrites copy = writes;
+  prepare_install(copy);
+  install_prepared(std::move(copy), cts);
 }
 
 std::size_t VersionedTable::version_count(std::string_view key) const {

@@ -5,6 +5,7 @@
 
 #include "transaction/transaction_manager.h"
 
+#include "core/test_points.h"
 #include "storage/versioned_table.h"
 #include "support/interleaving.h"
 
@@ -13,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -110,7 +112,128 @@ TEST(TransactionManagerTest, WritesToSeveralTablesBecomeVisibleTogether) {
   EXPECT_EQ(reader->get(accounts, "alice").cts, reader->get(audit, "log-1").cts);
 }
 
+TEST(TransactionManagerTest, AfterAConflictTheTransactionIsRolledBack) {
+  TransactionManager manager;
+  VersionedTable table;
+  seed(manager, table, "k", "v0");
+  auto t1 = manager.begin();
+  (void)t1->get(table, "k");
+  t1->put(table, "k", "t1");
+  seed(manager, table, "k", "other");
+  EXPECT_EQ(manager.snapshots().active_count(), 1u);
+  const Status status = manager.commit(*t1);
+  EXPECT_EQ(status.code(), StatusCode::kConflict);
+  EXPECT_STREQ(status.message(), "serialization conflict; transaction rolled back");
+  EXPECT_FALSE(t1->active());
+  EXPECT_EQ(manager.snapshots().active_count(), 0u);  // released at once
+  manager.rollback(*t1);  // the usual `if (!commit) rollback` pattern is harmless
+}
+
+TEST(TransactionManagerTest, RollbackAfterReadsReleasesTheSnapshot) {
+  TransactionManager manager;
+  VersionedTable table;
+  seed(manager, table, "k", "v");
+  auto txn = manager.begin();
+  (void)txn->get(table, "k");
+  manager.rollback(*txn);
+  EXPECT_FALSE(txn->active());
+  EXPECT_EQ(manager.snapshots().active_count(), 0u);
+}
+
+// A commit that runs out of memory while preparing its install leaves
+// nothing behind: no version of it is ever visible, and later commits work.
+TEST(TransactionManagerTest, OutOfMemoryWhilePreparingLeavesNothingBehind) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
+  TransactionManager manager;
+  VersionedTable first, second;
+  std::atomic<int> calls{0};
+  {
+    test_points::ScopedHandler fail_second("storage.versioned_table.prepare_install.before_latch",
+                                           [&] {
+                                             if (++calls == 2) throw std::bad_alloc();
+                                           });
+    auto txn = manager.begin();
+    txn->put(first, "a", "x");
+    txn->put(second, "b", "y");
+    EXPECT_EQ(manager.commit(*txn).code(), StatusCode::kNoMemory);
+    EXPECT_FALSE(txn->active());
+  }
+  seed(manager, first, "other", "1");  // publishes the next CTS
+  EXPECT_EQ(read_committed(manager, first, "a"), "<absent>");
+  EXPECT_EQ(read_committed(manager, second, "b"), "<absent>");
+  EXPECT_EQ(first.version_count("a"), 0u);
+  EXPECT_EQ(manager.snapshots().active_count(), 0u);
+}
+
 // --- Anomalies (interleavings) -----------------------------------------------------
+
+// INV-02: a reader that begins while a commit is half-installed (one table
+// done, the next one not yet) sees none of the commit, because visible_ts
+// advances only after every table is installed.
+TEST(TransactionAnomalyTest, ACommitBecomesVisibleOnlyAfterEveryTableIsInstalled) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
+  TransactionManager manager;
+  VersionedTable first, second;
+  seed(manager, first, "a", "old");
+  seed(manager, second, "b", "old");
+
+  std::atomic<int> installs{0};
+  std::atomic<bool> parked{false};
+  std::atomic<bool> release{false};
+  test_points::ScopedHandler park("storage.versioned_table.install.before_latch", [&] {
+    if (++installs != 2) return;  // park before the second table's install
+    parked = true;
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (!release.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  });
+
+  Status commit_status;
+  Interleaving schedule;
+  const auto committer = schedule.actor("committer");
+  const auto reader = schedule.actor("reader");
+  const auto commit = schedule.step_async(committer, "commit a and b", [&] {
+    auto txn = manager.begin();
+    txn->put(first, "a", "new");
+    txn->put(second, "b", "new");
+    commit_status = manager.commit(*txn);
+  });
+  schedule.step(reader, "a new reader sees neither write", [&] {
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!parked.load() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+    }
+    require(parked.load(), "committer never parked between the two installs");
+    auto txn = manager.begin();
+    require(txn->get(first, "a").value == "old", "first table already visible");
+    require(txn->get(second, "b").value == "old", "second table already visible");
+    manager.rollback(*txn);
+  });
+  schedule.step(reader, "release the committer", [&] { release = true; });
+  schedule.await_async(commit, "commit finishes");
+  ASSERT_EQ(schedule.run(5s), "");
+  EXPECT_TRUE(commit_status.ok());
+  EXPECT_EQ(read_committed(manager, first, "a"), "new");
+  EXPECT_EQ(read_committed(manager, second, "b"), "new");
+}
+
+// Validation covers every table a transaction wrote, not only the first one
+// it checks. Tables are ordered by address, so the conflict is placed on each
+// table in turn.
+TEST(TransactionAnomalyTest, AConflictOnAnyWrittenTableIsDetected) {
+  for (const int changed : {0, 1}) {
+    SCOPED_TRACE(changed == 0 ? "conflict on the first table" : "conflict on the second table");
+    TransactionManager manager;
+    VersionedTable tables[2];
+    seed(manager, tables[0], "a", "0");
+    seed(manager, tables[1], "b", "0");
+    auto txn = manager.begin();
+    txn->put(tables[0], "a", "1");
+    txn->put(tables[1], "b", "1");
+    seed(manager, tables[changed], changed == 0 ? "a" : "b", "concurrent");
+    EXPECT_EQ(manager.commit(*txn).code(), StatusCode::kConflict);
+    EXPECT_EQ(read_committed(manager, tables[1 - changed], changed == 0 ? "b" : "a"), "0");
+  }
+}
 
 // Lost update: both read x, both write x; the second committer must abort.
 TEST(TransactionAnomalyTest, LostUpdateAbortsTheSecondCommitter) {
@@ -310,7 +433,11 @@ TEST(TransactionConcurrencyTest, IncrementsWithRetryLoseNoUpdates) {
             ++successes;
             break;
           }
-          if (status.code() != StatusCode::kConflict) return;
+          if (status.code() != StatusCode::kConflict) {
+            ADD_FAILURE() << "unexpected commit status " << status.to_string();
+            return;
+          }
+          if (attempt == 999) ADD_FAILURE() << "increment gave up after 1000 conflicts";
         }
       }
     });
@@ -343,6 +470,14 @@ TEST_F(TransactionManagerDeathTest, UsingAFinishedTransactionAborts) {
         (void)manager.commit(*txn);
       },
       "transaction is not active");
+  EXPECT_DEATH(
+      {
+        TransactionManager manager;
+        auto txn = manager.begin();
+        (void)manager.commit(*txn);
+        manager.rollback(*txn);
+      },
+      "rollback after commit");
 }
 
 }  // namespace

@@ -50,12 +50,21 @@ void hit(const char* name) {
     entry = it->second;
     ++entry->running;
   }
+  // The call is counted as finished even if the handler throws (tests use
+  // throwing handlers to inject failures), or ~ScopedHandler would wait
+  // forever.
+  struct Done {
+    Registry& r;
+    Entry& e;
+    ~Done() {
+      {
+        std::lock_guard<std::mutex> guard(r.mutex);
+        --e.running;
+      }
+      r.idle.notify_all();
+    }
+  } done{r, *entry};
   entry->handler();  // outside the lock: a handler may block or hit other points
-  {
-    std::lock_guard<std::mutex> guard(r.mutex);
-    --entry->running;
-  }
-  r.idle.notify_all();
 }
 
 ScopedHandler::ScopedHandler(std::string name, Handler handler) : name_(std::move(name)) {

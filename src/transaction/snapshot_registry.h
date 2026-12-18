@@ -54,7 +54,7 @@ class SnapshotRegistry {
   Snapshot take();
 
   // Makes commits up to `ts` visible to new snapshots; `ts` must increase.
-  void publish(Timestamp ts);
+  void publish(Timestamp ts) noexcept;
 
   Timestamp visible_ts() const;
   Timestamp horizon() const;  // min(active snapshots and visible_ts)

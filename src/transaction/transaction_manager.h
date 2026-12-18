@@ -20,8 +20,12 @@ class TransactionManager;
 
 // One transaction (ADR-0001 "Execution"). It reads from its snapshot,
 // records what it read, and stages writes privately; nothing shared changes
-// until TransactionManager::commit. Used by one thread at a time; using it
-// after commit or rollback aborts (a programming error).
+// until TransactionManager::commit. Used by one thread at a time; reading or
+// writing after commit or rollback aborts (a programming error).
+//
+// Lifetimes: a transaction must not outlive its TransactionManager, and
+// every table it touched must outlive the transaction (it keeps pointers to
+// them). It must be committed or rolled back by the manager that began it.
 class Transaction {
  public:
   Transaction(const Transaction&) = delete;
@@ -69,8 +73,13 @@ class Transaction {
 //      committer wins);
 //   5. the commit gets CTS = ++commit counter, its writes are installed in
 //      every table with that CTS, and visible_ts advances to it.
-// A failed check rolls the transaction back and returns kConflict. Range
-// scans (step 2) arrive with M2-4, constraints with M2-5.
+// A failed check rolls the transaction back and returns kConflict; the
+// first failing check decides (M2-5 must evaluate every check, as ADR-0001
+// step 4 requires, to choose between CONSTRAINT and CONFLICT, and needs
+// staged writes that know whether they are inserts). If memory runs out
+// while preparing the install, the transaction is rolled back and kNoMemory
+// returned; once a commit timestamp is assigned nothing can fail. Range
+// scans (step 2) arrive with M2-4.
 //
 // commit() returns success only once the commit is visible to new
 // snapshots, so the caller's next transaction sees it. Read-only
@@ -88,6 +97,10 @@ class TransactionManager {
 
   std::unique_ptr<Transaction> begin();
   Status commit(Transaction& txn);
+
+  // Rolls back an active transaction. Rolling back one that a failed
+  // commit already rolled back does nothing, so `if (!commit(t).ok())
+  // rollback(t);` is safe; rolling back a committed one aborts.
   void rollback(Transaction& txn);
 
   Timestamp visible_ts() const { return snapshots_.visible_ts(); }
@@ -95,6 +108,8 @@ class TransactionManager {
 
  private:
   void finish(Transaction& txn, Transaction::State state);
+  Status validate_and_install(Transaction& txn, Timestamp snapshot);
+  void install_and_publish(Transaction& txn) noexcept;
 
   SnapshotRegistry snapshots_;
   std::mutex commit_mutex_;
