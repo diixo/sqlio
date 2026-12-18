@@ -2,7 +2,7 @@
 
 An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. `multisqlite` is a working name.
 
-**Status: milestone M1 (core); M0 discovery is approved. There is no engine code yet**, and nothing in the [compatibility matrix](docs/compatibility/matrix.md) is implemented. Do not use this for data.
+**Status: milestone M2 (concurrent transactions); M0 and M1 are done. There is no SQL engine yet, only core building blocks**, and nothing in the [compatibility matrix](docs/compatibility/matrix.md) is implemented. Do not use this for data.
 
 ## Documents
 

@@ -2,7 +2,11 @@
 
 Actual status, evidence and known limitations. Update at the end of every task. A gate is "passed" only with a CI run link or an owner-approved waiver.
 
-## Current milestone: M1 — Core
+## Current milestone: M2 — Concurrent transactions (in memory)
+
+No M2 task has started yet. Next: M2-1 (deterministic interleaving harness); see [`roadmap.md`](roadmap.md).
+
+## M1 — Core (closed)
 
 | Task | Status | Evidence |
 |---|---|---|
@@ -13,6 +17,8 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 | M1-5 In-memory ordered table | Done and merged (2026-12-18); last branch CI run [50307716832](https://github.com/diixo/sqlite-mt/actions/runs/50307716832), all green incl. TSan | Local (MSVC Debug and Release): all tests pass. Writer preference is tested on both reader paths: `WaitingWriterBlocksNewReaders` (`try_lock_shared`) and `BlockingReaderQueuesBehindWaitingWriter` (`lock_shared`, the path `std::shared_lock` uses). Mutation check: making both `lock_shared` and `try_lock_shared` ignore waiting writers fails these tests. Every unit test has a 120 s CTest timeout, so a hang fails instead of stalling. Review: no defects in latch or table; 5 findings (untested `lock_shared` path, overstated claim, readers/writer test could pass without overlap, ASSERT before thread join, notify after unlock) addressed. |
 | M1-6 Reference model and property tests | Done and merged (2026-12-18); last branch CI run [50310264854](https://github.com/diixo/sqlite-mt/actions/runs/50310264854), all green | Local (MSVC Debug and Release): 89 tests pass. `OrderedTablePropertyTest` runs 10 fixed seeds x 10 000 random put/erase/get/scan operations against `test_support::ReferenceTable`, checking every result, the size after every put and erase, batch sizes and the `more` flag in both directions. Every random draw is its own statement, so a seed replays the same operations on every compiler; `MULTISQLITE_SEED` accepts decimal or 0x hex and rejects anything else. Mutation checks: an off-by-one start bound, a short batch and a spurious `more=true` are each caught within tens of operations, with the seed in the message. Per-step invariants beyond size (full-table order after each write) are not checked yet. Review: 4 findings, addressed. |
 | M1-7 VFS skeleton | Done and merged (2026-12-18); last branch CI run [50309620594](https://github.com/diixo/sqlite-mt/actions/runs/50309620594), all green | Local (MSVC Debug and Release): 100 tests pass, 30 of them for `MemoryVfs`: operations, three crash modes (lose, keep, seeded random with sector-level tearing and random survival of unsynced names), directory-scoped `sync_directory`, removal of open files rejected, `NOT_FOUND`, fault injection on every operation with documented counting, exclusive lock. Mutation checks on the first version: removing the durable copy in `sync()` failed 2 crash tests; not reverting names on `crash()` failed 3. First CI run failed on GCC only (`-Werror=dangling-else` in a test helper), found through the new failure annotations. Review: 11 findings, addressed; open for M3: `open` does not report whether it created the file. No real file I/O yet. |
+
+**Gate M1:** passed on 2026-12-18. CI run [50318714336](https://github.com/diixo/sqlite-mt/actions/runs/50318714336) on `main` (a4de244) is green on every job: strict C++17 builds on Windows MSVC (Debug, Release), Linux GCC and Clang, macOS AppleClang and the minimum CMake 3.20; all unit and property tests pass; ASan+UBSan and TSan are clean; each fuzz target ran 60 s.
 
 ## M0 — Discovery (closed)
 
