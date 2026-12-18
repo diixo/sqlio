@@ -1,6 +1,6 @@
 # ADR-0001: Concurrency control — MVCC with optimistic validation at a serialized commit point
 
-**Status:** Proposed (M0). **Requirements:** FR-TX-01…08, CON-06. **Spec:** §5.
+**Status:** Accepted (2026-12-18, project owner, M0 review). **Requirements:** FR-TX-01…08, CON-06. **Spec:** §5.
 
 ## Context
 

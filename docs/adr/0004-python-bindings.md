@@ -1,6 +1,6 @@
 # ADR-0004: Python bindings — CPython limited API over the project C ABI
 
-**Status:** Proposed (M0). Decided before M5. **Requirements:** FR-PY-01…03, CON-04. **Spec:** §8.2.
+**Status:** Accepted (2026-12-18, project owner, M0 review). **Requirements:** FR-PY-01…03, CON-04. **Spec:** §8.2.
 
 ## Options considered
 

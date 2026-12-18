@@ -1,6 +1,6 @@
 # ADR-0003: SQL front end and execution — independent C++17 parser and iterator executor
 
-**Status:** Proposed (M0). Decided before M4. **Requirements:** FR-SQL-01…05, CON-05, NFR-SEC-01. **Spec:** §7.
+**Status:** Accepted (2026-12-18, project owner, M0 review). **Requirements:** FR-SQL-01…05, CON-05, NFR-SEC-01. **Spec:** §7.
 
 ## Context
 

@@ -1,6 +1,6 @@
 # ADR-0002: Storage progression — in-memory ordered store first, paged MVCC B+Tree with redo-only WAL next
 
-**Status:** Proposed (M0). The M3 parts must be re-confirmed, with a file format spec, before persistence coding starts. **Requirements:** FR-TX-02, FR-DUR-01…07. **Spec:** §6.
+**Status:** Accepted (2026-12-18, project owner, M0 review). The M3 parts must be re-confirmed, with a file format spec, before persistence coding starts. **Requirements:** FR-TX-02, FR-DUR-01…07. **Spec:** §6.
 
 ## Context
 

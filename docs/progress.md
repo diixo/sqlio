@@ -2,22 +2,30 @@
 
 Actual status, evidence and known limitations. Update at the end of every task. A gate is "passed" only with a CI run link or an owner-approved waiver.
 
-## Current milestone: M0 — Discovery
+## Current milestone: M1 — Core
+
+No M1 task has started yet. Next: M1-1 (CMake skeleton).
+
+## M0 — Discovery (closed)
 
 | Task | Status | Evidence |
 |---|---|---|
-| M0-1 Requirements | Draft ready for review | [`requirements.md`](requirements.md) |
-| M0-2 Architecture | Draft ready for review | [`architecture.md`](architecture.md) |
-| M0-3 ADRs 0001–0005 | Proposed | [`adr/`](adr/) |
-| M0-4 Testing strategy, compatibility baseline, threat model | Draft ready for review | [`testing/strategy.md`](testing/strategy.md), [`compatibility/matrix.md`](compatibility/matrix.md), [`threat-model.md`](threat-model.md) |
-| M0-5 SDLC adapted to C++ | Draft ready for review | `AGENT_GUIDE.md`, `.claude/agents/reviewer.md`, `.github/pull_request_template.md` |
-| M0-6 Owner decisions | Waiting for owner | [`m0-review.md`](m0-review.md) |
+| M0-1 Requirements | Approved | [`requirements.md`](requirements.md) |
+| M0-2 Architecture | Approved | [`architecture.md`](architecture.md) |
+| M0-3 ADRs 0001–0005 | Accepted | [`adr/`](adr/) |
+| M0-4 Testing strategy, compatibility baseline, threat model | Approved | [`testing/strategy.md`](testing/strategy.md), [`compatibility/matrix.md`](compatibility/matrix.md), [`threat-model.md`](threat-model.md) |
+| M0-5 SDLC adapted to C++ | Approved | `AGENT_GUIDE.md`, `.claude/agents/reviewer.md`, `.github/pull_request_template.md` |
+| M0-6 Owner decisions | Recorded below | [`m0-review.md`](m0-review.md) |
 
-**Gate M0:** not passed.
+**Gate M0:** passed on 2026-12-18 by owner approval (the M0 gate is an owner decision, not a CI result).
 
 ## Owner decisions
 
-None recorded yet.
+2026-12-18: the project owner accepted all proposed defaults D1–D23 in [`m0-review.md`](m0-review.md) and ADRs 0001–0005. Consequences worth noting:
+
+- D7: no license is chosen yet; one must be chosen before the repository is made public.
+- D18–D20 need owner actions that are still open: create the GitHub repository (private), install and sign in to `gh`; WSL stays optional. Until a remote exists, task branches are merged locally.
+- D8: Python 3.11+ must be installed locally before M5.
 
 ## Waivers
 

@@ -1,6 +1,6 @@
 # ADR-0005: Toolchain, CI matrix and dependency policy
 
-**Status:** Proposed (M0). **Requirements:** CON-01, CON-02, NFR-PORT-01, NFR-REL-01, NFR-DEP-01. **Spec:** §3, §11.
+**Status:** Accepted (2026-12-18, project owner, M0 review). **Requirements:** CON-01, CON-02, NFR-PORT-01, NFR-REL-01, NFR-DEP-01. **Spec:** §3, §11.
 
 ## Context
 
