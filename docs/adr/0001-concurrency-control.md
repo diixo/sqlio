@@ -23,7 +23,7 @@ Transactions read from a snapshot, record what they read (keys, absent keys, sca
 
 - Execution needs no transaction locks: no deadlocks between transactions, no lock manager.
 - Serializability has a simple argument (below); write skew and phantoms are caught by read-set and range validation.
-- Read-only transactions never abort because of conflicts and never block. (The one exception is a transaction that only attempted an insert which failed on a key committed after its snapshot: it has seen newer state, so its commit is validated; see "Why this is serializable".) (They can still fail for resource limits such as "snapshot too old", see Garbage collection.)
+- Read-only transactions never abort because of conflicts and never block. (The one exception is a transaction without writes that attempted an insert which failed on a key committed after its snapshot, whatever else it read: it has seen newer state, so its commit is validated; see "Why this is serializable".) (They can still fail for resource limits such as "snapshot too old", see Garbage collection.)
 - Under contention on the same rows, transactions abort and must retry; wasted work grows with contention.
 - The commit critical section is serial; it must stay short (validation plus pointer installation, no I/O inside in M2).
 

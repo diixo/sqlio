@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -133,7 +134,8 @@ void finish(TransactionManager& manager, Transaction& txn, TxnRecord& record, bo
 // the cases the checker is meant to judge.
 struct Stats {
   int committed_read_write = 0;
-  int read_only_at_snapshot = 0;
+  int read_only_at_snapshot = 0;  // with at least one operation
+  int empty = 0;
   int read_only_validated = 0;  // observed newer state, serialized at commit
   int conflicts = 0;
   int commit_constraints = 0;  // lost insert races
@@ -151,6 +153,8 @@ struct Stats {
         case End::kCommitted:
           if (record.cts != kNoTimestamp) {
             ++committed_read_write;
+          } else if (record.ops.empty()) {
+            ++empty;
           } else if (record.serialized_at == record.snapshot) {
             ++read_only_at_snapshot;
           } else {
@@ -209,6 +213,8 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats) {
       TxnRecord record;
       record.id = ++begun;
       record.snapshot = slot.txn->snapshot();
+      record.begin_newest_known = true;
+      record.begin_newest = newest;
       slot.record = records.size();
       records.push_back(std::move(record));
       continue;
@@ -231,17 +237,21 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats) {
          std::to_string(seed) + ")\n" + describe_history(records);
 }
 
-// One history with real threads: three threads, three transactions each.
-std::string run_threaded(std::uint64_t seed) {
+// One history with real threads: three threads, three transactions each,
+// released together so that their transactions overlap.
+std::string run_threaded(std::uint64_t seed, Stats* stats) {
   TransactionManager manager;
   std::array<VersionedTable, kTables> tables;
   constexpr int kThreads = 3;
   constexpr int kPerThread = 3;
   std::vector<std::vector<TxnRecord>> per_thread(kThreads);
   std::vector<std::thread> threads;
+  std::atomic<int> ready{0};
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([&, t] {
       std::mt19937_64 rng(seed * 31 + static_cast<std::uint64_t>(t));
+      ++ready;
+      while (ready.load() < kThreads) std::this_thread::yield();
       OpRunner runner(rng, tables);
       for (int i = 0; i < kPerThread; ++i) {
         TxnRecord record;
@@ -261,6 +271,7 @@ std::string run_threaded(std::uint64_t seed) {
   for (auto& list : per_thread) {
     for (TxnRecord& record : list) records.push_back(std::move(record));
   }
+  if (stats != nullptr) stats->add(records);
   const std::string error = check_history(kTables, records, final_rows(manager, tables));
   if (error.empty()) return "";
   return error + "\nthreaded seed " + std::to_string(seed) + "\n" + describe_history(records);
@@ -294,10 +305,15 @@ TEST(HistoryCheckTest, RandomInterleavedHistoriesAreSerializableInCommitOrder) {
 }
 
 TEST(HistoryCheckTest, RandomThreadedHistoriesAreSerializableInCommitOrder) {
+  Stats stats;
   for (int i = 1; i <= kThreadedHistories; ++i) {
-    const std::string error = run_threaded(static_cast<std::uint64_t>(i));
+    const std::string error = run_threaded(static_cast<std::uint64_t>(i), &stats);
     ASSERT_EQ(error, "");
   }
+  RecordProperty("outcomes", stats.str());
+  std::cout << "[ outcomes ] " << stats.str() << "\n";
+  EXPECT_GT(stats.committed_read_write, 0) << stats.str();
+  EXPECT_GT(stats.conflicts, 0) << stats.str();  // the threads did overlap
 }
 
 // --- The checker itself must reject what is not serializable ---------------------------
@@ -325,6 +341,7 @@ TxnRecord committed(int id, Timestamp snapshot, Timestamp cts, std::vector<Op> o
   record.id = id;
   record.snapshot = snapshot;
   record.cts = cts;
+  record.serialized_at = cts;
   record.end = End::kCommitted;
   record.ops = std::move(ops);
   return record;
@@ -395,6 +412,150 @@ TEST(HistoryCheckerSelfTest, RejectsAConstraintOutcomeWithoutALostRace) {
   loser.commit_code = StatusCode::kConstraint;
   loser.newest_known = true;  // nothing committed: k is absent
   EXPECT_NE(check_history(1, {loser}, {{}}).find("CONSTRAINT"), std::string::npos);
+}
+
+Op insert_op(int table, const std::string& key, StatusCode code, Timestamp newest) {
+  Op op;
+  op.kind = OpKind::kInsert;
+  op.table = table;
+  op.key = key;
+  op.value = "v";
+  op.code = code;
+  op.newest_known = true;
+  op.newest = newest;
+  return op;
+}
+
+Op scan_op(const std::string& start, const std::string& end,
+           std::vector<ReferenceTable::Row> rows) {
+  Op op;
+  op.kind = OpKind::kScan;
+  op.key = start;
+  op.end = end;
+  op.rows = std::move(rows);
+  return op;
+}
+
+TxnRecord ended(int id, Timestamp snapshot, End end, StatusCode code, Timestamp newest,
+                std::vector<Op> ops) {
+  TxnRecord record;
+  record.id = id;
+  record.snapshot = snapshot;
+  record.end = end;
+  record.commit_code = code;
+  record.newest_known = true;
+  record.newest = newest;
+  record.ops = std::move(ops);
+  return record;
+}
+
+bool rejects(const std::vector<TxnRecord>& history,
+             const std::vector<std::vector<ReferenceTable::Row>>& final_rows, const std::string& why) {
+  const std::string error = check_history(final_rows.size(), history, final_rows);
+  if (error.find(why) != std::string::npos) return true;
+  ADD_FAILURE() << "expected a violation containing '" << why << "', got '" << error << "'";
+  return false;
+}
+
+// --- Snapshot consistency of transactions that did not commit ---
+
+TEST(HistoryCheckerSelfTest, RejectsARolledBackTransactionReadingPastItsSnapshot) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "x", "1")}),
+      ended(2, 0, End::kRolledBack, StatusCode::kOk, 1, {get_op(0, "x", "1")})};
+  EXPECT_TRUE(rejects(history, {{{"x", "1"}}}, "T2 op 0"));
+}
+
+// --- The statement rule for inserts ---
+
+TEST(HistoryCheckerSelfTest, RejectsAFailedInsertOnAKeyAbsentEverywhere) {
+  const std::vector<TxnRecord> history = {ended(
+      1, 0, End::kRolledBack, StatusCode::kOk, 0, {insert_op(0, "k", StatusCode::kConstraint, 0)})};
+  EXPECT_TRUE(rejects(history, {{}}, "statement rule"));
+}
+
+TEST(HistoryCheckerSelfTest, RejectsAnInsertThatShouldHaveFailedOnANewerKey) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "k", "theirs")}),
+      ended(2, 0, End::kRolledBack, StatusCode::kOk, 1, {insert_op(0, "k", StatusCode::kOk, 1)})};
+  EXPECT_TRUE(rejects(history, {{{"k", "theirs"}}}, "statement rule"));
+}
+
+// --- Commit outcomes (ADR-0001 steps 1-4) ---
+
+// A lost insert race together with a stale read is CONFLICT, not CONSTRAINT.
+TEST(HistoryCheckerSelfTest, RejectsConstraintWhenAnotherReadIsStale) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "a", "theirs"), put_op(0, "x", "theirs")}),
+      ended(2, 0, End::kAborted, StatusCode::kConstraint, 1,
+            {insert_op(0, "a", StatusCode::kOk, 0), get_op(0, "x", std::nullopt)})};
+  EXPECT_TRUE(rejects(history, {{{"a", "theirs"}, {"x", "theirs"}}}, "give CONFLICT"));
+}
+
+TEST(HistoryCheckerSelfTest, RejectsConflictWhenOnlyAnInsertRaceWasLost) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "a", "theirs")}),
+      ended(2, 0, End::kAborted, StatusCode::kConflict, 1, {insert_op(0, "a", StatusCode::kOk, 0)})};
+  EXPECT_TRUE(rejects(history, {{{"a", "theirs"}}}, "give CONSTRAINT"));
+}
+
+// The raced key was inserted and deleted again by others: it is not live,
+// so the answer is CONFLICT.
+TEST(HistoryCheckerSelfTest, RejectsConstraintWhenTheRacedKeyIsDeletedAgain) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "a", "theirs")}),
+      committed(2, 1, 2, {{OpKind::kErase, 0, "a"}}),
+      ended(3, 0, End::kAborted, StatusCode::kConstraint, 2, {insert_op(0, "a", StatusCode::kOk, 0)})};
+  EXPECT_TRUE(rejects(history, {{}}, "give CONFLICT"));
+}
+
+// Two blind writes of the same key are serializable, but ADR-0001 step 3
+// (first committer wins) rejects the second.
+TEST(HistoryCheckerSelfTest, RejectsACommitThatStep3ForbidsEvenIfSerializable) {
+  TxnRecord second = committed(2, 0, 2, {put_op(0, "x", "2")});
+  second.newest_known = true;
+  second.newest = 1;
+  const std::vector<TxnRecord> history = {committed(1, 0, 1, {put_op(0, "x", "1")}), second};
+  EXPECT_TRUE(rejects(history, {{{"x", "2"}}}, "give CONFLICT"));
+}
+
+TEST(HistoryCheckerSelfTest, RejectsAStaleSnapshotAtBegin) {
+  TxnRecord late = ended(2, 0, End::kRolledBack, StatusCode::kOk, 1, {});
+  late.begin_newest_known = true;
+  late.begin_newest = 1;
+  const std::vector<TxnRecord> history = {committed(1, 0, 1, {put_op(0, "x", "1")}), late};
+  EXPECT_TRUE(rejects(history, {{{"x", "1"}}}, "not the newest commit"));
+}
+
+TEST(HistoryCheckerSelfTest, RejectsMisplacedCommits) {
+  const TxnRecord base = committed(1, 0, 1, {put_op(0, "x", "1")});
+  TxnRecord reader = committed(2, 1, kNoTimestamp, {get_op(0, "x", "1")});
+  reader.serialized_at = 0;
+  EXPECT_TRUE(rejects({base, reader}, {{{"x", "1"}}}, "serialized before its snapshot"));
+  reader.serialized_at = 5;
+  EXPECT_TRUE(rejects({base, reader}, {{{"x", "1"}}}, "placed after the last commit"));
+  TxnRecord writer = committed(2, 1, kNoTimestamp, {put_op(0, "y", "1")});
+  writer.serialized_at = 1;
+  EXPECT_TRUE(rejects({base, writer}, {{{"x", "1"}}}, "committed writes without a CTS"));
+  EXPECT_TRUE(rejects({base, committed(2, 1, 2, {get_op(0, "x", "1")})}, {{{"x", "1"}}},
+                      "a CTS but no writes"));
+}
+
+// Scans see the transaction's own writes: an own delete hides a row and an
+// own put shows one.
+TEST(HistoryCheckerSelfTest, ScanReplayLaysOwnWritesOverTheState) {
+  const TxnRecord base = committed(1, 0, 1, {put_op(0, "a", "1")});
+  const std::vector<std::vector<ReferenceTable::Row>> final_rows = {{{"b", "2"}}};
+  EXPECT_EQ(check_history(1,
+                          {base, committed(2, 1, 2,
+                                           {{OpKind::kErase, 0, "a"}, put_op(0, "b", "2"),
+                                            scan_op("a", "z", {{"b", "2"}})})},
+                          final_rows),
+            "");
+  EXPECT_TRUE(rejects({base, committed(2, 1, 2,
+                                       {{OpKind::kErase, 0, "a"}, put_op(0, "b", "2"),
+                                        scan_op("a", "z", {{"a", "1"}, {"b", "2"}})})},
+                      final_rows, "T2 op 2"));
 }
 
 TEST(HistoryCheckerSelfTest, AcceptsASerialHistory) {

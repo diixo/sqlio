@@ -158,8 +158,11 @@ class Transaction {
 //
 // commit() returns success only once the commit is visible to new
 // snapshots, so the caller's next transaction sees it. Read-only
-// transactions commit without validation and take no CTS: they are
-// serialized at their snapshot.
+// transactions take no CTS. They commit without validation and are
+// serialized at their snapshot, unless they observed a key committed after
+// their snapshot (a failed insert): then steps 1 and 2 run in the critical
+// section, a stale read gives kConflict, and otherwise they are serialized
+// right after the newest accepted commit.
 //
 // Lock order: commit mutex, then each table's latch (taken inside the table's
 // own calls, one table at a time). Nothing in the critical section waits for

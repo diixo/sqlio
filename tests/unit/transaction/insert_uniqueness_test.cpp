@@ -171,6 +171,20 @@ TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyIsSerializedAtItsCommit) {
   EXPECT_EQ(t->serialization_timestamp(), 2u);       // after the commit of k
 }
 
+// The validation of such a read-only commit includes its scans (step 2).
+TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyHasItsScansValidated) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t = manager.begin();
+  EXPECT_TRUE(t->scan(table, KeyRange{"a", true, "c"}, 100).rows.empty());
+  auto u = manager.begin();
+  u->put(table, "b", "phantom");
+  u->put(table, "k", "new");
+  ASSERT_TRUE(manager.commit(*u).ok());
+  EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);
+  EXPECT_EQ(manager.commit(*t).code(), StatusCode::kConflict);
+}
+
 TEST(InsertTest, SerializationTimestampsOfPlainCommits) {
   TransactionManager manager;
   VersionedTable table;
