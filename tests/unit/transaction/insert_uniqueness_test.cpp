@@ -1,0 +1,275 @@
+// Inserts, uniqueness and row ids (roadmap M2-5; ADR-0001 "Insert
+// uniqueness at the statement", commit step 4, "Row ids"; FR-TX-02,
+// FR-TX-04).
+
+#include "transaction/transaction_manager.h"
+
+#include "storage/rowid.h"
+#include "storage/versioned_table.h"
+#include "support/interleaving.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace sqlite_mt {
+namespace {
+
+using namespace std::chrono_literals;
+using test_support::Interleaving;
+
+void commit_put(TransactionManager& manager, VersionedTable& table, const std::string& key,
+                const std::string& value) {
+  auto txn = manager.begin();
+  txn->put(table, key, value);
+  ASSERT_TRUE(manager.commit(*txn).ok());
+}
+
+void commit_erase(TransactionManager& manager, VersionedTable& table, const std::string& key) {
+  auto txn = manager.begin();
+  txn->erase(table, key);
+  ASSERT_TRUE(manager.commit(*txn).ok());
+}
+
+void require(bool condition, const char* what) {
+  if (!condition) throw std::runtime_error(what);
+}
+
+// --- Statement-time uniqueness -----------------------------------------------------
+
+TEST(InsertTest, InsertOfACommittedKeyFailsAtTheStatement) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "k", "v");
+  auto txn = manager.begin();
+  const Status status = txn->insert(table, "k", "again");
+  EXPECT_EQ(status.code(), StatusCode::kConstraint);
+  EXPECT_TRUE(txn->active());  // only the statement fails
+  EXPECT_EQ(txn->get(table, "k").value, "v");
+}
+
+// A key committed after the snapshot is live in the newest accepted state:
+// the statement fails at once instead of at commit (needed for savepoints
+// and INSERT OR IGNORE later).
+TEST(InsertTest, InsertOfAKeyCommittedAfterTheSnapshotAlsoFailsAtTheStatement) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  commit_put(manager, table, "k", "theirs");
+  EXPECT_EQ(txn->insert(table, "k", "mine").code(), StatusCode::kConstraint);
+}
+
+TEST(InsertTest, InsertOfAnOwnLiveKeyFailsAndAfterOwnDeleteSucceeds) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  ASSERT_TRUE(txn->insert(table, "k", "1").ok());
+  EXPECT_EQ(txn->insert(table, "k", "2").code(), StatusCode::kConstraint);
+  txn->erase(table, "k");
+  EXPECT_TRUE(txn->insert(table, "k", "3").ok());
+  ASSERT_TRUE(manager.commit(*txn).ok());
+  auto reader = manager.begin();
+  EXPECT_EQ(reader->get(table, "k").value, "3");
+}
+
+TEST(InsertTest, InsertAfterACommittedDeleteSucceeds) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "k", "v");
+  commit_erase(manager, table, "k");
+  auto txn = manager.begin();
+  EXPECT_TRUE(txn->insert(table, "k", "back").ok());
+  EXPECT_TRUE(manager.commit(*txn).ok());
+}
+
+// --- Commit-time races (interleavings) ------------------------------------------------
+
+// Two transactions insert the same new key: exactly one commits, the other
+// gets CONSTRAINT (the key now exists), as a serial order would give.
+TEST(InsertRaceTest, ConcurrentInsertsOfTheSameKeyOneCommitsTheOtherGetsConstraint) {
+  TransactionManager manager;
+  VersionedTable table;
+  std::unique_ptr<Transaction> t1, t2;
+  Status t1_insert, t2_insert, t1_commit, t2_commit;
+
+  Interleaving schedule;
+  const auto a = schedule.actor("T1");
+  const auto b = schedule.actor("T2");
+  schedule.step(a, "T1 inserts k", [&] { t1 = manager.begin(); t1_insert = t1->insert(table, "k", "t1"); });
+  schedule.step(b, "T2 inserts k", [&] { t2 = manager.begin(); t2_insert = t2->insert(table, "k", "t2"); });
+  schedule.step(a, "T1 commits", [&] { t1_commit = manager.commit(*t1); });
+  schedule.step(b, "T2 commits", [&] { t2_commit = manager.commit(*t2); });
+  ASSERT_EQ(schedule.run(5s), "");
+
+  EXPECT_TRUE(t1_insert.ok());
+  EXPECT_TRUE(t2_insert.ok());  // neither had committed at statement time
+  EXPECT_TRUE(t1_commit.ok());
+  EXPECT_EQ(t2_commit.code(), StatusCode::kConstraint);
+  EXPECT_FALSE(t2->active());
+}
+
+// The get_or_create pattern: read k (absent), insert k. A racing insert
+// fails both the absent read and the insert, all about the key T inserted,
+// and the key is live: CONSTRAINT, so the caller can re-read it.
+TEST(InsertRaceTest, GetOrCreateRaceReportsConstraint) {
+  TransactionManager manager;
+  VersionedTable table;
+  std::unique_ptr<Transaction> t1;
+  Status t1_commit;
+
+  Interleaving schedule;
+  const auto a = schedule.actor("T1");
+  const auto b = schedule.actor("T2");
+  schedule.step(a, "T1 gets k (absent) and inserts it", [&] {
+    t1 = manager.begin();
+    require(!t1->get(table, "k").found, "absent");
+    require(t1->insert(table, "k", "t1").ok(), "insert");
+  });
+  schedule.step(b, "T2 inserts and commits k", [&] { commit_put(manager, table, "k", "t2"); });
+  schedule.step(a, "T1 commits", [&] { t1_commit = manager.commit(*t1); });
+  ASSERT_EQ(schedule.run(5s), "");
+  EXPECT_EQ(t1_commit.code(), StatusCode::kConstraint);
+}
+
+// Insert, then another transaction inserts and deletes the same key: the
+// key does not exist now, so this is a CONFLICT (retry), not CONSTRAINT.
+TEST(InsertRaceTest, InsertThenConcurrentInsertAndDeleteReportsConflict) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  ASSERT_TRUE(t1->insert(table, "k", "t1").ok());
+  commit_put(manager, table, "k", "t2");
+  commit_erase(manager, table, "k");
+  EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConflict);
+}
+
+// If anything else failed as well, the answer is CONFLICT: CONSTRAINT only
+// when every failing check concerns a key the transaction inserted.
+TEST(InsertRaceTest, AnInsertRaceTogetherWithAnotherConflictReportsConflict) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "x", "1");
+  auto t1 = manager.begin();
+  (void)t1->get(table, "x");
+  ASSERT_TRUE(t1->insert(table, "k", "t1").ok());
+  commit_put(manager, table, "x", "2");  // unrelated read now stale
+  commit_put(manager, table, "k", "t2"); // and the insert races
+  EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConflict);
+}
+
+TEST(InsertRaceTest, InsertsOfDifferentKeysBothCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  auto t2 = manager.begin();
+  ASSERT_TRUE(t1->insert(table, "a", "1").ok());
+  ASSERT_TRUE(t2->insert(table, "b", "2").ok());
+  EXPECT_TRUE(manager.commit(*t1).ok());
+  EXPECT_TRUE(manager.commit(*t2).ok());
+}
+
+// --- Row ids ------------------------------------------------------------------------
+
+// Reports an error Result as a test failure instead of aborting the whole run.
+std::int64_t rowid_or_fail(const Result<std::int64_t>& rowid) {
+  EXPECT_TRUE(rowid.ok()) << rowid.status().to_string();
+  return rowid.value_or(-1);
+}
+
+TEST(RowidTest, EncodingPreservesNumericOrder) {
+  const std::int64_t values[] = {std::numeric_limits<std::int64_t>::min(), -1000, -1, 0, 1, 255, 256,
+                                 std::numeric_limits<std::int64_t>::max()};
+  for (std::size_t i = 0; i + 1 < sizeof(values) / sizeof(values[0]); ++i) {
+    EXPECT_LT(encode_rowid(values[i]), encode_rowid(values[i + 1])) << values[i];
+  }
+  for (const std::int64_t v : values) EXPECT_EQ(decode_rowid(encode_rowid(v)).value(), v);
+  EXPECT_EQ(decode_rowid("short").status().code(), StatusCode::kCorrupt);
+}
+
+TEST(RowidTest, ImplicitRowidsStartAtOneAndRollbackLeavesGaps) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  EXPECT_EQ(rowid_or_fail(t1->insert_with_new_rowid(table, "a")), 1);
+  manager.rollback(*t1);
+  auto t2 = manager.begin();
+  EXPECT_EQ(rowid_or_fail(t2->insert_with_new_rowid(table, "b")), 2);  // 1 is not reused
+  EXPECT_TRUE(manager.commit(*t2).ok());
+}
+
+TEST(RowidTest, AnExplicitRowidAheadOfTheCounterAdvancesIt) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  ASSERT_TRUE(txn->insert_with_rowid(table, 100, "explicit").ok());
+  EXPECT_EQ(rowid_or_fail(txn->insert_with_new_rowid(table, "implicit")), 101);
+  ASSERT_TRUE(manager.commit(*txn).ok());
+  auto later = manager.begin();
+  EXPECT_EQ(rowid_or_fail(later->insert_with_new_rowid(table, "next")), 102);
+}
+
+TEST(RowidTest, AnImplicitRowidThatIsAlreadyLiveIsSkipped) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, encode_rowid(1), "written without the counter");
+  auto txn = manager.begin();
+  EXPECT_EQ(rowid_or_fail(txn->insert_with_new_rowid(table, "x")), 2);
+}
+
+TEST(RowidTest, TheCounterSaturatesInsteadOfOverflowing) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  ASSERT_TRUE(txn->insert_with_rowid(table, std::numeric_limits<std::int64_t>::max(), "last").ok());
+  const auto next = txn->insert_with_new_rowid(table, "beyond");
+  EXPECT_EQ(next.status().code(), StatusCode::kLimitExceeded);
+  EXPECT_EQ(table.rowids().next_value(), std::numeric_limits<std::int64_t>::max());  // stays put
+}
+
+TEST(RowidTest, NegativeExplicitRowidsDoNotMoveTheCounter) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  ASSERT_TRUE(txn->insert_with_rowid(table, -5, "negative").ok());
+  EXPECT_EQ(rowid_or_fail(txn->insert_with_new_rowid(table, "x")), 1);
+}
+
+// Concurrent implicit inserts never conflict with each other: rowids come
+// from the counter outside validation (FR-TX-02). TSan checks the counter.
+TEST(RowidConcurrencyTest, ConcurrentImplicitInsertsAllCommitWithDistinctRowids) {
+  TransactionManager manager;
+  VersionedTable table;
+  std::vector<std::thread> threads;
+  std::vector<std::vector<std::int64_t>> ids(4);
+  std::atomic<int> failures{0};
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&, t] {
+      for (int i = 0; i < 100; ++i) {
+        auto txn = manager.begin();
+        const Result<std::int64_t> id = txn->insert_with_new_rowid(table, "row");
+        if (!id.ok() || !manager.commit(*txn).ok()) {
+          ++failures;
+          continue;
+        }
+        ids[static_cast<std::size_t>(t)].push_back(id.value());
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  EXPECT_EQ(failures.load(), 0);
+  std::set<std::int64_t> all;
+  for (const auto& list : ids) all.insert(list.begin(), list.end());
+  EXPECT_EQ(all.size(), 400u);
+}
+
+}  // namespace
+}  // namespace sqlite_mt

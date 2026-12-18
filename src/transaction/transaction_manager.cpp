@@ -12,6 +12,10 @@ constexpr Status kConflict(StatusCode::kConflict,
                            "serialization conflict; transaction rolled back");
 constexpr Status kNoMemory(StatusCode::kNoMemory,
                            "out of memory while committing; transaction rolled back");
+constexpr Status kKeyExists(StatusCode::kConstraint, "unique constraint violated: key already exists");
+constexpr Status kLostInsertRace(StatusCode::kConstraint,
+                                 "unique constraint violated: key inserted concurrently; "
+                                 "transaction rolled back");
 
 }  // namespace
 
@@ -96,7 +100,57 @@ void Transaction::put(VersionedTable& table, std::string key, std::string value)
 
 void Transaction::erase(VersionedTable& table, std::string key) {
   check_active();
+  const auto inserts = inserts_.find(&table);
+  if (inserts != inserts_.end()) {
+    const auto it = inserts->second.find(key);
+    if (it != inserts->second.end()) inserts->second.erase(it);
+  }
   writes_[&table].erase(std::move(key));
+}
+
+bool Transaction::inserted(const VersionedTable* table, std::string_view key) const {
+  const auto it = inserts_.find(const_cast<VersionedTable*>(table));
+  return it != inserts_.end() && it->second.find(key) != it->second.end();
+}
+
+Status Transaction::insert(VersionedTable& table, std::string key, std::string value) {
+  check_active();
+  const StagedWrites* own = own_writes(&table);
+  const std::optional<std::string>* staged = own == nullptr ? nullptr : own->find(key);
+  if (staged != nullptr) {
+    if (staged->has_value()) return kKeyExists;  // our own live row
+    put(table, std::move(key), std::move(value));  // we deleted it: a replacement
+    return Status::Ok();
+  }
+  const Lookup at_snapshot = table.get(key, snapshot());
+  if (at_snapshot.found) return kKeyExists;
+  // Committed after our snapshot: fail now rather than at commit.
+  if (table.newest_accepted(key).state == VersionState::kLive) return kKeyExists;
+
+  reads_.push_back(ReadEntry{&table, key, false, at_snapshot.cts});  // absent-key read
+  inserts_[&table].insert(key);
+  writes_[&table].put(std::move(key), std::move(value));
+  return Status::Ok();
+}
+
+Result<std::int64_t> Transaction::insert_with_new_rowid(VersionedTable& table, std::string value) {
+  check_active();
+  for (;;) {
+    const Result<std::int64_t> rowid = table.rowids().allocate();
+    if (!rowid.ok()) return rowid.status();
+    const Status status = insert(table, encode_rowid(rowid.value()), value);
+    if (status.ok()) return rowid.value();
+    if (status.code() != StatusCode::kConstraint) return status;
+    // The id is already live (written with an explicit id or a raw key):
+    // skip it and take the next one.
+  }
+}
+
+Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid,
+                                      std::string value) {
+  check_active();
+  table.rowids().advance_past(rowid);  // before the check, so implicit ids move on
+  return insert(table, encode_rowid(rowid), std::move(value));
 }
 
 // --- TransactionManager -------------------------------------------------------
@@ -111,6 +165,7 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) {
   txn.reads_.clear();
   txn.scans_.clear();
   txn.writes_.clear();
+  txn.inserts_.clear();
   txn.snapshot_.release();
 }
 
@@ -146,25 +201,53 @@ Status TransactionManager::commit(Transaction& txn) {
 
 // Called with commit_mutex_ held.
 Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snapshot) {
+  // Every check is evaluated (ADR-0001 step 4) so that the outcome can be
+  // classified: failures about keys this transaction inserted are collected
+  // separately from all other failures.
+  bool other_failure = false;
+  std::vector<std::pair<const VersionedTable*, const std::string*>> insert_failures;
+  auto record_failure = [&](const VersionedTable* table, const std::string& key) {
+    if (txn.inserted(table, key)) {
+      insert_failures.emplace_back(table, &key);
+    } else {
+      other_failure = true;
+    }
+  };
+
   // Step 1: every read of shared state is still current.
   for (const Transaction::ReadEntry& read : txn.reads_) {
     const VersionInfo newest = read.table->newest_accepted(read.key);
     const bool still_current = read.found
                                    ? newest.state == VersionState::kLive && newest.cts == read.cts
                                    : newest.state != VersionState::kLive;
-    if (!still_current) return kConflict;
+    if (!still_current) record_failure(read.table, read.key);
   }
 
   // Step 2: every scanned range still holds exactly what the scan saw.
   for (const Transaction::ScanEntry& scan : txn.scans_) {
-    if (!scan_still_current(txn, scan)) return kConflict;
+    if (!scan_still_current(txn, scan)) other_failure = true;
   }
 
-  // Step 3: no written key changed after the snapshot.
+  // Step 3: no written key changed after the snapshot (for inserted keys,
+  // this also catches another transaction inserting the same key).
   for (const auto& table_writes : txn.writes_) {
     for (const auto& write : table_writes.second) {
-      if (table_writes.first->newest_accepted(write.first).cts > snapshot) return kConflict;
+      if (table_writes.first->newest_accepted(write.first).cts > snapshot) {
+        record_failure(table_writes.first, write.first);
+      }
     }
+  }
+
+  // Step 4: classify. CONSTRAINT only if every failure is about a key this
+  // transaction inserted and each such key is live now.
+  if (other_failure) return kConflict;
+  if (!insert_failures.empty()) {
+    for (const auto& failure : insert_failures) {
+      if (failure.first->newest_accepted(*failure.second).state != VersionState::kLive) {
+        return kConflict;  // e.g. inserted and deleted again concurrently
+      }
+    }
+    return kLostInsertRace;
   }
 
   // Allocate everything the install needs while failing is still harmless

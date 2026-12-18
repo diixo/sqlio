@@ -7,7 +7,9 @@
 #include "storage/versioned_table.h"
 #include "transaction/snapshot_registry.h"
 
+#include <cstdint>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,8 +40,25 @@ class Transaction {
   // (FR-TX-07). Reads of shared state are recorded for commit validation.
   Lookup get(VersionedTable& table, std::string_view key);
 
+  // put() writes whether or not the key exists (an upsert).
   void put(VersionedTable& table, std::string key, std::string value);
   void erase(VersionedTable& table, std::string key);
+
+  // Inserts a new key (ADR-0001 "Insert uniqueness at the statement"). If
+  // the key is live in this transaction's view or in the newest accepted
+  // state, the statement fails at once with kConstraint and the transaction
+  // stays active. Otherwise the absence is recorded for commit validation;
+  // if another transaction commits the key first, commit reports
+  // kConstraint (see TransactionManager). Re-inserting a key this
+  // transaction deleted is a replacement, not an insert.
+  Status insert(VersionedTable& table, std::string key, std::string value);
+
+  // Inserts with the next implicit row id from the table's counter (keys are
+  // encode_rowid(id)); ids already live are skipped. Returns the id.
+  Result<std::int64_t> insert_with_new_rowid(VersionedTable& table, std::string value);
+
+  // Inserts with an explicit row id; the counter moves past it.
+  Status insert_with_rowid(VersionedTable& table, std::int64_t rowid, std::string value);
 
   // One batch of a range scan at the snapshot, with this transaction's own
   // writes in the batch's covered part laid over it (FR-TX-07): own inserts
@@ -85,6 +104,9 @@ class Transaction {
   std::vector<ReadEntry> reads_;
   std::vector<ScanEntry> scans_;
   std::map<VersionedTable*, StagedWrites> writes_;
+  // Keys written by insert() (and not deleted since), per table.
+  std::map<VersionedTable*, std::set<std::string, std::less<>>> inserts_;
+  bool inserted(const VersionedTable* table, std::string_view key) const;
 };
 
 // Begins and commits transactions (roadmap M2-3, ADR-0001). Thread-safe.
@@ -101,10 +123,11 @@ class Transaction {
 //      committer wins);
 //   5. the commit gets CTS = ++commit counter, its writes are installed in
 //      every table with that CTS, and visible_ts advances to it.
-// A failed check rolls the transaction back and returns kConflict; the
-// first failing check decides (M2-5 must evaluate every check, as ADR-0001
-// step 4 requires, to choose between CONSTRAINT and CONFLICT, and needs
-// staged writes that know whether they are inserts). If memory runs out
+// Every check is evaluated (ADR-0001 step 4). If any fails, the transaction
+// is rolled back and commit returns kConstraint when every failing check
+// concerns a key this transaction inserted and each such key is live now
+// (another transaction committed it first, as in Django's get_or_create);
+// otherwise kConflict (retry). If memory runs out
 // during validation or while preparing the install, the transaction is
 // rolled back and kNoMemory returned; once a commit timestamp is assigned
 // nothing can fail. Step 2 re-scans every covered range under the commit

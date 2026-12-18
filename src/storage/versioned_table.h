@@ -3,6 +3,7 @@
 
 #include "core/latch.h"
 #include "storage/key_range.h"
+#include "storage/rowid.h"
 #include "storage/staged_writes.h"
 #include "storage/timestamp.h"
 
@@ -104,6 +105,9 @@ class VersionedTable {
   // Number of versions kept for `key`; for tests and diagnostics.
   std::size_t version_count(std::string_view key) const;
 
+  // The table's row id counter (outside transactions and latches).
+  RowidCounter& rowids() noexcept { return rowids_; }
+
  private:
   struct Version {
     Timestamp cts;
@@ -116,6 +120,7 @@ class VersionedTable {
 
   mutable SharedLatch latch_;
   std::map<std::string, Chain, std::less<>> rows_;
+  RowidCounter rowids_;
 };
 
 }  // namespace sqlite_mt
