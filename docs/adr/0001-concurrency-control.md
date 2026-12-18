@@ -23,7 +23,7 @@ Transactions read from a snapshot, record what they read (keys, absent keys, sca
 
 - Execution needs no transaction locks: no deadlocks between transactions, no lock manager.
 - Serializability has a simple argument (below); write skew and phantoms are caught by read-set and range validation.
-- Read-only transactions never abort because of conflicts and never block. (They can still fail for resource limits such as "snapshot too old", see Garbage collection.)
+- Read-only transactions never abort because of conflicts and never block. (The one exception is a transaction that only attempted an insert which failed on a key committed after its snapshot: it has seen newer state, so its commit is validated; see "Why this is serializable".) (They can still fail for resource limits such as "snapshot too old", see Garbage collection.)
 - Under contention on the same rows, transactions abort and must retry; wasted work grows with contention.
 - The commit critical section is serial; it must stay short (validation plus pointer installation, no I/O inside in M2).
 
@@ -73,7 +73,7 @@ Every committed read-write transaction *T* with commit timestamp *c* behaves as 
 - its reads equal the accepted state just before *c*: step 1 checked every point read and absent-key read, and step 2 checked every row version each scan visited and that no row entered or left a scanned range (own writes are excluded on both sides because they are the transaction's own effects, checked by step 3), and
 - its writes become part of the state at *c* (step 5).
 
-So committed read-write transactions are equivalent to running serially in CTS order. A read-only transaction with snapshot *S* sees exactly the state after commits `1…S`, which is a prefix of that serial order; it can be placed right after commit *S*. Hence all committed histories are serializable, including read-only ones (the read-only anomaly of snapshot isolation cannot occur, because read-write transactions are validated against the commit point, not their snapshot). Uncommitted versions are never visible to others, so there are no dirty reads; versions are installed and `visible_ts` advances in one step, so no partial visibility.
+So committed read-write transactions are equivalent to running serially in CTS order. A read-only transaction with snapshot *S* sees exactly the state after commits `1…S`, which is a prefix of that serial order; it can be placed right after commit *S*. A transaction without writes that nevertheless observed newer state (an insert that failed at the statement on a key committed after *S*) cannot be placed at *S*; its commit runs steps 1 and 2 inside the commit critical section without taking a commit timestamp, returns `CONFLICT` if any read is stale, and is otherwise placed right after the newest accepted commit (found by the M2-7 history checker). Hence all committed histories are serializable, including read-only ones (the read-only anomaly of snapshot isolation cannot occur, because read-write transactions are validated against the commit point, not their snapshot). Uncommitted versions are never visible to others, so there are no dirty reads; versions are installed and `visible_ts` advances in one step, so no partial visibility.
 
 ### Synchronisation (M2)
 
@@ -117,7 +117,7 @@ Rowids come from a per-table atomic counter outside validation, so disjoint inse
 - Long readers: an expired read-write transaction's commit fails with `SNAPSHOT_TOO_OLD`; a leaked cursor does not prevent reclamation once expired.
 - Autocommit retry: the wait for `visible_ts` ends on timeout and on the read-only-until-reopen transition.
 - GC race test: a snapshot being registered while GC computes the horizon never loses its versions.
-- History checker: small random concurrent workloads; committed read-write transactions are replayed in CTS order and read-only ones at their snapshot, against the reference model, comparing every read result and constraint outcome.
+- History checker: small random concurrent workloads; committed read-write transactions are replayed in CTS order and read-only ones where the engine serialized them (their snapshot, or their commit point if they observed newer state), against the reference model, comparing every read result and constraint outcome.
 - Instrumented execution intervals proving that disjoint writers overlap (FR-TX-02).
 - TSan job in CI for every concurrency test.
 

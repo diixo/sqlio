@@ -146,7 +146,10 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   // insert. Committed after our snapshot: fail now rather than at commit.
   const VersionInfo newest = table.newest_accepted(key);
   if (newest.state == VersionState::kLive) {
-    if (record_existing) reads_.push_back(ReadEntry{&table, std::move(key), true, newest.cts});
+    if (record_existing) {
+      reads_.push_back(ReadEntry{&table, std::move(key), true, newest.cts});
+      observed_beyond_snapshot_ = true;
+    }
     return kKeyExists;
   }
 
@@ -214,7 +217,8 @@ void TransactionManager::rollback(Transaction& txn) {
 
 Status TransactionManager::commit(Transaction& txn) {
   txn.check_active();
-  if (!txn.has_writes()) {
+  if (!txn.has_writes() && !txn.observed_beyond_snapshot_) {
+    txn.serialized_at_ = txn.snapshot();
     finish(txn, Transaction::State::kCommitted);  // serialized at its snapshot
     SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");
     return Status::Ok();
@@ -289,6 +293,13 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
     return kLostInsertRace;
   }
 
+  // A read-only transaction that observed newer state: its reads are
+  // current now, so it is serialized here, without a commit timestamp.
+  if (!txn.has_writes()) {
+    txn.serialized_at_ = commit_counter_;
+    return Status::Ok();
+  }
+
   // Allocate everything the install needs while failing is still harmless
   // (std::bad_alloc is turned into kNoMemory by commit()).
   for (const auto& table_writes : txn.writes_) {
@@ -335,6 +346,8 @@ bool TransactionManager::scan_still_current(const Transaction& txn,
 // later commit's publish would make it visible.
 void TransactionManager::install_and_publish(Transaction& txn) noexcept {
   const Timestamp cts = ++commit_counter_;
+  txn.commit_ts_ = cts;
+  txn.serialized_at_ = cts;
   for (auto& table_writes : txn.writes_) {
     if (!table_writes.second.empty()) {
       table_writes.first->install_prepared(std::move(table_writes.second), cts);

@@ -35,6 +35,18 @@ class Transaction {
 
   Timestamp snapshot() const noexcept { return snapshot_.timestamp(); }
   bool active() const noexcept { return state_ == State::kActive; }
+  // The commit timestamp of a committed read-write transaction (its place
+  // in the serial order); kNoTimestamp before commit, after an abort, and
+  // for a read-only transaction.
+  Timestamp commit_timestamp() const noexcept { return commit_ts_; }
+
+  // Where a committed transaction sits in the serial order: right after
+  // the commit with this timestamp (its CTS for a read-write transaction,
+  // which it follows as itself). A read-only transaction is serialized at
+  // its snapshot, unless it observed a key committed after its snapshot (a
+  // failed insert): then commit validates its reads and it is serialized at
+  // the commit point. kNoTimestamp unless committed.
+  Timestamp serialization_timestamp() const noexcept { return serialized_at_; }
 
   // Reads `key` at the snapshot, or from this transaction's own writes
   // (FR-TX-07). Reads of shared state are recorded for commit validation.
@@ -103,6 +115,12 @@ class Transaction {
 
   Snapshot snapshot_;
   State state_ = State::kActive;
+  Timestamp commit_ts_ = kNoTimestamp;
+  Timestamp serialized_at_ = kNoTimestamp;
+  // Set when the transaction learned something newer than its snapshot
+  // (a failed insert on a key committed after it); then even a read-only
+  // commit must validate its reads.
+  bool observed_beyond_snapshot_ = false;
   std::vector<ReadEntry> reads_;
   std::vector<ScanEntry> scans_;
   std::map<VersionedTable*, StagedWrites> writes_;

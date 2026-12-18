@@ -141,6 +141,52 @@ TEST(InsertTest, AFailedInsertWhoseKeyStaysLiveLetsTheTransactionCommit) {
   EXPECT_TRUE(manager.commit(*t).ok());
 }
 
+// A read-only transaction whose insert failed on a key committed after its
+// snapshot has seen newer state: it cannot be serialized at its snapshot,
+// so commit validates its reads (found by the M2-7 history checker).
+TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyIsValidatedAtCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "x", "1");
+  auto t = manager.begin();
+  EXPECT_EQ(t->get(table, "x").value, "1");
+  auto u = manager.begin();
+  u->put(table, "x", "2");
+  u->put(table, "k", "new");
+  ASSERT_TRUE(manager.commit(*u).ok());
+  EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);  // sees U's k
+  EXPECT_EQ(manager.commit(*t).code(), StatusCode::kConflict);  // but U's x is newer than its read
+}
+
+TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyIsSerializedAtItsCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "x", "1");
+  auto t = manager.begin();
+  EXPECT_EQ(t->get(table, "x").value, "1");
+  commit_put(manager, table, "k", "new");  // CTS 2
+  EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);
+  ASSERT_TRUE(manager.commit(*t).ok());
+  EXPECT_EQ(t->commit_timestamp(), kNoTimestamp);   // no writes
+  EXPECT_EQ(t->serialization_timestamp(), 2u);       // after the commit of k
+}
+
+TEST(InsertTest, SerializationTimestampsOfPlainCommits) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "x", "1");
+  auto reader = manager.begin();
+  (void)reader->get(table, "x");
+  commit_put(manager, table, "x", "2");
+  ASSERT_TRUE(manager.commit(*reader).ok());
+  EXPECT_EQ(reader->serialization_timestamp(), 1u);  // its snapshot
+  auto writer = manager.begin();
+  writer->put(table, "y", "1");
+  ASSERT_TRUE(manager.commit(*writer).ok());
+  EXPECT_EQ(writer->commit_timestamp(), 3u);
+  EXPECT_EQ(writer->serialization_timestamp(), 3u);
+}
+
 TEST(InsertTest, InsertAfterACommittedDeleteSucceeds) {
   TransactionManager manager;
   VersionedTable table;

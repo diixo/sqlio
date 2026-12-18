@@ -1,0 +1,409 @@
+// Random concurrent histories checked for serializability (roadmap M2-7,
+// FR-TX-04, INV-04). See tests/support/history.h for what is checked.
+//
+// Two drivers record histories on fresh tables:
+//   - interleaved: one thread keeps several transactions open and runs
+//     their operations in a seeded random order, so conflicts, phantoms
+//     and insert races are frequent and every history is reproducible;
+//   - threaded: several threads run transactions at once (real
+//     concurrency, run under TSan in CI).
+// CI runs 1 000 interleaved histories from fixed seeds plus 100 threaded
+// ones. SQLITE_MT_SEED=<n> replays one interleaved history; a failure
+// prints the seed and the whole history.
+
+#include "storage/versioned_table.h"
+#include "transaction/transaction_manager.h"
+#include "support/history.h"
+#include "support/seed.h"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace sqlite_mt {
+namespace {
+
+using test_support::check_history;
+using test_support::describe_history;
+using test_support::End;
+using test_support::Op;
+using test_support::OpKind;
+using test_support::ReferenceTable;
+using test_support::TxnRecord;
+
+constexpr std::size_t kTables = 2;
+constexpr int kInterleavedHistories = 1000;
+constexpr int kThreadedHistories = 100;
+const std::array<const char*, 5> kKeys = {"a", "b", "c", "d", "e"};
+
+// Runs random operations on behalf of one transaction and records them.
+class OpRunner {
+ public:
+  OpRunner(std::mt19937_64& rng, std::array<VersionedTable, kTables>& tables)
+      : rng_(rng), tables_(tables) {}
+
+  // One random operation; `newest` is recorded if known.
+  void step(Transaction& txn, TxnRecord& record, bool newest_known, Timestamp newest) {
+    Op op;
+    op.table = static_cast<int>(rng_() % kTables);
+    op.key = kKeys[rng_() % kKeys.size()];
+    op.newest_known = newest_known;
+    op.newest = newest;
+    VersionedTable& table = tables_[static_cast<std::size_t>(op.table)];
+    const unsigned choice = static_cast<unsigned>(rng_() % 100);
+    if (choice < 30) {
+      op.kind = OpKind::kGet;
+      const Lookup found = txn.get(table, op.key);
+      if (found.found) op.got = found.value;
+    } else if (choice < 50) {
+      op.kind = OpKind::kPut;
+      op.value = next_value(record);
+      txn.put(table, op.key, op.value);
+    } else if (choice < 60) {
+      op.kind = OpKind::kErase;
+      txn.erase(table, op.key);
+    } else if (choice < 82) {
+      op.kind = OpKind::kInsert;
+      op.value = next_value(record);
+      op.code = txn.insert(table, op.key, op.value).code();
+    } else {
+      op.kind = OpKind::kScan;
+      std::string a = kKeys[rng_() % kKeys.size()];
+      std::string b = kKeys[rng_() % kKeys.size()];
+      if (b < a) std::swap(a, b);
+      op.key = a;
+      op.end = b + "~";  // inclusive of b
+      const VersionedTable::ScanBatch batch =
+          txn.scan(table, KeyRange{op.key, true, op.end}, /*max_rows=*/100);
+      for (const VersionedTable::Row& row : batch.rows) op.rows.emplace_back(row.key, row.value);
+      op.more = batch.more;
+    }
+    record.ops.push_back(std::move(op));
+  }
+
+ private:
+  std::string next_value(const TxnRecord& record) {
+    return "T" + std::to_string(record.id) + "." + std::to_string(record.ops.size());
+  }
+
+  std::mt19937_64& rng_;
+  std::array<VersionedTable, kTables>& tables_;
+};
+
+std::vector<std::vector<ReferenceTable::Row>> final_rows(TransactionManager& manager,
+                                                         std::array<VersionedTable, kTables>& tables) {
+  std::vector<std::vector<ReferenceTable::Row>> rows(kTables);
+  auto reader = manager.begin();
+  for (std::size_t t = 0; t < kTables; ++t) {
+    const VersionedTable::ScanBatch batch = reader->scan(tables[t], KeyRange{}, 1000);
+    for (const VersionedTable::Row& row : batch.rows) rows[t].emplace_back(row.key, row.value);
+  }
+  manager.rollback(*reader);
+  return rows;
+}
+
+void finish(TransactionManager& manager, Transaction& txn, TxnRecord& record, bool commit,
+            Timestamp* newest) {
+  if (!commit) {
+    manager.rollback(txn);
+    record.end = End::kRolledBack;
+    return;
+  }
+  const Status status = manager.commit(txn);
+  if (status.ok()) {
+    record.end = End::kCommitted;
+    record.cts = txn.commit_timestamp();
+    record.serialized_at = txn.serialization_timestamp();
+    if (newest != nullptr && record.cts > *newest) *newest = record.cts;
+  } else {
+    record.end = End::kAborted;
+    record.commit_code = status.code();
+  }
+}
+
+// How often each outcome occurred, so that the workload provably reaches
+// the cases the checker is meant to judge.
+struct Stats {
+  int committed_read_write = 0;
+  int read_only_at_snapshot = 0;
+  int read_only_validated = 0;  // observed newer state, serialized at commit
+  int conflicts = 0;
+  int commit_constraints = 0;  // lost insert races
+  int statement_constraints = 0;
+  int rolled_back = 0;
+  int nonempty_scans = 0;
+
+  void add(const std::vector<TxnRecord>& records) {
+    for (const TxnRecord& record : records) {
+      for (const Op& op : record.ops) {
+        if (op.kind == OpKind::kInsert && op.code == StatusCode::kConstraint) ++statement_constraints;
+        if (op.kind == OpKind::kScan && !op.rows.empty()) ++nonempty_scans;
+      }
+      switch (record.end) {
+        case End::kCommitted:
+          if (record.cts != kNoTimestamp) {
+            ++committed_read_write;
+          } else if (record.serialized_at == record.snapshot) {
+            ++read_only_at_snapshot;
+          } else {
+            ++read_only_validated;
+          }
+          break;
+        case End::kAborted:
+          if (record.commit_code == StatusCode::kConflict) ++conflicts;
+          if (record.commit_code == StatusCode::kConstraint) ++commit_constraints;
+          break;
+        case End::kRolledBack:
+          ++rolled_back;
+          break;
+      }
+    }
+  }
+
+  std::string str() const {
+    return "committed read-write " + std::to_string(committed_read_write) +
+           ", read-only at snapshot " + std::to_string(read_only_at_snapshot) +
+           ", read-only validated " + std::to_string(read_only_validated) + ", CONFLICT " +
+           std::to_string(conflicts) + ", CONSTRAINT at commit " +
+           std::to_string(commit_constraints) + ", CONSTRAINT at statement " +
+           std::to_string(statement_constraints) + ", rolled back " + std::to_string(rolled_back) +
+           ", non-empty scans " + std::to_string(nonempty_scans);
+  }
+};
+
+// One history: up to three transactions open at once, eight in total, each
+// with up to five operations, interleaved in a seeded random order.
+std::string run_interleaved(std::uint64_t seed, Stats* stats) {
+  std::mt19937_64 rng(seed);
+  TransactionManager manager;
+  std::array<VersionedTable, kTables> tables;
+  OpRunner runner(rng, tables);
+  std::vector<TxnRecord> records;
+  struct Slot {
+    std::unique_ptr<Transaction> txn;
+    std::size_t record = 0;
+  };
+  std::array<Slot, 3> slots;
+  constexpr int kTransactions = 8;
+  constexpr std::size_t kMaxOps = 5;
+  int begun = 0;
+  Timestamp newest = kNoTimestamp;
+
+  for (;;) {
+    bool any_open = false;
+    for (const Slot& slot : slots) any_open = any_open || slot.txn != nullptr;
+    if (!any_open && begun == kTransactions) break;
+
+    Slot& slot = slots[rng() % slots.size()];
+    if (slot.txn == nullptr) {
+      if (begun == kTransactions) continue;
+      slot.txn = manager.begin();
+      TxnRecord record;
+      record.id = ++begun;
+      record.snapshot = slot.txn->snapshot();
+      slot.record = records.size();
+      records.push_back(std::move(record));
+      continue;
+    }
+    TxnRecord& record = records[slot.record];
+    if (record.ops.size() >= kMaxOps || rng() % 4 == 0) {
+      record.newest_known = true;
+      record.newest = newest;
+      finish(manager, *slot.txn, record, /*commit=*/rng() % 8 != 0, &newest);
+      slot.txn.reset();
+    } else {
+      runner.step(*slot.txn, record, /*newest_known=*/true, newest);
+    }
+  }
+
+  if (stats != nullptr) stats->add(records);
+  const std::string error = check_history(kTables, records, final_rows(manager, tables));
+  if (error.empty()) return "";
+  return error + "\nseed " + std::to_string(seed) + " (replay with SQLITE_MT_SEED=" +
+         std::to_string(seed) + ")\n" + describe_history(records);
+}
+
+// One history with real threads: three threads, three transactions each.
+std::string run_threaded(std::uint64_t seed) {
+  TransactionManager manager;
+  std::array<VersionedTable, kTables> tables;
+  constexpr int kThreads = 3;
+  constexpr int kPerThread = 3;
+  std::vector<std::vector<TxnRecord>> per_thread(kThreads);
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      std::mt19937_64 rng(seed * 31 + static_cast<std::uint64_t>(t));
+      OpRunner runner(rng, tables);
+      for (int i = 0; i < kPerThread; ++i) {
+        TxnRecord record;
+        record.id = t * kPerThread + i + 1;
+        auto txn = manager.begin();
+        record.snapshot = txn->snapshot();
+        const std::size_t ops = 1 + rng() % 5;
+        for (std::size_t k = 0; k < ops; ++k) runner.step(*txn, record, false, kNoTimestamp);
+        finish(manager, *txn, record, /*commit=*/rng() % 8 != 0, nullptr);
+        per_thread[static_cast<std::size_t>(t)].push_back(std::move(record));
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+
+  std::vector<TxnRecord> records;
+  for (auto& list : per_thread) {
+    for (TxnRecord& record : list) records.push_back(std::move(record));
+  }
+  const std::string error = check_history(kTables, records, final_rows(manager, tables));
+  if (error.empty()) return "";
+  return error + "\nthreaded seed " + std::to_string(seed) + "\n" + describe_history(records);
+}
+
+TEST(HistoryCheckTest, RandomInterleavedHistoriesAreSerializableInCommitOrder) {
+  const std::string variable = test_support::seed_variable();
+  if (!variable.empty()) {
+    std::string error;
+    const std::optional<std::uint64_t> seed = test_support::parse_seed(variable, &error);
+    ASSERT_TRUE(seed.has_value()) << error;
+    EXPECT_EQ(run_interleaved(*seed, nullptr), "");
+    return;
+  }
+  Stats stats;
+  for (int i = 1; i <= kInterleavedHistories; ++i) {
+    const std::string error = run_interleaved(static_cast<std::uint64_t>(i), &stats);
+    ASSERT_EQ(error, "");
+  }
+  RecordProperty("outcomes", stats.str());
+  std::cout << "[ outcomes ] " << stats.str() << "\n";
+  // Every kind of outcome must occur, or the checker judged nothing there.
+  EXPECT_GT(stats.committed_read_write, 0) << stats.str();
+  EXPECT_GT(stats.read_only_at_snapshot, 0) << stats.str();
+  EXPECT_GT(stats.read_only_validated, 0) << stats.str();
+  EXPECT_GT(stats.conflicts, 0) << stats.str();
+  EXPECT_GT(stats.commit_constraints, 0) << stats.str();
+  EXPECT_GT(stats.statement_constraints, 0) << stats.str();
+  EXPECT_GT(stats.rolled_back, 0) << stats.str();
+  EXPECT_GT(stats.nonempty_scans, 0) << stats.str();
+}
+
+TEST(HistoryCheckTest, RandomThreadedHistoriesAreSerializableInCommitOrder) {
+  for (int i = 1; i <= kThreadedHistories; ++i) {
+    const std::string error = run_threaded(static_cast<std::uint64_t>(i));
+    ASSERT_EQ(error, "");
+  }
+}
+
+// --- The checker itself must reject what is not serializable ---------------------------
+
+Op get_op(int table, const std::string& key, std::optional<std::string> got) {
+  Op op;
+  op.kind = OpKind::kGet;
+  op.table = table;
+  op.key = key;
+  op.got = std::move(got);
+  return op;
+}
+
+Op put_op(int table, const std::string& key, const std::string& value) {
+  Op op;
+  op.kind = OpKind::kPut;
+  op.table = table;
+  op.key = key;
+  op.value = value;
+  return op;
+}
+
+TxnRecord committed(int id, Timestamp snapshot, Timestamp cts, std::vector<Op> ops) {
+  TxnRecord record;
+  record.id = id;
+  record.snapshot = snapshot;
+  record.cts = cts;
+  record.end = End::kCommitted;
+  record.ops = std::move(ops);
+  return record;
+}
+
+// Write skew: both read x and y absent, each writes the other. Committed
+// in that order, the second transaction's read is wrong at its CTS.
+TEST(HistoryCheckerSelfTest, RejectsWriteSkew) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {get_op(0, "x", std::nullopt), put_op(0, "y", "1")}),
+      committed(2, 0, 2, {get_op(0, "y", std::nullopt), put_op(0, "x", "2")}),
+  };
+  const std::string error = check_history(1, history, {{{"x", "2"}, {"y", "1"}}});
+  EXPECT_NE(error.find("T2 op 0"), std::string::npos) << error;
+}
+
+TEST(HistoryCheckerSelfTest, RejectsALostUpdate) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "x", "0")}),
+      committed(2, 1, 2, {get_op(0, "x", "0"), put_op(0, "x", "1")}),
+      committed(3, 1, 3, {get_op(0, "x", "0"), put_op(0, "x", "2")}),
+  };
+  EXPECT_NE(check_history(1, history, {{{"x", "2"}}}).find("T3 op 0"), std::string::npos);
+}
+
+TEST(HistoryCheckerSelfTest, RejectsAPhantom) {
+  Op scan;
+  scan.kind = OpKind::kScan;
+  scan.key = "a";
+  scan.end = "z";  // saw nothing
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "m", "1")}),
+      committed(2, 0, 2, {scan, put_op(0, "count", "0")}),
+  };
+  EXPECT_NE(check_history(1, history, {{{"count", "0"}, {"m", "1"}}}).find("T2 op 0"),
+            std::string::npos);
+}
+
+TEST(HistoryCheckerSelfTest, RejectsAReadOnlyTransactionSeeingAPartialCommit) {
+  TxnRecord reader;
+  reader.id = 2;
+  reader.snapshot = 1;
+  reader.serialized_at = 1;
+  reader.end = End::kCommitted;
+  reader.ops = {get_op(0, "x", "1"), get_op(0, "y", std::nullopt)};  // y was written with x
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {put_op(0, "x", "1"), put_op(0, "y", "1")}), reader};
+  EXPECT_NE(check_history(1, history, {{{"x", "1"}, {"y", "1"}}}).find("T2 op 1"), std::string::npos);
+}
+
+TEST(HistoryCheckerSelfTest, RejectsAWrongFinalStateAndCommitTimestampGaps) {
+  const std::vector<TxnRecord> one = {committed(1, 0, 1, {put_op(0, "x", "1")})};
+  EXPECT_NE(check_history(1, one, {{{"x", "other"}}}).find("final table"), std::string::npos);
+  const std::vector<TxnRecord> gap = {committed(1, 0, 2, {put_op(0, "x", "1")})};
+  EXPECT_NE(check_history(1, gap, {{{"x", "1"}}}).find("not 1..m"), std::string::npos);
+}
+
+TEST(HistoryCheckerSelfTest, RejectsAConstraintOutcomeWithoutALostRace) {
+  Op insert;
+  insert.kind = OpKind::kInsert;
+  insert.key = "k";
+  insert.value = "v";
+  insert.newest_known = true;
+  TxnRecord loser;
+  loser.id = 1;
+  loser.ops = {insert};
+  loser.end = End::kAborted;
+  loser.commit_code = StatusCode::kConstraint;
+  loser.newest_known = true;  // nothing committed: k is absent
+  EXPECT_NE(check_history(1, {loser}, {{}}).find("CONSTRAINT"), std::string::npos);
+}
+
+TEST(HistoryCheckerSelfTest, AcceptsASerialHistory) {
+  const std::vector<TxnRecord> history = {
+      committed(1, 0, 1, {get_op(0, "x", std::nullopt), put_op(0, "x", "1")}),
+      committed(2, 1, 2, {get_op(0, "x", "1"), put_op(0, "x", "2")}),
+  };
+  EXPECT_EQ(check_history(1, history, {{{"x", "2"}}}), "");
+}
+
+}  // namespace
+}  // namespace sqlite_mt

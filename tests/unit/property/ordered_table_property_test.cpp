@@ -6,6 +6,7 @@
 
 #include "storage/ordered_table.h"
 #include "support/reference_model.h"
+#include "support/seed.h"
 
 #include <gtest/gtest.h>
 
@@ -21,43 +22,12 @@
 namespace sqlite_mt {
 namespace {
 
+using test_support::parse_seed;
 using test_support::ReferenceTable;
+using test_support::seed_variable;
 
 constexpr int kOperationsPerSeed = 10000;
 constexpr std::uint64_t kCiSeeds[] = {1, 2, 3, 4, 5, 6, 7, 8, 0xC0FFEE, 0x5EED};
-
-// SQLITE_MT_SEED from the environment: unset or empty means "use the CI
-// seeds"; otherwise it must be a decimal number or 0x-prefixed hex.
-// Anything else fails the test with a clear message instead of guessing.
-std::optional<std::uint64_t> parse_seed(const std::string& text, std::string* error) {
-  const bool hex = text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
-  const std::string digits = hex ? text.substr(2) : text;
-  const std::string allowed = hex ? "0123456789abcdefABCDEF" : "0123456789";
-  if (digits.empty() || digits.find_first_not_of(allowed) != std::string::npos) {
-    *error = "SQLITE_MT_SEED must be a decimal number or 0x-prefixed hex: '" + text + "'";
-    return std::nullopt;
-  }
-  try {
-    return std::stoull(digits, nullptr, hex ? 16 : 10);
-  } catch (const std::out_of_range&) {
-    *error = "SQLITE_MT_SEED does not fit in 64 bits: '" + text + "'";
-    return std::nullopt;
-  }
-}
-
-std::string seed_variable() {
-#if defined(_MSC_VER)
-  char* raw = nullptr;
-  std::size_t length = 0;
-  if (_dupenv_s(&raw, &length, "SQLITE_MT_SEED") != 0 || raw == nullptr) return "";
-  const std::string text(raw);
-  std::free(raw);
-  return text;
-#else
-  const char* raw = std::getenv("SQLITE_MT_SEED");
-  return raw == nullptr ? std::string() : std::string(raw);
-#endif
-}
 
 // A small key space so that operations collide often. It includes the empty
 // key, NUL bytes, and bytes on both sides of 0x80 to exercise ordering.

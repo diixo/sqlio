@@ -99,7 +99,7 @@ stateDiagram-v2
 - Only the commit critical section moves a transaction from `Validating` to `Accepted`.
 - `commit()` returns success only in `Committed`, when `visible_ts ≥ CTS`; a durable but unpublished commit is not yet acknowledged.
 - Statements and cursors hold their own snapshot registration until exhausted, reset or closed, and may outlive their transaction's commit (ADR-0001). A statement is used by one thread at a time, like its connection.
-- Read-only transactions skip validation: `Active → Committed` directly (ADR-0001 explains why this stays serializable).
+- Read-only transactions skip validation: `Active → Committed` directly (ADR-0001 explains why this stays serializable), unless they observed a key committed after their snapshot through a failed insert; then their reads are validated at commit.
 
 ## 5. Invariants
 
