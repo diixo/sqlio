@@ -4,7 +4,9 @@ add_executable(multisqlite_unit_tests
   core/result_test.cpp
   core/limits_test.cpp
   core/bytes_test.cpp
-  core/crc32c_test.cpp)
+  core/crc32c_test.cpp
+  core/latch_test.cpp
+  storage/ordered_table_test.cpp)
 
 target_link_libraries(multisqlite_unit_tests PRIVATE
   multisqlite::multisqlite
@@ -19,4 +21,7 @@ target_compile_definitions(multisqlite_unit_tests PRIVATE
 
 multisqlite_configure_target(multisqlite_unit_tests)
 
-gtest_discover_tests(multisqlite_unit_tests DISCOVERY_TIMEOUT 30)
+# A hanging test must fail, not stall CI: every test gets a time limit.
+gtest_discover_tests(multisqlite_unit_tests
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES TIMEOUT 120)
