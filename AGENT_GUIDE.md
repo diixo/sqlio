@@ -59,3 +59,9 @@ C++ engine (presets in `CMakePresets.json`, output in `build/<preset>/`):
 - Fuzzing (libFuzzer + ASan): preset `msvc-fuzz` on Windows (through `tools\msvc.cmd`) or `fuzz` with Clang; build it, then run e.g. `build/msvc-fuzz/tests/fuzz/byte_reader_fuzz.exe build/msvc-fuzz/corpus -create_missing_dirs=1 -max_total_time=60`. Keep corpora under `build/`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request: Windows MSVC (Debug and Release), Linux GCC and Clang, macOS AppleClang, Linux ASan+UBSan and TSan, the minimum CMake 3.20, a 60-second run of each fuzz target, and the hook tests. All jobs must pass before merging.
+
+## Working with GitHub
+
+- Use the `gh` CLI for pull requests, CI status and logs (`gh run watch`, `gh run view --log-failed`). Unauthenticated API calls are limited to 60 per hour, which polling CI exhausts quickly.
+- On CI failures, Linux and macOS jobs also report the first errors as annotations (`tools/ci-annotate.sh`).
+- The command safety hook also inspects commit messages passed on the command line; a message that mentions a destructive command is blocked. Write such messages to a file and commit with `git commit -F <file>`.

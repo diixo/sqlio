@@ -14,7 +14,7 @@ Check, in this order, only what applies to the change:
 4. **Untrusted input:** every length and offset from files or SQL checked before use (INV-10); limits enforced.
 5. **Persistence (M3+):** write-ahead rule, commit acknowledgement after durable flush, recovery idempotence, torn and short writes, ambiguous outcomes.
 6. **Portability:** strict C++17 only (no C++20/23 library or language features), no compiler extensions, platform code behind the VFS.
-7. **Tests:** a test that would fail without the change; concurrency tests bounded and deterministic where possible; requirement IDs cited.
+7. **Tests:** a test that would fail without the change (and a mutation check that shows it); concurrency tests bounded and deterministic where possible, with no early return (failed `ASSERT_*`) before threads are joined; random tests replayable on every compiler (no several random draws inside one call's arguments, whose evaluation order is unspecified); requirement IDs cited.
 8. **Claims:** documentation, compatibility matrix and progress report claim nothing the tests do not show.
 
 For a design document instead of code, apply the same list to the described behavior: look for gaps in correctness arguments, missing failure modes, contradictions between documents, and claims about external systems that are wrong.
