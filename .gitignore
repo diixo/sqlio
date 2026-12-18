@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+.aws/
+
+# Local editor and assistant settings
+/.vscode/
+/.claude/settings.local.json
+/.codex/auth.json
+
+# Operating system files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,14 @@
+---
+name: plan
+description: Make a concise, verifiable plan for a non-trivial or ambiguous software change before editing.
+---
+
+Use this workflow for multi-file, ambiguous, or behavior-changing tasks.
+
+1. Restate the requested outcome and observable acceptance criteria.
+2. Inspect relevant implementation, tests, and project instructions before proposing changes.
+3. Identify the smallest set of files and checks needed.
+4. Note assumptions, compatibility concerns, and any user decision that blocks implementation.
+5. Present a short ordered plan. Ask for clarification when a meaningful product or safety decision cannot be inferred.
+
+Do not edit files as part of this planning workflow. For a clear, narrowly scoped task, skip the plan and work directly.

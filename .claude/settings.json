@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py -3 .claude/hooks/guard_dangerous_command.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
