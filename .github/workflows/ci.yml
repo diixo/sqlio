@@ -1,15 +1,122 @@
 name: CI
 
+# Required checks for merging (roadmap M1-2, ADR-0005): the engine on every
+# supported compiler and platform, sanitizers, the minimum CMake version, a
+# short fuzzing run, and the agent tooling tests.
+
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  hook-tests:
+    name: Agent hook tests
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.12"
       - run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  build-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows MSVC", os: windows-2022, preset: msvc-debug }
+          - { name: "Windows MSVC Release", os: windows-2022, preset: msvc-release }
+          - { name: "Linux GCC", os: ubuntu-24.04, preset: linux-gcc }
+          - { name: "Linux Clang", os: ubuntu-24.04, preset: linux-clang }
+          - { name: "macOS AppleClang", os: macos-14, preset: macos-clang }
+          - { name: "Linux ASan+UBSan", os: ubuntu-24.04, preset: asan, sanitizer: true }
+          - { name: "Linux TSan", os: ubuntu-24.04, preset: tsan, sanitizer: true }
+    env:
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      # Recent Ubuntu kernels use more mmap randomness than older sanitizer
+      # runtimes accept ("unexpected memory mapping"); reduce it for the job.
+      - name: Allow sanitizer memory layout
+        if: matrix.sanitizer
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Configure, build and test (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          tools\msvc.cmd cmake --preset ${{ matrix.preset }} || exit /b 1
+          tools\msvc.cmd cmake --build --preset ${{ matrix.preset }} || exit /b 1
+          tools\msvc.cmd ctest --preset ${{ matrix.preset }}
+
+      - name: Configure, build and test
+        if: runner.os != 'Windows'
+        run: |
+          cmake --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }}
+          ctest --preset ${{ matrix.preset }}
+
+  cmake-minimum:
+    name: Minimum CMake 3.20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Download CMake 3.20.6 (hash-checked)
+        run: |
+          curl -sSLo cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.20.6/cmake-3.20.6-linux-x86_64.tar.gz
+          echo "458777097903b0f35a0452266b923f0a2f5b62fe331e636e2dcc4b636b768e36  cmake.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cmake" && tar -xzf cmake.tar.gz -C "$RUNNER_TEMP/cmake" --strip-components=1
+          echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
+      - name: Configure, build and test
+        run: |
+          cmake --version
+          cmake --preset linux-gcc
+          cmake --build --preset linux-gcc
+          ctest --preset linux-gcc
+
+  fuzz:
+    name: Fuzz (Clang, ASan+UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Allow sanitizer memory layout
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build fuzz targets
+        run: |
+          cmake --preset fuzz
+          cmake --build --preset fuzz
+      - name: Run each fuzz target for 60 seconds
+        run: |
+          set -e
+          for target in build/fuzz/tests/fuzz/*_fuzz; do
+            echo "::group::$(basename "$target")"
+            "$target" -max_total_time=60 -print_final_stats=1 -create_missing_dirs=1 "build/fuzz/corpus-$(basename "$target")"
+            echo "::endgroup::"
+          done
