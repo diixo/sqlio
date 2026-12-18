@@ -2,29 +2,52 @@
 
 These rules apply whether the repository is being changed with Claude Code, Codex, or by a person.
 
+## Project sources of truth
+
+- [`docs/SQLITE_CPP17_SDLC.md`](docs/SQLITE_CPP17_SDLC.md): the original specification.
+- [`docs/requirements.md`](docs/requirements.md): requirement IDs (CON-, FR-, NFR-). Cite them in plans, tests, ADRs and pull requests.
+- [`docs/architecture.md`](docs/architecture.md) and [`docs/adr/`](docs/adr/): module boundaries, invariants (INV-) and decisions.
+- [`docs/roadmap.md`](docs/roadmap.md): backlog task IDs (M1-3, M2-4, ...) with acceptance evidence.
+- [`docs/progress.md`](docs/progress.md): actual status, owner decisions, waivers, known limitations.
+
+## Milestones and decisions
+
+- Work only on tasks of the current milestone. A milestone starts after the previous gate passes in CI or the owner records a waiver in `docs/progress.md`.
+- One backlog task is one pull request. Split a task that does not fit one reviewable change and update the roadmap.
+- Record design decisions and deviations as ADRs (`docs/adr/0000-template.md`). Ask the owner before changing C++17, embedded deployment, the isolation target, compatibility policy, file format or release scope.
+- Before persistence code (M3), the file format spec must be approved.
+
 ## Before changing code
 
-- Read the relevant implementation, tests, and documentation first.
-- Confirm the requested behavior and identify observable acceptance criteria.
+- Read the relevant implementation, tests, documentation and ADRs first.
+- Confirm the requested behavior and identify observable acceptance criteria, linked to requirement and task IDs.
 - For multi-file or ambiguous work, make a short plan. Ask the user when a product or safety decision cannot be inferred.
 - Preserve unrelated working-tree changes.
 
 ## While working
 
 - Prefer the smallest complete change and reuse existing project patterns.
-- Do not add dependencies unless the task needs them.
+- Strict C++17: no C++20/23 features, no compiler extensions in portable code. Use `Status`/`Result<T>` for errors; no exceptions across module or ABI boundaries.
+- Do not add dependencies unless the task needs them; register any new one in `docs/dependencies.md`.
 - Do not expose secrets, disable checks, or run destructive commands.
-- Add or update tests for behavior changes and directly related documentation.
+- Write the test first for behavior changes and confirm it fails for the right reason. Update directly related documentation and the compatibility matrix.
 - Keep error handling explicit; do not hide failures behind success-shaped fallbacks.
+- Do not count stubs, TODOs or mocked critical paths as implemented features.
 
 ## Before handing off
 
-- Run the narrowest relevant tests, then broader checks if needed.
+- Build and run the narrowest relevant tests, then the module's tests, then all tests.
 - Review the diff for regressions, accidental files, and unrelated changes.
-- Report what changed, which checks ran, and any remaining limitations.
+- Update `docs/progress.md` with the task status and evidence.
+- Report what changed, the exact commands and their results, and any remaining limitations. Never report a check that was not run; state which platforms and sanitizers were not covered locally.
 
 ## Repository checks
 
+Agent tooling (the command safety hook):
+
 - Windows: `py -3 -m unittest discover -s tests -p "test_*.py" -v`
 - macOS/Linux: `python3 -m unittest discover -s tests -p "test_*.py" -v`
-- GitHub Actions runs the tests on pushes and pull requests.
+
+C++ engine: build and test commands are added by task M1-1 (CMake presets + CTest).
+
+GitHub Actions runs the checks on pushes and pull requests.

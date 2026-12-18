@@ -1,22 +1,26 @@
-# Project name
+# multisqlite
 
-<!-- Replace this section with a description of your project. See "Adapting the template" below. -->
+An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. `multisqlite` is a working name.
 
-Describe what this project does, who it is for, and how to run it.
+**Status: milestone M0 (discovery). There is no engine code yet**, and nothing in the [compatibility matrix](docs/compatibility/matrix.md) is implemented. Do not use this for data.
 
-## About this template
+## Documents
 
-This repository is a template for developing Python projects with an AI assistant, Claude Code or Codex, in a repeatable loop. You state the task and define what "done" means. The assistant makes the change, runs the tests, and prepares the result for review. You look at the code changes and the check results and decide whether the work is ready to merge.
+| Document | Contents |
+|---|---|
+| [Specification](docs/SQLITE_CPP17_SDLC.md) | Original product and SDLC brief |
+| [Requirements](docs/requirements.md) | Requirement IDs, ambiguities and proposed resolutions |
+| [Architecture](docs/architecture.md) | Modules, transaction lifecycle, invariants |
+| [ADRs](docs/adr/) | Concurrency control, storage, SQL front end, Python bindings, toolchain |
+| [Testing strategy](docs/testing/strategy.md) | Test families and rules |
+| [Roadmap](docs/roadmap.md) | Milestones, backlog with acceptance criteria, risks, traceability |
+| [Progress](docs/progress.md) | Actual status, owner decisions, waivers |
+| [Threat model](docs/threat-model.md) | Untrusted inputs, threats and mitigations |
+| [M0 review](docs/m0-review.md) | Decisions waiting for the project owner |
 
-The template provides:
+## Development process
 
-- Shared rules for agents and people in [`AGENT_GUIDE.md`](AGENT_GUIDE.md)
-- Planning, verification, and review skills for both assistants
-- A read-only reviewer subagent for Claude Code
-- A Claude Code hook that blocks known destructive Bash and PowerShell commands, with tests
-- A GitHub Actions workflow that runs the tests on every push and pull request
-
-New to this workflow? Work through the [tutorial](docs/tutorial.md) first.
+Work is done with an AI assistant (Claude Code or Codex) in a repeatable loop: plan → failing test → implementation → verification → review → pull request. You state the task and what "done" means; the assistant makes the change, runs the build and tests, and prepares the result for review; you decide whether it is ready to merge. Shared rules are in [`AGENT_GUIDE.md`](AGENT_GUIDE.md).
 
 ## Choose an assistant
 
@@ -44,10 +48,10 @@ Codex loads project settings only for a trusted repository. Before trusting it, 
 
 ## Getting started
 
-1. Install Python 3.10+ and choose Claude Code or Codex.
+1. Install Python 3.10+ and choose Claude Code or Codex. The C++ toolchain (CMake 3.20+, a C++17 compiler) is needed from milestone M1.
 2. Open this repository in VS Code or from your assistant's command line.
 3. Read the instructions for your assistant above.
-4. Run the tests from the repository root:
+4. Run the agent tooling tests from the repository root (engine tests arrive with M1):
 
    **Windows**
 
@@ -69,28 +73,16 @@ Codex loads project settings only for a trusted repository. Before trusting it, 
 
 Each change goes through the same loop. In Claude Code:
 
-1. **State the task with `/plan`.** Name the files involved, the behavior you want, and how to tell it works. The assistant reads the code and tests and answers with acceptance criteria, the files to change, and the test that will demonstrate the behavior. Planning changes nothing.
+1. **State the task with `/plan`.** Name the backlog task from the [roadmap](docs/roadmap.md). The assistant reads the code, tests and ADRs and answers with acceptance criteria, requirement IDs, the files to change, and the test that will demonstrate the behavior. Planning changes nothing.
 
-   > /plan Read `<files>`. `<What should change>`. Acceptance criteria: `<input>` gives `<expected result>`; `<existing behavior>` keeps working. Write a failing test first.
+   > /plan Task M1-4 from docs/roadmap.md. Acceptance criteria as listed there; also `<extra criteria>`. Write a failing test first.
 
 2. **Implement test first.** Ask the assistant to write the test, run it, and confirm that it fails for the right reason before changing the code.
 3. **Verify with `/quality-gate`.** The assistant runs the relevant tests, inspects the full diff, and reports exactly which checks ran and how they ended.
 4. **Review.** Ask the assistant to give the `reviewer` subagent the acceptance criteria and the diff, including new files. Go through the findings and rerun the tests if the code changed.
-5. **Open a pull request.** Ask for a short description of the behavior before and after the change, plus the test results. Check CI before merging.
+5. **Open a pull request** using the [PR template](.github/pull_request_template.md): task and requirement IDs, behavior before and after, exact checks, reviewer findings. Update [`docs/progress.md`](docs/progress.md). Check CI on every platform before merging.
 
 In Codex, the same steps use `$plan`, `$quality-gate`, and `$reviewer`.
-
-## Adapting the template
-
-After creating a repository from this template:
-
-1. **Describe your project** in the first section of this README, and remove this section once you are done.
-2. **Put your code and tests in place.** Tests go in `tests/` as `test_*.py` files; the test command, [`AGENT_GUIDE.md`](AGENT_GUIDE.md), and [`ci.yml`](.github/workflows/ci.yml) all run `discover -s tests`. If you change the layout, for example to `src/` with an installable package, or switch to pytest, update the test command in all three places. A directory that `unittest` cannot import is skipped without a warning, so confirm the number of tests found in the output.
-3. **Check the hook's Python command** in [`.claude/settings.json`](.claude/settings.json) for your platform, as described under [Claude Code](#claude-code).
-4. **Add dependencies only when needed.** The template itself needs no virtual environment and no extra packages.
-5. **Decide about the tutorial.** [`docs/tutorial.md`](docs/tutorial.md) is safe to keep or delete; nothing else depends on it.
-
-To offer this repository as a template on GitHub, turn on **Settings → General → Template repository**.
 
 ## Safety checks
 
@@ -104,4 +96,4 @@ Cost depends on the assistant, the model, the context size, and the tools used. 
 
 ## Credits
 
-The idea comes from the [Claude Code Pro course by FoxmindEd](https://foxminded.ua/claude-code-pro/). This adaptation uses Python instead of JavaScript.
+The development process comes from the [sdlc template](https://github.com/diixo/sdlc), based on the [Claude Code Pro course by FoxmindEd](https://foxminded.ua/claude-code-pro/).
