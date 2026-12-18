@@ -6,7 +6,9 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -37,6 +39,54 @@ TEST(InterleavingTest, TwoThreadScheduleRunsInTheStatedOrderEveryTime) {
     ASSERT_EQ(order, script) << "run " << run;
     ASSERT_EQ(schedule.trace(), script) << "run " << run;
   }
+}
+
+// Deterministic proof that a step starts only after the previous one has
+// finished: every step marks itself as running, pauses, and fails if
+// another step is running at the same time.
+TEST(InterleavingTest, NoTwoStepsEverOverlap) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  const auto b = schedule.actor("B");
+  std::atomic<int> running{0};
+  for (int i = 0; i < 20; ++i) {
+    schedule.step(i % 2 == 0 ? a : b, "step " + std::to_string(i), [&running] {
+      if (running.fetch_add(1) != 0) throw std::runtime_error("two steps overlap");
+      std::this_thread::sleep_for(2ms);
+      running.fetch_sub(1);
+    });
+  }
+  EXPECT_EQ(schedule.run(), "");
+}
+
+TEST(InterleavingTest, AnExceptionWithAnEmptyMessageStillFails) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  bool later_step_ran = false;
+  schedule.step(a, "A throws empty", [] { throw std::runtime_error(""); });
+  schedule.step(a, "A later", [&] { later_step_ran = true; });
+  const std::string error = schedule.run();
+  EXPECT_NE(error.find("empty message"), std::string::npos) << error;
+  EXPECT_FALSE(later_step_ran);
+}
+
+// ASSERT_* inside a step returns only from the lambda; the harness must
+// still stop. The check runs in a child process, where the failure is
+// recorded normally (EXPECT_FATAL_FAILURE would intercept it and hide it
+// from the harness). The child exits with 0 only if the schedule stopped.
+int run_schedule_with_failing_assert() {
+  bool later_step_ran = false;
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  schedule.step(a, "A asserts", [] { ASSERT_TRUE(false) << "deliberate"; });
+  schedule.step(a, "A later", [&] { later_step_ran = true; });
+  const std::string error = schedule.run();
+  const bool stopped = !later_step_ran && error.find("fatal gtest assertion") != std::string::npos;
+  return stopped ? 0 : 1;
+}
+
+TEST(InterleavingDeathTest, AFatalAssertionInAStepStopsTheSchedule) {
+  EXPECT_EXIT(std::exit(run_schedule_with_failing_assert()), ::testing::ExitedWithCode(0), "");
 }
 
 TEST(InterleavingTest, EachActorRunsAllItsStepsOnItsOwnThread) {

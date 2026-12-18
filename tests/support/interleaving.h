@@ -12,14 +12,18 @@
 // - a step starts only after the previous step has finished, and everything
 //   the previous step wrote is visible to it (the harness's mutex orders
 //   them), so steps need no synchronisation of their own;
-// - an exception in a step stops the schedule; run() returns a description
-//   and the remaining steps do not run;
+// - an exception in a step, or a fatal gtest assertion (ASSERT_*) inside it,
+//   stops the schedule; run() returns a description and the remaining steps
+//   do not run (ASSERT_* only returns from the step's lambda, so the harness
+//   checks for fatal failures after each step);
 // - a step that runs longer than the step timeout aborts the process with
 //   its label, because a deadlocked thread cannot be stopped safely. Under
 //   CTest the abort shows up as a failed test instead of a stalled run.
 //
-// Steps must therefore not wait for a later step. Tests that need a thread
-// to block (for example on a latch) do that outside the harness.
+// Steps must therefore not wait for a later step. Steps that are expected to
+// block (on a latch, a commit waiting for publication) and pausing a thread
+// inside an engine call are planned as roadmap tasks M2-1b (asynchronous
+// steps) and M2-2 (test sync points in the engine).
 //
 // Example:
 //   Interleaving schedule;
@@ -30,6 +34,8 @@
 //   ASSERT_EQ(schedule.run(), "");
 
 #include "core/check.h"
+
+#include <gtest/gtest.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -119,17 +125,25 @@ class Interleaving {
       Step& current = steps_[next_];
       guard.unlock();
 
+      bool failed = false;
       std::string failure;
       try {
         current.body();
       } catch (const std::exception& e) {
+        failed = true;
         failure = e.what();
       } catch (...) {
+        failed = true;
         failure = "unknown exception";
       }
+      if (!failed && ::testing::Test::HasFatalFailure()) {
+        failed = true;
+        failure = "a fatal gtest assertion failed";
+      }
+      if (failed && failure.empty()) failure = "exception with an empty message";
 
       guard.lock();
-      if (failure.empty()) {
+      if (!failed) {
         trace_.push_back(current.label);
         ++next_;
       } else {
