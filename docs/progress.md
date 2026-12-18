@@ -27,9 +27,13 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 2026-12-18: the project owner accepted all proposed defaults D1–D23 in [`m0-review.md`](m0-review.md) and ADRs 0001–0005. Consequences worth noting:
 
-- D7: no license is chosen yet; one must be chosen before the repository is made public.
-- D18–D20 need owner actions that are still open: create the GitHub repository (private), install and sign in to `gh`; WSL stays optional. Until a remote exists, task branches are merged locally.
+- D19–D20: installing and signing in to `gh` is still open; WSL stays optional.
 - D8: Python 3.11+ must be installed locally before M5.
+
+2026-12-18, later the same day: the owner changed two decisions.
+
+- D7: license is **Apache-2.0** (`LICENSE`, canonical text from apache.org).
+- D18: the repository is **public** at https://github.com/diixo/sqlite-mt instead of private. Review flow otherwise unchanged (one pull request per task, owner merges).
 
 ## Waivers
 

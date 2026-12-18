@@ -110,6 +110,10 @@ The Claude hook checks commands from the Bash and PowerShell tools and blocks a 
 
 Cost depends on the assistant, the model, the context size, and the tools used. If your assistant supports a spending limit, set one there. Never commit API keys, tokens, or other secrets to the repository; use the assistant's own authentication or a secrets manager.
 
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Third-party components and their licenses are listed in [`docs/dependencies.md`](docs/dependencies.md).
+
 ## Credits
 
 The development process comes from the [sdlc template](https://github.com/diixo/sdlc), based on the [Claude Code Pro course by FoxmindEd](https://foxminded.ua/claude-code-pro/).

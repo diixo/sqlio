@@ -1,6 +1,6 @@
 # M0 review: decisions for the project owner
 
-**Outcome:** all defaults below accepted by the project owner on 2026-12-18 (recorded in [`progress.md`](progress.md)).
+**Outcome:** all defaults below accepted by the project owner on 2026-12-18; D7 (Apache-2.0) and D18 (public repository) were changed later that day. See [`progress.md`](progress.md).
 
 Approving M0 means accepting the defaults below, or replacing them. Answers are recorded in [`progress.md`](progress.md), and accepted ADRs change status to *Accepted*. Implementation (M1) starts only after that (spec §13, CON-11).
 
