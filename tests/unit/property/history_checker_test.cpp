@@ -327,6 +327,14 @@ Op get_op(int table, const std::string& key, std::optional<std::string> got) {
   return op;
 }
 
+Op erase_op(int table, const std::string& key) {
+  Op op;
+  op.kind = OpKind::kErase;
+  op.table = table;
+  op.key = key;
+  return op;
+}
+
 Op put_op(int table, const std::string& key, const std::string& value) {
   Op op;
   op.kind = OpKind::kPut;
@@ -504,7 +512,7 @@ TEST(HistoryCheckerSelfTest, RejectsConflictWhenOnlyAnInsertRaceWasLost) {
 TEST(HistoryCheckerSelfTest, RejectsConstraintWhenTheRacedKeyIsDeletedAgain) {
   const std::vector<TxnRecord> history = {
       committed(1, 0, 1, {put_op(0, "a", "theirs")}),
-      committed(2, 1, 2, {{OpKind::kErase, 0, "a"}}),
+      committed(2, 1, 2, {erase_op(0, "a")}),
       ended(3, 0, End::kAborted, StatusCode::kConstraint, 2, {insert_op(0, "a", StatusCode::kOk, 0)})};
   EXPECT_TRUE(rejects(history, {{}}, "give CONFLICT"));
 }
@@ -548,12 +556,12 @@ TEST(HistoryCheckerSelfTest, ScanReplayLaysOwnWritesOverTheState) {
   const std::vector<std::vector<ReferenceTable::Row>> final_rows = {{{"b", "2"}}};
   EXPECT_EQ(check_history(1,
                           {base, committed(2, 1, 2,
-                                           {{OpKind::kErase, 0, "a"}, put_op(0, "b", "2"),
+                                           {erase_op(0, "a"), put_op(0, "b", "2"),
                                             scan_op("a", "z", {{"b", "2"}})})},
                           final_rows),
             "");
   EXPECT_TRUE(rejects({base, committed(2, 1, 2,
-                                       {{OpKind::kErase, 0, "a"}, put_op(0, "b", "2"),
+                                       {erase_op(0, "a"), put_op(0, "b", "2"),
                                         scan_op("a", "z", {{"a", "1"}, {"b", "2"}})})},
                       final_rows, "T2 op 2"));
 }
