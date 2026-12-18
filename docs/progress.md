@@ -6,7 +6,7 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 | Task | Status | Evidence |
 |---|---|---|
-| M1-1 CMake skeleton | Done locally on Windows/MSVC; awaiting owner merge. Other platforms only in CI (M1-2) | `tools\msvc.cmd` + presets `msvc-debug` and `msvc-release`: configure, build and `ctest` pass (3 tests). Minimum CMake checked with the official CMake 3.20.6 (SHA-256 verified): configure, build, `ctest` and `--list-presets` pass. Strict C++17: a temporary `std::span` use failed the build (C2039); `config.h` with `MULTISQLITE_BUILDING` stops at its `#error` under `/std:c++20` and compiles under `/std:c++17`; without it (application code) C++20 compiles and C++14 is rejected. Review: 2 findings (DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24; public header rejected C++20 consumers), both fixed. |
+| M1-1 CMake skeleton | Done and merged (2026-12-18). Verified locally on Windows/MSVC only; other platforms in CI (M1-2) | `tools\msvc.cmd` + presets `msvc-debug` and `msvc-release`: configure, build and `ctest` pass (3 tests). Minimum CMake checked with the official CMake 3.20.6 (SHA-256 verified): configure, build, `ctest` and `--list-presets` pass. Strict C++17: a temporary `std::span` use failed the build (C2039); `config.h` with `MULTISQLITE_BUILDING` stops at its `#error` under `/std:c++20` and compiles under `/std:c++17`; without it (application code) C++20 compiles and C++14 is rejected. Review: 2 findings (DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24; public header rejected C++20 consumers), both fixed. |
 
 ## M0 — Discovery (closed)
 
