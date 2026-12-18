@@ -6,7 +6,8 @@ add_executable(multisqlite_unit_tests
   core/bytes_test.cpp
   core/crc32c_test.cpp
   core/latch_test.cpp
-  storage/ordered_table_test.cpp)
+  storage/ordered_table_test.cpp
+  property/ordered_table_property_test.cpp)
 
 target_link_libraries(multisqlite_unit_tests PRIVATE
   multisqlite::multisqlite
@@ -14,7 +15,8 @@ target_link_libraries(multisqlite_unit_tests PRIVATE
 
 # Unit tests exercise internal headers under src/ as well as the public API.
 target_include_directories(multisqlite_unit_tests PRIVATE
-  "${PROJECT_SOURCE_DIR}/src")
+  "${PROJECT_SOURCE_DIR}/src"
+  "${PROJECT_SOURCE_DIR}/tests")  # tests/support/
 
 target_compile_definitions(multisqlite_unit_tests PRIVATE
   EXPECTED_VERSION_STRING="${PROJECT_VERSION}")
