@@ -20,3 +20,8 @@ venv/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Build output
+/build/
+/out/
+CMakeUserPresets.json

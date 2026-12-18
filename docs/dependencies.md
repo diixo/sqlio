@@ -1,0 +1,17 @@
+# Third-party dependencies
+
+Every third-party component, its pinned version and license (NFR-DEP-01). A pull request that adds, removes or upgrades a dependency updates this file and `cmake/Dependencies.cmake` together.
+
+| Component | Version | License | Used for | Linked into the engine? | Pinning |
+|---|---|---|---|---|---|
+| [GoogleTest](https://github.com/google/googletest) | 1.17.0 | BSD-3-Clause | Unit tests (`tests/unit`) | No, tests only | `FetchContent` URL of the release tag archive, `SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c` |
+
+The engine library itself has no third-party runtime dependencies.
+
+## Build tools (not redistributed)
+
+| Tool | Minimum | Notes |
+|---|---|---|
+| CMake | 3.20 | Presets file version 2 |
+| Ninja | any recent | Generator used by all presets |
+| C++ compiler | C++17 | MSVC 2022, GCC, Clang, AppleClang (ADR-0005) |

@@ -48,6 +48,13 @@ Agent tooling (the command safety hook):
 - Windows: `py -3 -m unittest discover -s tests -p "test_*.py" -v`
 - macOS/Linux: `python3 -m unittest discover -s tests -p "test_*.py" -v`
 
-C++ engine: build and test commands are added by task M1-1 (CMake presets + CTest).
+C++ engine (presets in `CMakePresets.json`, output in `build/<preset>/`):
 
-GitHub Actions runs the checks on pushes and pull requests.
+- Windows, MSVC: run each command through `tools\msvc.cmd`, which sets up the 64-bit MSVC environment:
+  - `tools\msvc.cmd cmake --preset msvc-debug`
+  - `tools\msvc.cmd cmake --build --preset msvc-debug`
+  - `tools\msvc.cmd ctest --preset msvc-debug`
+- Linux and macOS: the same three commands with the preset `linux-gcc`, `linux-clang` or `macos-clang`; sanitizers with `asan` and `tsan` (Clang).
+- One test: `ctest --preset <preset> -R <TestSuite.TestName>`.
+
+GitHub Actions runs the Python checks on pushes and pull requests; the C++ matrix is added by task M1-2.

@@ -48,10 +48,26 @@ Codex loads project settings only for a trusted repository. Before trusting it, 
 
 ## Getting started
 
-1. Install Python 3.10+ and choose Claude Code or Codex. The C++ toolchain (CMake 3.20+, a C++17 compiler) is needed from milestone M1.
+1. Install CMake 3.20+, Ninja and a C++17 compiler (Visual Studio 2022 or its Build Tools with the C++ workload on Windows; GCC or Clang on Linux; Xcode command-line tools on macOS), Python 3.10+ for the agent tooling, and choose Claude Code or Codex.
 2. Open this repository in VS Code or from your assistant's command line.
 3. Read the instructions for your assistant above.
-4. Run the agent tooling tests from the repository root (engine tests arrive with M1):
+4. Build the engine and run its tests from the repository root. The first configure downloads the pinned GoogleTest.
+
+   **Windows (MSVC)** — `tools\msvc.cmd` runs a command inside the 64-bit MSVC environment:
+
+   ```powershell
+   tools\msvc.cmd cmake --preset msvc-debug
+   tools\msvc.cmd cmake --build --preset msvc-debug
+   tools\msvc.cmd ctest --preset msvc-debug
+   ```
+
+   **Linux/macOS** — use the preset `linux-gcc`, `linux-clang` or `macos-clang`:
+
+   ```sh
+   cmake --preset linux-gcc && cmake --build --preset linux-gcc && ctest --preset linux-gcc
+   ```
+
+   Then run the agent tooling tests:
 
    **Windows**
 

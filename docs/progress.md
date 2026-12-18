@@ -4,7 +4,9 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 ## Current milestone: M1 — Core
 
-No M1 task has started yet. Next: M1-1 (CMake skeleton).
+| Task | Status | Evidence |
+|---|---|---|
+| M1-1 CMake skeleton | Done locally on Windows/MSVC; awaiting owner merge. Other platforms only in CI (M1-2) | `tools\msvc.cmd` + presets `msvc-debug` and `msvc-release`: configure, build and `ctest` pass (3 tests). Minimum CMake checked with the official CMake 3.20.6 (SHA-256 verified): configure, build, `ctest` and `--list-presets` pass. Strict C++17: a temporary `std::span` use failed the build (C2039); `config.h` with `MULTISQLITE_BUILDING` stops at its `#error` under `/std:c++20` and compiles under `/std:c++17`; without it (application code) C++20 compiles and C++14 is rejected. Review: 2 findings (DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24; public header rejected C++20 consumers), both fixed. |
 
 ## M0 — Discovery (closed)
 
@@ -33,7 +35,8 @@ None.
 
 ## Known limitations
 
-- No engine code exists. Nothing in the compatibility matrix is implemented.
+- Only the build skeleton and a version function exist. Nothing in the compatibility matrix is implemented.
+- GCC, Clang, macOS and sanitizer presets are defined but have not been run yet: no local toolchain, and CI comes with M1-2.
 - The local environment has MSVC only; GCC, Clang, TSan and `gh` are not installed. The local Python is 3.10, which is end of life.
 
 ## Reviews
