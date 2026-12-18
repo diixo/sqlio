@@ -194,9 +194,7 @@ Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid,
 
 std::unique_ptr<Transaction> TransactionManager::begin() {
   // The snapshot is visible_ts, taken and registered atomically.
-  std::unique_ptr<Transaction> txn(new Transaction(snapshots_.take()));
-  SQLITE_MT_TEST_POINT("transaction.transaction_manager.begin.snapshot_taken");
-  return txn;
+  return std::unique_ptr<Transaction>(new Transaction(snapshots_.take()));
 }
 
 void TransactionManager::finish(Transaction& txn, Transaction::State state) {
