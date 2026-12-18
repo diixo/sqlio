@@ -96,6 +96,8 @@ VersionedTable::ScanBatch Transaction::scan(VersionedTable& table, const KeyRang
 void Transaction::put(VersionedTable& table, std::string key, std::string value) {
   check_active();
   writes_[&table].put(std::move(key), std::move(value));
+  // No lock is held here: concurrent writers may all stand at this point.
+  SQLITE_MT_TEST_POINT("transaction.transaction.put.staged");
 }
 
 void Transaction::erase(VersionedTable& table, std::string key) {
@@ -192,7 +194,9 @@ Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid,
 
 std::unique_ptr<Transaction> TransactionManager::begin() {
   // The snapshot is visible_ts, taken and registered atomically.
-  return std::unique_ptr<Transaction>(new Transaction(snapshots_.take()));
+  std::unique_ptr<Transaction> txn(new Transaction(snapshots_.take()));
+  SQLITE_MT_TEST_POINT("transaction.transaction_manager.begin.snapshot_taken");
+  return txn;
 }
 
 void TransactionManager::finish(Transaction& txn, Transaction::State state) {
@@ -214,6 +218,7 @@ Status TransactionManager::commit(Transaction& txn) {
   txn.check_active();
   if (!txn.has_writes()) {
     finish(txn, Transaction::State::kCommitted);  // serialized at its snapshot
+    SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");
     return Status::Ok();
   }
 
@@ -231,6 +236,7 @@ Status TransactionManager::commit(Transaction& txn) {
   }
   // Freeing the read and write sets happens outside the critical section.
   finish(txn, outcome.ok() ? Transaction::State::kCommitted : Transaction::State::kAborted);
+  SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");  // published if ok
   return outcome;
 }
 
