@@ -213,7 +213,7 @@ TEST(InterleavingAsyncTest, StepBlockedOnALatchStaysPendingUntilReleased) {
   });
   schedule.await_async(read, "reader finishes");
 
-  ASSERT_EQ(schedule.run(), "");
+  ASSERT_EQ(schedule.run(5s), "");  // a deadlock aborts after 5 s, not 30
   EXPECT_TRUE(reader_got_in.load());
   EXPECT_EQ(schedule.trace(),
             (std::vector<std::string>{"writer locks", "reader waits for the latch",
@@ -239,9 +239,81 @@ TEST(InterleavingAsyncTest, AnExceptionInAnAsyncStepIsReported) {
     throw std::runtime_error("async boom");
   });
   schedule.await_async(failing, "A finishes");
+  const auto b = schedule.actor("B");
+  bool later_step_ran = false;
+  schedule.step(b, "B after the await", [&] { later_step_ran = true; });
   const std::string error = schedule.run();
   EXPECT_NE(error.find("A throws later"), std::string::npos) << error;
   EXPECT_NE(error.find("async boom"), std::string::npos) << error;
+  EXPECT_FALSE(later_step_ran);
+  EXPECT_EQ(schedule.trace(), std::vector<std::string>{"A throws later"});
+}
+
+// An async body fails while another actor's synchronous step is still
+// running: run() returns the async error (the first one) without hanging.
+TEST(InterleavingAsyncTest, AsyncFailureDuringAnotherActorsStepDoesNotHang) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  const auto b = schedule.actor("B");
+  const auto failing = schedule.step_async(a, "A fails soon", [] {
+    std::this_thread::sleep_for(20ms);
+    throw std::runtime_error("async failure");
+  });
+  schedule.step(b, "B works for a while", [] { std::this_thread::sleep_for(300ms); });
+  schedule.await_async(failing, "A finishes");
+  const std::string error = schedule.run(5s);
+  EXPECT_NE(error.find("async failure"), std::string::npos) << error;
+}
+
+// If that other step never finishes, run() must not hang in join(): it
+// aborts with the stuck step's label and the earlier failure.
+TEST(InterleavingAsyncDeathTest, StuckStepAfterAnAsyncFailureAbortsWithBothCauses) {
+  EXPECT_DEATH(
+      {
+        Interleaving schedule;
+        const auto a = schedule.actor("A");
+        const auto b = schedule.actor("B");
+        const auto failing = schedule.step_async(a, "A fails soon", [] {
+          std::this_thread::sleep_for(20ms);
+          throw std::runtime_error("async failure");
+        });
+        schedule.step(b, "B blocks", [] { std::this_thread::sleep_for(10s); });
+        schedule.await_async(failing, "A finishes");
+        (void)schedule.run(300ms);
+      },
+      "step 'B blocks' of actor 'B' did not finish within 300 ms \\(after an earlier failure: .*async failure");
+}
+
+TEST(InterleavingAsyncTest, AsyncBodiesRunOnTheirActorsThread) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  std::thread::id sync_thread, async_thread;
+  schedule.step(a, "A sync", [&] { sync_thread = std::this_thread::get_id(); });
+  const auto handle = schedule.step_async(a, "A async", [&] { async_thread = std::this_thread::get_id(); });
+  schedule.await_async(handle, "A async finishes");
+  ASSERT_EQ(schedule.run(5s), "");
+  EXPECT_EQ(sync_thread, async_thread);
+  EXPECT_NE(async_thread, std::this_thread::get_id());
+}
+
+// ASSERT_* inside an async body stops the script (child process, as for
+// synchronous steps).
+int run_schedule_with_failing_async_assert() {
+  bool later_step_ran = false;
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  const auto b = schedule.actor("B");
+  const auto handle = schedule.step_async(a, "A asserts", [] { ASSERT_TRUE(false) << "deliberate"; });
+  schedule.await_async(handle, "A finishes");
+  schedule.step(b, "B later", [&] { later_step_ran = true; });
+  const std::string error = schedule.run(5s);
+  const bool stopped = !later_step_ran && error.find("fatal gtest assertion") != std::string::npos &&
+                       error.find("A asserts") != std::string::npos;
+  return stopped ? 0 : 1;
+}
+
+TEST(InterleavingAsyncDeathTest, AFatalAssertionInAnAsyncBodyStopsTheScript) {
+  EXPECT_EXIT(std::exit(run_schedule_with_failing_async_assert()), ::testing::ExitedWithCode(0), "");
 }
 
 TEST(InterleavingAsyncTest, OtherActorsRunWhileAnAsyncStepIsBusy) {
@@ -256,7 +328,7 @@ TEST(InterleavingAsyncTest, OtherActorsRunWhileAnAsyncStepIsBusy) {
   for (int i = 0; i < 3; ++i) schedule.step(b, "B step " + std::to_string(i), [&] { ++b_steps; });
   schedule.step(b, "B releases A", [&] { release = true; });
   schedule.await_async(busy, "A finishes");
-  ASSERT_EQ(schedule.run(), "");
+  ASSERT_EQ(schedule.run(5s), "");
   EXPECT_EQ(b_steps.load(), 3);
 }
 
@@ -290,6 +362,24 @@ TEST(InterleavingAsyncDeathTest, EveryAsyncStepMustBeAwaitedOnce) {
         schedule.await_async(once, "second");
       },
       "awaited twice");
+  EXPECT_DEATH(
+      {
+        Interleaving schedule;
+        const auto a = schedule.actor("A");
+        const auto busy = schedule.step_async(a, "A busy", [] {});
+        schedule.step(a, "A again before the await", [] {});
+        schedule.await_async(busy, "A finishes");
+      },
+      "async step is not awaited yet");
+  EXPECT_DEATH(
+      {
+        Interleaving schedule;
+        const auto a = schedule.actor("A");
+        const auto done = schedule.step_async(a, "A", [] {});
+        schedule.await_async(done, "A finishes");
+        schedule.expect_pending(done, "too late");
+      },
+      "expect_pending\\(\\) after await_async\\(\\)");
 }
 
 }  // namespace

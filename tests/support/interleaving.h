@@ -17,7 +17,8 @@
 //   finished, waiting `grace` first so that a body that is merely slow to
 //   finish is not mistaken for a blocked one.
 // - await_async(handle, label): waits until the async body has finished.
-//   Every async step must be awaited exactly once.
+//   Every async step must be awaited exactly once, and its actor gets no
+//   other step until then (its thread is busy running the body).
 //
 // Guarantees:
 // - all bodies of one actor run on that actor's own thread, never on the
@@ -79,18 +80,23 @@ class Interleaving {
   ActorId actor(std::string name) {
     MULTISQLITE_CHECK(!ran_, "actor() after run()");
     actors_.push_back(std::move(name));
+    async_outstanding_.push_back(false);
+    in_body_.push_back(nullptr);
     return actors_.size() - 1;
   }
 
   void step(ActorId actor, std::string label, std::function<void()> body) {
     MULTISQLITE_CHECK(!ran_, "step() after run()");
     MULTISQLITE_CHECK(actor < actors_.size(), "step() for an unknown actor");
+    MULTISQLITE_CHECK(!async_outstanding_[actor], "step() for an actor whose async step is not awaited yet");
     entries_.push_back(Entry{Kind::kStep, actor, std::move(label), std::move(body), 0, {}});
   }
 
   AsyncStep step_async(ActorId actor, std::string label, std::function<void()> body) {
     MULTISQLITE_CHECK(!ran_, "step_async() after run()");
     MULTISQLITE_CHECK(actor < actors_.size(), "step_async() for an unknown actor");
+    MULTISQLITE_CHECK(!async_outstanding_[actor], "step_async() for an actor whose async step is not awaited yet");
+    async_outstanding_[actor] = true;
     const std::size_t index = asyncs_.size();
     asyncs_.push_back(AsyncState{label, actor, false, false, false});
     entries_.push_back(Entry{Kind::kStartAsync, actor, std::move(label), std::move(body), index, {}});
@@ -110,6 +116,7 @@ class Interleaving {
     MULTISQLITE_CHECK(handle.index < asyncs_.size(), "await_async() for an unknown async step");
     MULTISQLITE_CHECK(!asyncs_[handle.index].awaited, "async step awaited twice");
     asyncs_[handle.index].awaited = true;
+    async_outstanding_[asyncs_[handle.index].actor] = false;
     entries_.push_back(Entry{Kind::kAwait, 0, std::move(label), nullptr, handle.index, {}});
   }
 
@@ -149,6 +156,15 @@ class Interleaving {
           if (!done) abort_stuck("async step", async.label, async.actor, step_timeout);
         }
       }
+      // A synchronous step of another actor may still run when an async
+      // failure stopped the script; it must also finish before the join.
+      for (ActorId id = 0; id < actors_.size(); ++id) {
+        if (in_body_[id] != nullptr) {
+          const std::string label = *in_body_[id];
+          const bool done = changed_.wait_for(guard, step_timeout, [&] { return in_body_[id] == nullptr; });
+          if (!done) abort_stuck("step", label, id, step_timeout);
+        }
+      }
     }
     changed_.notify_all();
     for (std::thread& thread : threads) thread.join();
@@ -180,9 +196,12 @@ class Interleaving {
 
   [[noreturn]] void abort_stuck(const char* what, const std::string& label, ActorId actor,
                                 std::chrono::milliseconds timeout) const {
-    std::fprintf(stderr, "interleaving: %s '%s' of actor '%s' did not finish within %lld ms\n",
+    // One line, so that log readers and death-test patterns see both the
+    // stuck entry and the failure that caused it.
+    const std::string cause = error_.empty() ? "" : " (after an earlier failure: " + error_ + ")";
+    std::fprintf(stderr, "interleaving: %s '%s' of actor '%s' did not finish within %lld ms%s\n",
                  what, label.c_str(), actors_[actor].c_str(),
-                 static_cast<long long>(timeout.count()));
+                 static_cast<long long>(timeout.count()), cause.c_str());
     std::fflush(stderr);
     std::abort();  // the stuck thread cannot be joined
   }
@@ -194,7 +213,7 @@ class Interleaving {
   }
 
   void fail(const std::string& message) {
-    error_ = message;
+    if (error_.empty()) error_ = message;  // keep the root cause
     stop_ = true;
     changed_.notify_all();
   }
@@ -236,7 +255,10 @@ class Interleaving {
   }
 
   // Runs a body; returns "" on success or a description of the failure.
+  // While bodies overlap (async steps), a fatal assertion is attributed to
+  // the body during which it first appeared, which may be a concurrent one.
   static std::string run_body(const std::function<void()>& body) {
+    const bool fatal_before = ::testing::Test::HasFatalFailure();
     bool failed = false;
     std::string failure;
     try {
@@ -248,7 +270,7 @@ class Interleaving {
       failed = true;
       failure = "unknown exception";
     }
-    if (!failed && ::testing::Test::HasFatalFailure()) {
+    if (!failed && !fatal_before && ::testing::Test::HasFatalFailure()) {
       failed = true;
       failure = "a fatal gtest assertion failed";
     }
@@ -271,9 +293,11 @@ class Interleaving {
         AsyncState& async = asyncs_[current.async];
         async.started = true;
         complete_entry(current.label);  // the script moves on at once
+        in_body_[id] = &current.label;
         guard.unlock();
         const std::string failure = run_body(current.body);
         guard.lock();
+        in_body_[id] = nullptr;
         async.finished = true;
         if (!failure.empty()) {
           fail("async step '" + current.label + "' of actor '" + actors_[id] + "' threw: " + failure);
@@ -282,9 +306,12 @@ class Interleaving {
         continue;
       }
 
+      in_body_[id] = &current.label;
       guard.unlock();
       const std::string failure = run_body(current.body);
       guard.lock();
+      in_body_[id] = nullptr;
+      changed_.notify_all();
       if (failure.empty()) {
         complete_entry(current.label);
       } else {
@@ -296,6 +323,7 @@ class Interleaving {
   std::vector<std::string> actors_;
   std::vector<Entry> entries_;
   std::vector<AsyncState> asyncs_;
+  std::vector<bool> async_outstanding_;  // per actor, while building the script
   bool ran_ = false;
 
   std::mutex mutex_;
@@ -304,6 +332,7 @@ class Interleaving {
   bool stop_ = false;
   std::string error_;
   std::vector<std::string> trace_;
+  std::vector<const std::string*> in_body_;  // per actor: label of the running body
 };
 
 }  // namespace test_support
