@@ -34,8 +34,10 @@ class SharedLatch {
   bool try_lock_shared();
   void unlock_shared();
 
-  // Number of threads blocked in lock(); for diagnostics and tests.
+  // Number of threads blocked in lock() or lock_shared(); for diagnostics
+  // and tests.
   std::size_t waiting_writers() const;
+  std::size_t waiting_readers() const;
 
  private:
   mutable std::mutex mutex_;
@@ -43,6 +45,7 @@ class SharedLatch {
   std::condition_variable writers_cv_;
   std::size_t readers_ = 0;
   std::size_t waiting_writers_ = 0;
+  std::size_t waiting_readers_ = 0;
   bool writer_ = false;
 };
 

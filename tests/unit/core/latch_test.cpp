@@ -75,7 +75,9 @@ TEST(SharedLatchTest, WaitingWriterBlocksNewReaders) {
     latch.unlock();
   });
 
-  ASSERT_TRUE(eventually([&] { return latch.waiting_writers() == 1; }));
+  // No ASSERT before the threads are joined: returning early would leave a
+  // joinable std::thread and abort the whole test binary.
+  EXPECT_TRUE(eventually([&] { return latch.waiting_writers() == 1; }));
   if (latch.try_lock_shared()) {
     ADD_FAILURE() << "a new reader overtook a waiting writer";
     latch.unlock_shared();  // release it, or the writer below would never run
@@ -88,6 +90,41 @@ TEST(SharedLatchTest, WaitingWriterBlocksNewReaders) {
   EXPECT_EQ(latch.waiting_writers(), 0u);
   EXPECT_TRUE(latch.try_lock_shared());
   latch.unlock_shared();
+}
+
+// The same guarantee on the blocking path that OrderedTable uses
+// (std::shared_lock calls lock_shared): a reader that arrives while a writer
+// waits gets in only after the writer.
+TEST(SharedLatchTest, BlockingReaderQueuesBehindWaitingWriter) {
+  SharedLatch latch;
+  latch.lock_shared();  // an existing reader
+
+  std::atomic<bool> writer_done{false};
+  std::atomic<bool> reader_saw_writer_done{false};
+  std::atomic<bool> reader_in{false};
+  std::thread writer([&] {
+    latch.lock();
+    writer_done = true;
+    latch.unlock();
+  });
+  EXPECT_TRUE(eventually([&] { return latch.waiting_writers() == 1; }));
+
+  std::thread reader([&] {
+    latch.lock_shared();
+    reader_saw_writer_done = writer_done.load();
+    reader_in = true;
+    latch.unlock_shared();
+  });
+  // The new reader must be blocked, not inside, while the writer waits.
+  EXPECT_TRUE(eventually([&] { return latch.waiting_readers() == 1 || reader_in.load(); }));
+  EXPECT_FALSE(reader_in.load()) << "a blocking reader overtook a waiting writer";
+
+  latch.unlock_shared();  // the original reader leaves
+  writer.join();
+  reader.join();
+  EXPECT_TRUE(writer_done.load());
+  EXPECT_TRUE(reader_saw_writer_done.load()) << "the reader ran before the writer";
+  EXPECT_EQ(latch.waiting_readers(), 0u);
 }
 
 // Smoke test only: a reader-preferring latch can also pass it, because the

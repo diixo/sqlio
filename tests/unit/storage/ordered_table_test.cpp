@@ -175,6 +175,14 @@ TEST(OrderedTableConcurrencyTest, ReadersAndOneWriter) {
     });
   }
 
+  // The writer starts only once the readers are running, so the two really
+  // overlap; reads that complete while it runs are the proof.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (reads.load() < 100 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  const long reads_before = reads.load();
+
   std::thread writer([&] {
     for (int generation = 1; generation <= 300; ++generation) {
       for (int i = 0; i < 200; i += 7) {
@@ -188,11 +196,13 @@ TEST(OrderedTableConcurrencyTest, ReadersAndOneWriter) {
     }
   });
   writer.join();
+  const long reads_after = reads.load();
   stop = true;
   for (std::thread& t : readers) t.join();
 
   EXPECT_EQ(violations.load(), 0);
-  EXPECT_GT(reads.load(), 0);
+  EXPECT_GE(reads_before, 100) << "readers did not start within 10 s";
+  EXPECT_GT(reads_after, reads_before) << "no read completed while the writer ran";
 }
 
 }  // namespace
