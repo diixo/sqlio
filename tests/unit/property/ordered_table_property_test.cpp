@@ -26,21 +26,37 @@ using test_support::ReferenceTable;
 constexpr int kOperationsPerSeed = 10000;
 constexpr std::uint64_t kCiSeeds[] = {1, 2, 3, 4, 5, 6, 7, 8, 0xC0FFEE, 0x5EED};
 
-// MULTISQLITE_SEED from the environment, if set and numeric.
-std::optional<std::uint64_t> seed_from_environment() {
+// MULTISQLITE_SEED from the environment: unset or empty means "use the CI
+// seeds"; otherwise it must be a decimal number or 0x-prefixed hex.
+// Anything else fails the test with a clear message instead of guessing.
+std::optional<std::uint64_t> parse_seed(const std::string& text, std::string* error) {
+  const bool hex = text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+  const std::string digits = hex ? text.substr(2) : text;
+  const std::string allowed = hex ? "0123456789abcdefABCDEF" : "0123456789";
+  if (digits.empty() || digits.find_first_not_of(allowed) != std::string::npos) {
+    *error = "MULTISQLITE_SEED must be a decimal number or 0x-prefixed hex: '" + text + "'";
+    return std::nullopt;
+  }
+  try {
+    return std::stoull(digits, nullptr, hex ? 16 : 10);
+  } catch (const std::out_of_range&) {
+    *error = "MULTISQLITE_SEED does not fit in 64 bits: '" + text + "'";
+    return std::nullopt;
+  }
+}
+
+std::string seed_variable() {
 #if defined(_MSC_VER)
   char* raw = nullptr;
   std::size_t length = 0;
-  if (_dupenv_s(&raw, &length, "MULTISQLITE_SEED") != 0 || raw == nullptr) return std::nullopt;
+  if (_dupenv_s(&raw, &length, "MULTISQLITE_SEED") != 0 || raw == nullptr) return "";
   const std::string text(raw);
   std::free(raw);
+  return text;
 #else
   const char* raw = std::getenv("MULTISQLITE_SEED");
-  if (raw == nullptr) return std::nullopt;
-  const std::string text(raw);
+  return raw == nullptr ? std::string() : std::string(raw);
 #endif
-  if (text.empty()) return std::nullopt;
-  return std::stoull(text, nullptr, 0);
 }
 
 // A small key space so that operations collide often. It includes the empty
@@ -120,14 +136,16 @@ class Runner {
   std::string step_put() {
     const std::string key = random_key();
     const std::string value = random_value();
-    return check(table_.put(key, value) == model_.put(key, value),
-                 "put(" + describe(key) + ") returned a different 'inserted'");
+    const std::string error = check(table_.put(key, value) == model_.put(key, value),
+                                    "put(" + describe(key) + ") returned a different 'inserted'");
+    return error.empty() ? check(table_.size() == model_.size(), "size differs after put") : error;
   }
 
   std::string step_erase() {
     const std::string key = random_key();
-    return check(table_.erase(key) == model_.erase(key),
-                 "erase(" + describe(key) + ") returned a different 'existed'");
+    const std::string error = check(table_.erase(key) == model_.erase(key),
+                                    "erase(" + describe(key) + ") returned a different 'existed'");
+    return error.empty() ? check(table_.size() == model_.size(), "size differs after erase") : error;
   }
 
   std::string step_get() {
@@ -135,13 +153,21 @@ class Runner {
     return check(table_.get(key) == model_.get(key), "get(" + describe(key) + ") differs");
   }
 
+  // Every random draw is a separate statement: the order in which function
+  // arguments are evaluated is unspecified, and a seed must replay the same
+  // operations on every compiler.
   KeyRange random_range() {
-    switch (rng_() % 5) {
-      case 0: return KeyRange::all();
-      case 1: return KeyRange::from(random_key());
-      case 2: return KeyRange::before(random_key());
-      case 3: return KeyRange::between(random_key(), random_key());  // may be inverted
-      default: return KeyRange::all().resume_after(random_key());   // exclusive start
+    const unsigned kind = static_cast<unsigned>(rng_() % 5);
+    if (kind == 0) return KeyRange::all();
+    const std::string first = random_key();
+    switch (kind) {
+      case 1: return KeyRange::from(first);
+      case 2: return KeyRange::before(first);
+      case 3: {
+        const std::string second = random_key();
+        return KeyRange::between(first, second);  // may be inverted
+      }
+      default: return KeyRange::all().resume_after(first);  // exclusive start
     }
   }
 
@@ -160,6 +186,10 @@ class Runner {
         return check(false, "scan batch with more=true is not full");
       }
       for (const auto& row : batch.rows) actual.emplace_back(row.key, row.value);
+      // "more" must be true exactly when rows of the range remain.
+      if (batch.more != (actual.size() < expected.size())) {
+        return check(false, "scan batch has a wrong 'more' flag");
+      }
       if (!batch.more) break;
       next = range.resume_after(batch.rows.back().key);
     }
@@ -177,7 +207,13 @@ class Runner {
 
 TEST(OrderedTablePropertyTest, RandomOperationsMatchTheReferenceModel) {
   std::vector<std::uint64_t> seeds(std::begin(kCiSeeds), std::end(kCiSeeds));
-  if (const auto replay = seed_from_environment()) seeds = {*replay};
+  const std::string variable = seed_variable();
+  if (!variable.empty()) {
+    std::string error;
+    const std::optional<std::uint64_t> replay = parse_seed(variable, &error);
+    ASSERT_TRUE(replay.has_value()) << error;
+    seeds = {*replay};
+  }
   for (const std::uint64_t seed : seeds) {
     SCOPED_TRACE("seed " + std::to_string(seed));
     const std::string error = Runner(seed).run();
@@ -187,6 +223,17 @@ TEST(OrderedTablePropertyTest, RandomOperationsMatchTheReferenceModel) {
 
 // The model itself, on hand-picked cases: if it were wrong, the property
 // test above could agree with a wrong table.
+TEST(OrderedTablePropertyTest, SeedVariableIsParsedStrictly) {
+  std::string error;
+  EXPECT_EQ(parse_seed("12648430", &error).value(), 12648430u);
+  EXPECT_EQ(parse_seed("0xC0FFEE", &error).value(), 0xC0FFEEu);
+  EXPECT_EQ(parse_seed("010", &error).value(), 10u);  // decimal, not octal
+  for (const char* bad : {"seed3", "3x", "-1", "0x", " 3", "99999999999999999999999"}) {
+    EXPECT_FALSE(parse_seed(bad, &error).has_value()) << bad;
+    EXPECT_NE(error.find("MULTISQLITE_SEED"), std::string::npos);
+  }
+}
+
 TEST(ReferenceModelTest, OrdersBytesUnsignedAndHonoursBounds) {
   ReferenceTable model;
   for (const char* key : {"b", "a", "\x80", "\x7f", ""}) model.put(key, key);
