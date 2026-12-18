@@ -18,6 +18,7 @@ const char* status_code_name(StatusCode code) noexcept {
     case StatusCode::kLimitExceeded: return "LIMIT_EXCEEDED";
     case StatusCode::kMisuse: return "MISUSE";
     case StatusCode::kNoMemory: return "NO_MEMORY";
+    case StatusCode::kNotFound: return "NOT_FOUND";
   }
   return "UNKNOWN";
 }

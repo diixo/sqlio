@@ -33,7 +33,7 @@ Rules:
 ## 2. Error model
 
 - Internal code returns `Status` or `Result<T>` (a small project type, since `std::expected` is C++23). `Status` carries a stable code and a short message without user data (NFR-SEC-03).
-- Codes distinguish at least: `OK`, `CONFLICT`, `CONSTRAINT`, `BUSY_TIMEOUT`, `INTERRUPTED`, `SNAPSHOT_TOO_OLD`, `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN`, `CORRUPT`, `INCOMPATIBLE_FORMAT`, `UNSUPPORTED`, `LIMIT_EXCEEDED`, `MISUSE`, `NO_MEMORY` (FR-TX-06).
+- Codes distinguish at least: `OK`, `CONFLICT`, `CONSTRAINT`, `BUSY_TIMEOUT`, `INTERRUPTED`, `SNAPSHOT_TOO_OLD`, `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN`, `CORRUPT`, `INCOMPATIBLE_FORMAT`, `UNSUPPORTED`, `LIMIT_EXCEEDED`, `MISUSE`, `NO_MEMORY`, `NOT_FOUND` (FR-TX-06).
 - Exceptions are not used for control flow. `std::bad_alloc` and other exceptions from the standard library are caught at the C ABI boundary and converted to codes (CON-09).
 - After `IO_ERROR` during commit or `COMMIT_OUTCOME_UNKNOWN`, the database enters a *read-only-until-reopen* state; it never reports success or rollback it cannot prove (spec §6.2).
 

@@ -17,13 +17,23 @@ namespace multisqlite {
 // file system with MemoryVfs and inject crashes and I/O failures. The real
 // Windows and POSIX implementations arrive with M3.
 //
-// Durability contract, which every implementation must honour:
-// - write_at and truncate are visible to later reads at once, but survive a
-//   crash or power loss only after a successful sync() of that file;
-// - creating or removing a file name survives a crash only after a
-//   successful Vfs::sync_directory();
-// - after a failed write, truncate or sync the file contents are unknown
-//   (a torn prefix may have been written) until the caller rewrites them.
+// Durability contract, which every implementation must honour and every
+// caller must assume:
+// - write_at and truncate are visible to later reads at once. They are
+//   guaranteed to survive a crash or power loss only after a successful
+//   sync() of that file. Until then they may survive wholly, in part (any
+//   mix of old and new sectors, a shorter or longer file), or not at all.
+// - Creating or removing a file name is guaranteed to survive only after a
+//   successful sync_directory() of its directory; until then it may or may
+//   not survive.
+// - After a failed write, truncate or sync, the affected contents are
+//   unknown. Retrying sync() does not make earlier writes durable; the
+//   engine treats such a failure as an unknown outcome (architecture §2).
+// - A file that is open must not be removed (kMisuse), because Windows
+//   cannot remove open files portably.
+//
+// Errors: a missing file is kNotFound; other failures are kIoError,
+// kLimitExceeded, kNoMemory or kMisuse as documented per call.
 
 struct OpenOptions {
   bool create = false;     // create the file if it does not exist
@@ -65,12 +75,16 @@ class Vfs {
   virtual Result<std::unique_ptr<File>> open(const std::string& path,
                                              OpenOptions options) = 0;
   virtual Result<bool> exists(const std::string& path) = 0;
+
+  // kNotFound if the file does not exist, kMisuse if it is open.
   virtual Status remove(const std::string& path) = 0;
 
-  // Makes file creations and removals durable.
-  virtual Status sync_directory() = 0;
+  // Makes creations and removals of names in the directory that contains
+  // `path` durable (on POSIX: fsync of that directory).
+  virtual Status sync_directory(const std::string& path) = 0;
 
-  // Fails with kBusyTimeout, without waiting, if another owner holds it.
+  // Fails at once with kBusyTimeout if another owner holds the lock. Waiting
+  // up to the configured timeout is the engine's job (architecture §7).
   virtual Result<std::unique_ptr<FileLock>> lock_exclusive(const std::string& path) = 0;
 };
 

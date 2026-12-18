@@ -27,9 +27,10 @@ enum class StatusCode : std::uint8_t {
   kLimitExceeded = 11,        // a configured resource limit was reached
   kMisuse = 12,               // API used incorrectly by the caller
   kNoMemory = 13,             // allocation failed
+  kNotFound = 14,             // file or object does not exist
 };
 
-inline constexpr int kStatusCodeCount = 14;
+inline constexpr int kStatusCodeCount = 15;
 
 // Upper-case name such as "CONFLICT"; "UNKNOWN" for values outside the enum.
 const char* status_code_name(StatusCode code) noexcept;

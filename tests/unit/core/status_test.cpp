@@ -29,7 +29,8 @@ TEST(StatusCodeTest, NumericValuesAreStable) {
   EXPECT_EQ(static_cast<int>(StatusCode::kLimitExceeded), 11);
   EXPECT_EQ(static_cast<int>(StatusCode::kMisuse), 12);
   EXPECT_EQ(static_cast<int>(StatusCode::kNoMemory), 13);
-  EXPECT_EQ(kStatusCodeCount, 14);
+  EXPECT_EQ(static_cast<int>(StatusCode::kNotFound), 14);
+  EXPECT_EQ(kStatusCodeCount, 15);
 }
 
 TEST(StatusCodeTest, EveryCodeHasADistinctName) {

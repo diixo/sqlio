@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -31,7 +32,9 @@ std::unique_ptr<File> open_or_die(Vfs& vfs, const std::string& path,
 Bytes read_all(File& file) {
   const std::uint64_t size = file.size().value();
   Bytes out(static_cast<std::size_t>(size));
-  if (size > 0) EXPECT_EQ(file.read_at(0, out.data(), out.size()).value(), out.size());
+  if (size > 0) {
+    EXPECT_EQ(file.read_at(0, out.data(), out.size()).value(), out.size());
+  }
   return out;
 }
 
@@ -51,7 +54,7 @@ TEST(MemoryVfsTest, CreateWriteReadRoundTrip) {
 TEST(MemoryVfsTest, OpenMissingFileWithoutCreateFails) {
   MemoryVfs vfs;
   EXPECT_FALSE(vfs.exists("db").value());
-  EXPECT_EQ(vfs.open("db", OpenOptions{false, false}).status().code(), StatusCode::kIoError);
+  EXPECT_EQ(vfs.open("db", OpenOptions{false, false}).status().code(), StatusCode::kNotFound);
   open_or_die(vfs, "db");
   EXPECT_TRUE(vfs.exists("db").value());
   EXPECT_TRUE(vfs.open("db", OpenOptions{false, true}).ok());
@@ -117,7 +120,7 @@ TEST(MemoryVfsTest, RemoveDeletesTheName) {
   open_or_die(vfs, "db");
   ASSERT_TRUE(vfs.remove("db").ok());
   EXPECT_FALSE(vfs.exists("db").value());
-  EXPECT_EQ(vfs.remove("db").code(), StatusCode::kIoError);
+  EXPECT_EQ(vfs.remove("db").code(), StatusCode::kNotFound);
 }
 
 // --- Durability model ---------------------------------------------------------
@@ -126,7 +129,7 @@ TEST(MemoryVfsCrashTest, UnsyncedWritesAreLostAndSyncedOnesSurvive) {
   MemoryVfs vfs;
   {
     auto file = open_or_die(vfs, "db");
-    ASSERT_TRUE(vfs.sync_directory().ok());
+    ASSERT_TRUE(vfs.sync_directory("db").ok());
     const Bytes first{1, 2, 3};
     ASSERT_TRUE(file->write_at(0, view_of(first)).ok());
     ASSERT_TRUE(file->sync().ok());
@@ -151,7 +154,7 @@ TEST(MemoryVfsCrashTest, NewFileNeedsDirectorySync) {
   EXPECT_FALSE(vfs.exists("wal").value());
 
   open_or_die(vfs, "wal");
-  ASSERT_TRUE(vfs.sync_directory().ok());
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
   vfs.crash();
   EXPECT_TRUE(vfs.exists("wal").value());
 }
@@ -164,7 +167,7 @@ TEST(MemoryVfsCrashTest, RemovalIsUndoneUnlessTheDirectoryIsSynced) {
     ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
     ASSERT_TRUE(file->sync().ok());
   }
-  ASSERT_TRUE(vfs.sync_directory().ok());
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
   ASSERT_TRUE(vfs.remove("old").ok());
   vfs.crash();
   ASSERT_TRUE(vfs.exists("old").value());
@@ -173,7 +176,7 @@ TEST(MemoryVfsCrashTest, RemovalIsUndoneUnlessTheDirectoryIsSynced) {
   file.reset();
 
   ASSERT_TRUE(vfs.remove("old").ok());
-  ASSERT_TRUE(vfs.sync_directory().ok());
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
   vfs.crash();
   EXPECT_FALSE(vfs.exists("old").value());
 }
@@ -181,7 +184,7 @@ TEST(MemoryVfsCrashTest, RemovalIsUndoneUnlessTheDirectoryIsSynced) {
 TEST(MemoryVfsCrashTest, HandlesFromBeforeACrashAreInvalid) {
   MemoryVfs vfs;
   auto file = open_or_die(vfs, "db");
-  ASSERT_TRUE(vfs.sync_directory().ok());
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
   vfs.crash();
   const Bytes data{1};
   Bytes buffer(1);
@@ -219,7 +222,7 @@ TEST(MemoryVfsFaultTest, TornWriteKeepsOnlyAPrefix) {
 TEST(MemoryVfsFaultTest, FailedSyncLeavesDataNotDurable) {
   MemoryVfs vfs;
   auto file = open_or_die(vfs, "db");
-  ASSERT_TRUE(vfs.sync_directory().ok());
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
   const Bytes data{4, 2};
   ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
   vfs.fail_operation(VfsOp::kSync, 1, Status(StatusCode::kIoError, "sync failed (injected)"));
@@ -245,7 +248,7 @@ TEST(MemoryVfsFaultTest, OtherOperationsCanFail) {
   EXPECT_EQ(file->size().value(), 0u);
 
   vfs.fail_operation(VfsOp::kSyncDirectory, 1, Status(StatusCode::kIoError, "dir sync failed (injected)"));
-  EXPECT_EQ(vfs.sync_directory().code(), StatusCode::kIoError);
+  EXPECT_EQ(vfs.sync_directory("db").code(), StatusCode::kIoError);
   vfs.crash();
   EXPECT_FALSE(vfs.exists("db").value());
 
@@ -253,6 +256,187 @@ TEST(MemoryVfsFaultTest, OtherOperationsCanFail) {
   vfs.fail_operation(VfsOp::kRemove, 1, Status(StatusCode::kIoError, "remove failed (injected)"));
   EXPECT_EQ(vfs.remove("db").code(), StatusCode::kIoError);
   EXPECT_TRUE(vfs.exists("db").value());
+}
+
+TEST(MemoryVfsFaultTest, NumberingStartsAfterTheCallAndCountsRejectedCalls) {
+  MemoryVfs vfs;
+  auto file = open_or_die(vfs, "db");
+  const Bytes data{1};
+  ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
+  ASSERT_TRUE(file->write_at(1, view_of(data)).ok());
+  ASSERT_EQ(vfs.operation_count(VfsOp::kWrite), 2u);
+
+  // nth = 1 means the next write, not the first write ever.
+  vfs.fail_operation(VfsOp::kWrite, 1, Status(StatusCode::kIoError, "injected"));
+  EXPECT_EQ(file->write_at(2, view_of(data)).code(), StatusCode::kIoError);
+  EXPECT_TRUE(file->write_at(2, view_of(data)).ok());
+
+  // Rejected calls count as operations too.
+  auto read_only = open_or_die(vfs, "db", OpenOptions{false, true});
+  const std::uint64_t writes = vfs.operation_count(VfsOp::kWrite);
+  EXPECT_EQ(read_only->write_at(0, view_of(data)).code(), StatusCode::kMisuse);
+  EXPECT_EQ(vfs.operation_count(VfsOp::kWrite), writes + 1);
+  const std::uint64_t opens = vfs.operation_count(VfsOp::kOpen);
+  EXPECT_EQ(vfs.open("missing", OpenOptions{false, false}).status().code(), StatusCode::kNotFound);
+  EXPECT_EQ(vfs.operation_count(VfsOp::kOpen), opens + 1);
+}
+
+TEST(MemoryVfsFaultTest, SizeAndLockCanFail) {
+  MemoryVfs vfs;
+  auto file = open_or_die(vfs, "db");
+  vfs.fail_operation(VfsOp::kSize, 1, Status(StatusCode::kIoError, "fstat failed (injected)"));
+  EXPECT_EQ(file->size().status().code(), StatusCode::kIoError);
+  EXPECT_TRUE(file->size().ok());
+  vfs.fail_operation(VfsOp::kLock, 1, Status(StatusCode::kIoError, "lock failed (injected)"));
+  EXPECT_EQ(vfs.lock_exclusive("db.lock").status().code(), StatusCode::kIoError);
+  EXPECT_TRUE(vfs.lock_exclusive("db.lock").ok());
+}
+
+TEST(MemoryVfsFaultDeathTest, TwoFaultsForTheSameOperationAbort) {
+  EXPECT_DEATH(
+      {
+        MemoryVfs vfs;
+        vfs.fail_operation(VfsOp::kWrite, 1, Status(StatusCode::kIoError, "a"));
+        vfs.tear_write(1, 3);
+      },
+      "two faults scheduled for the same operation");
+}
+
+TEST(MemoryVfsCrashTest, TornWriteThenCrashKeepsOnlySyncedContents) {
+  MemoryVfs vfs;
+  auto file = open_or_die(vfs, "db");
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
+  const Bytes old_data{1, 1, 1, 1};
+  ASSERT_TRUE(file->write_at(0, view_of(old_data)).ok());
+  ASSERT_TRUE(file->sync().ok());
+  vfs.tear_write(1, 2);
+  const Bytes new_data{2, 2, 2, 2};
+  EXPECT_EQ(file->write_at(0, view_of(new_data)).code(), StatusCode::kIoError);
+  file.reset();
+  vfs.crash();
+  EXPECT_EQ(read_all(*open_or_die(vfs, "db", OpenOptions{false, true})), old_data);
+}
+
+// --- Handles, removal and directories ------------------------------------------------
+
+TEST(MemoryVfsTest, SyncThroughAnotherHandleCoversTheWholeFile) {
+  MemoryVfs vfs;
+  auto writer = open_or_die(vfs, "db");
+  auto syncer = open_or_die(vfs, "db");
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
+  const Bytes data{5, 6};
+  ASSERT_TRUE(writer->write_at(0, view_of(data)).ok());
+  ASSERT_TRUE(syncer->sync().ok());  // file-level, like fsync on POSIX
+  writer.reset();
+  syncer.reset();
+  vfs.crash();
+  EXPECT_EQ(read_all(*open_or_die(vfs, "db", OpenOptions{false, true})), data);
+}
+
+TEST(MemoryVfsTest, RemovingAnOpenFileIsMisuse) {
+  MemoryVfs vfs;
+  auto file = open_or_die(vfs, "db");
+  EXPECT_EQ(vfs.remove("db").code(), StatusCode::kMisuse);
+  EXPECT_TRUE(vfs.exists("db").value());
+  file.reset();
+  EXPECT_TRUE(vfs.remove("db").ok());
+}
+
+TEST(MemoryVfsCrashTest, RemoveAndRecreateWithoutDirectorySyncBringsBackTheOldFile) {
+  MemoryVfs vfs;
+  {
+    auto file = open_or_die(vfs, "db");
+    const Bytes data{1};
+    ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
+    ASSERT_TRUE(file->sync().ok());
+  }
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
+  ASSERT_TRUE(vfs.remove("db").ok());
+  {
+    auto file = open_or_die(vfs, "db");  // a new file under the same name
+    const Bytes data{2, 2};
+    ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
+    ASSERT_TRUE(file->sync().ok());  // contents synced, directory not
+  }
+  vfs.crash();
+  EXPECT_EQ(read_all(*open_or_die(vfs, "db", OpenOptions{false, true})), (Bytes{1}));
+}
+
+TEST(MemoryVfsCrashTest, DirectorySyncCoversOnlyItsDirectory) {
+  MemoryVfs vfs;
+  open_or_die(vfs, "data/main.db");
+  open_or_die(vfs, "data/main.wal");
+  open_or_die(vfs, "logs/app.log");
+  ASSERT_TRUE(vfs.sync_directory("data/anything").ok());
+  vfs.crash();
+  EXPECT_TRUE(vfs.exists("data/main.db").value());
+  EXPECT_TRUE(vfs.exists("data/main.wal").value());
+  EXPECT_FALSE(vfs.exists("logs/app.log").value());
+}
+
+// --- Crash modes ----------------------------------------------------------------------
+
+TEST(MemoryVfsCrashModeTest, KeepUnsyncedKeepsEverything) {
+  MemoryVfs vfs;
+  {
+    auto file = open_or_die(vfs, "db");
+    const Bytes data{3, 4};
+    ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
+  }
+  vfs.crash(CrashMode::kKeepUnsynced);
+  ASSERT_TRUE(vfs.exists("db").value());
+  EXPECT_EQ(read_all(*open_or_die(vfs, "db", OpenOptions{false, true})), (Bytes{3, 4}));
+}
+
+// A file whose synced contents are 4 sectors of 0x00 and whose unsynced
+// contents are 4 sectors of 0x11, crashed in CrashMode::kRandom.
+Bytes random_crash_result(std::uint64_t seed) {
+  MemoryVfs vfs;
+  {
+    auto file = open_or_die(vfs, "db");
+    const Bytes old_data(4 * MemoryVfs::kSectorSize, 0x00);
+    const Bytes new_data(4 * MemoryVfs::kSectorSize, 0x11);
+    EXPECT_TRUE(file->write_at(0, view_of(old_data)).ok());
+    EXPECT_TRUE(file->sync().ok());
+    EXPECT_TRUE(vfs.sync_directory("db").ok());
+    EXPECT_TRUE(file->write_at(0, view_of(new_data)).ok());
+  }
+  vfs.crash(CrashMode::kRandom, seed);
+  return read_all(*open_or_die(vfs, "db", OpenOptions{false, true}));
+}
+
+TEST(MemoryVfsCrashModeTest, RandomIsDeterministicAndTearsOnlyWholeSectors) {
+  EXPECT_EQ(random_crash_result(7), random_crash_result(7));
+  bool saw_old = false, saw_new = false, saw_mixed = false;
+  for (std::uint64_t seed = 0; seed < 64; ++seed) {
+    const Bytes result = random_crash_result(seed);
+    ASSERT_EQ(result.size(), 4 * MemoryVfs::kSectorSize);
+    int old_sectors = 0, new_sectors = 0;
+    for (std::size_t s = 0; s < 4; ++s) {
+      const auto first = result.begin() + static_cast<std::ptrdiff_t>(s * MemoryVfs::kSectorSize);
+      const auto last = first + static_cast<std::ptrdiff_t>(MemoryVfs::kSectorSize);
+      const bool all_old = std::all_of(first, last, [](std::uint8_t b) { return b == 0x00; });
+      const bool all_new = std::all_of(first, last, [](std::uint8_t b) { return b == 0x11; });
+      ASSERT_TRUE(all_old || all_new) << "sector " << s << " is neither old nor new";
+      old_sectors += all_old ? 1 : 0;
+      new_sectors += all_new ? 1 : 0;
+    }
+    saw_old |= new_sectors == 0;
+    saw_new |= old_sectors == 0;
+    saw_mixed |= old_sectors > 0 && new_sectors > 0;
+  }
+  EXPECT_TRUE(saw_old && saw_new && saw_mixed);
+}
+
+TEST(MemoryVfsCrashModeTest, RandomSometimesKeepsAnUnsyncedName) {
+  bool kept = false, lost = false;
+  for (std::uint64_t seed = 0; seed < 32; ++seed) {
+    MemoryVfs vfs;
+    open_or_die(vfs, "new.wal");  // never directory-synced
+    vfs.crash(CrashMode::kRandom, seed);
+    (vfs.exists("new.wal").value() ? kept : lost) = true;
+  }
+  EXPECT_TRUE(kept && lost);
 }
 
 // --- Exclusive ownership lock (FR-DUR-06) ------------------------------------------
