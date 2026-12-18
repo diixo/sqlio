@@ -12,7 +12,8 @@ add_executable(sqlite_mt_unit_tests
   support/interleaving_test.cpp
   core/test_points_test.cpp
   storage/versioned_table_test.cpp
-  transaction/snapshot_registry_test.cpp)
+  transaction/snapshot_registry_test.cpp
+  transaction/transaction_manager_test.cpp)
 
 target_link_libraries(sqlite_mt_unit_tests PRIVATE
   sqlite_mt::sqlite_mt
