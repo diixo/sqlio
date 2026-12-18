@@ -73,9 +73,14 @@ jobs:
       - name: Configure, build and test
         if: runner.os != 'Windows'
         run: |
-          cmake --preset ${{ matrix.preset }}
-          cmake --build --preset ${{ matrix.preset }}
-          ctest --preset ${{ matrix.preset }}
+          set -o pipefail
+          cmake --preset ${{ matrix.preset }} 2>&1 | tee configure.log
+          cmake --build --preset ${{ matrix.preset }} 2>&1 | tee build.log
+          ctest --preset ${{ matrix.preset }} 2>&1 | tee test.log
+
+      - name: Report failures as annotations
+        if: failure() && runner.os != 'Windows'
+        run: tools/ci-annotate.sh configure.log build.log test.log
 
   cmake-minimum:
     name: Minimum CMake 3.20
@@ -93,10 +98,14 @@ jobs:
           echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
       - name: Configure, build and test
         run: |
+          set -o pipefail
           cmake --version
-          cmake --preset linux-gcc
-          cmake --build --preset linux-gcc
-          ctest --preset linux-gcc
+          cmake --preset linux-gcc 2>&1 | tee configure.log
+          cmake --build --preset linux-gcc 2>&1 | tee build.log
+          ctest --preset linux-gcc 2>&1 | tee test.log
+      - name: Report failures as annotations
+        if: failure()
+        run: tools/ci-annotate.sh configure.log build.log test.log
 
   fuzz:
     name: Fuzz (Clang, ASan+UBSan)
@@ -110,8 +119,9 @@ jobs:
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Build fuzz targets
         run: |
-          cmake --preset fuzz
-          cmake --build --preset fuzz
+          set -o pipefail
+          cmake --preset fuzz 2>&1 | tee configure.log
+          cmake --build --preset fuzz 2>&1 | tee build.log
       - name: Run each fuzz target for 60 seconds
         run: |
           set -e
@@ -120,3 +130,6 @@ jobs:
             "$target" -max_total_time=60 -print_final_stats=1 -create_missing_dirs=1 "build/fuzz/corpus-$(basename "$target")"
             echo "::endgroup::"
           done
+      - name: Report failures as annotations
+        if: failure()
+        run: tools/ci-annotate.sh configure.log build.log
