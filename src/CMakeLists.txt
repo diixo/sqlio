@@ -1,9 +1,15 @@
 add_library(multisqlite
+  core/check.cpp
+  core/limits.cpp
+  core/status.cpp
   core/version.cpp)
 add_library(multisqlite::multisqlite ALIAS multisqlite)
 
-target_include_directories(multisqlite PUBLIC
-  "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>")
+# Public headers live in include/; internal headers under src/ are included
+# as "core/status.h" and are not part of the installed API.
+target_include_directories(multisqlite
+  PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+  PRIVATE "${PROJECT_SOURCE_DIR}/src")
 
 target_compile_definitions(multisqlite PRIVATE
   MULTISQLITE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}

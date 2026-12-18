@@ -1,0 +1,101 @@
+#ifndef MULTISQLITE_CORE_STATUS_H
+#define MULTISQLITE_CORE_STATUS_H
+
+#include "multisqlite/config.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace multisqlite {
+
+// Outcome classes (docs/architecture.md §2, FR-TX-06). The numeric values
+// will be exposed by the C ABI (M4): append new codes at the end and never
+// renumber existing ones.
+enum class StatusCode : std::uint8_t {
+  kOk = 0,
+  kConflict = 1,              // serialization conflict; transaction rolled back
+  kConstraint = 2,            // constraint violated (e.g. uniqueness)
+  kBusyTimeout = 3,           // a wait exceeded the configured timeout
+  kInterrupted = 4,           // cancelled through interrupt()
+  kSnapshotTooOld = 5,        // snapshot expired by the long-reader limit
+  kIoError = 6,               // I/O failed; outcome is known
+  kCommitOutcomeUnknown = 7,  // commit may or may not be durable
+  kCorrupt = 8,               // file or record content is invalid
+  kIncompatibleFormat = 9,    // file format or version not supported
+  kUnsupported = 10,          // feature not implemented
+  kLimitExceeded = 11,        // a configured resource limit was reached
+  kMisuse = 12,               // API used incorrectly by the caller
+  kNoMemory = 13,             // allocation failed
+};
+
+inline constexpr int kStatusCodeCount = 14;
+
+// Upper-case name such as "CONFLICT"; "UNKNOWN" for values outside the enum.
+const char* status_code_name(StatusCode code) noexcept;
+
+// Result of an operation: a code and a short fixed message.
+//
+// The message is a string literal: the public constructor accepts only
+// character arrays, so `Status(code, sql.c_str())` does not compile. That
+// keeps user data such as SQL text, values or file paths out of messages
+// (NFR-SEC-03) and rules out dangling message pointers. Creating or copying a
+// Status never allocates or throws, so it can report kNoMemory and be used on
+// every error path.
+class [[nodiscard]] Status {
+ public:
+  constexpr Status() noexcept = default;
+
+  template <std::size_t N>
+  constexpr Status(StatusCode code, const char (&message)[N]) noexcept
+      : code_(code), message_(message) {}
+
+  // For code that passes a literal through a `const char*` parameter (for
+  // example check_limit). The caller guarantees static storage duration and
+  // no user data; a null pointer becomes an empty message.
+  static constexpr Status FromStaticString(StatusCode code,
+                                           const char* static_message) noexcept {
+    return Status(code, static_message, PointerTag{});
+  }
+
+  static constexpr Status Ok() noexcept { return Status(); }
+
+  constexpr bool ok() const noexcept { return code_ == StatusCode::kOk; }
+  constexpr StatusCode code() const noexcept { return code_; }
+  constexpr const char* message() const noexcept { return message_; }
+
+  // "CODE: message", or "CODE" when the message is empty. Allocates; meant
+  // for diagnostics and tests, not for hot paths.
+  std::string to_string() const;
+
+  // Statuses are equal when their codes are equal; messages are descriptive
+  // only and may change between versions.
+  friend constexpr bool operator==(const Status& a, const Status& b) noexcept {
+    return a.code_ == b.code_;
+  }
+  friend constexpr bool operator!=(const Status& a, const Status& b) noexcept {
+    return !(a == b);
+  }
+
+ private:
+  struct PointerTag {};
+  constexpr Status(StatusCode code, const char* message, PointerTag) noexcept
+      : code_(code), message_(message != nullptr ? message : "") {}
+
+  StatusCode code_ = StatusCode::kOk;
+  const char* message_ = "";
+};
+
+}  // namespace multisqlite
+
+// Evaluates `expr` (a Status) once and returns it from the enclosing function
+// if it is an error. The enclosing function returns Status or Result<T>.
+#define MULTISQLITE_RETURN_IF_ERROR(expr)                       \
+  do {                                                          \
+    const ::multisqlite::Status multisqlite_status_ = (expr);   \
+    if (!multisqlite_status_.ok()) {                            \
+      return multisqlite_status_;                               \
+    }                                                           \
+  } while (false)
+
+#endif  // MULTISQLITE_CORE_STATUS_H

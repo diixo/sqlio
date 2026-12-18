@@ -1,9 +1,16 @@
 add_executable(multisqlite_unit_tests
-  version_test.cpp)
+  version_test.cpp
+  core/status_test.cpp
+  core/result_test.cpp
+  core/limits_test.cpp)
 
 target_link_libraries(multisqlite_unit_tests PRIVATE
   multisqlite::multisqlite
   GTest::gtest_main)
+
+# Unit tests exercise internal headers under src/ as well as the public API.
+target_include_directories(multisqlite_unit_tests PRIVATE
+  "${PROJECT_SOURCE_DIR}/src")
 
 target_compile_definitions(multisqlite_unit_tests PRIVATE
   EXPECTED_VERSION_STRING="${PROJECT_VERSION}")

@@ -7,6 +7,7 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 | Task | Status | Evidence |
 |---|---|---|
 | M1-1 CMake skeleton | Done and merged (2026-12-18). Verified locally on Windows/MSVC only; other platforms in CI (M1-2) | `tools\msvc.cmd` + presets `msvc-debug` and `msvc-release`: configure, build and `ctest` pass (3 tests). Minimum CMake checked with the official CMake 3.20.6 (SHA-256 verified): configure, build, `ctest` and `--list-presets` pass. Strict C++17: a temporary `std::span` use failed the build (C2039); `config.h` with `MULTISQLITE_BUILDING` stops at its `#error` under `/std:c++20` and compiles under `/std:c++17`; without it (application code) C++20 compiles and C++14 is rejected. Review: 2 findings (DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24; public header rejected C++20 consumers), both fixed. |
+| M1-3 `Status`, `Result<T>`, limits | Done on branch `m1/3-status-result`; awaiting owner merge. Verified locally on Windows/MSVC only | `msvc-debug` and `msvc-release`: 42 tests pass, including death tests for every `Result` accessor (checks stay active in Release) and compile-time trait tests (no implicit `Result` from explicit conversions; `Status` rejects non-literal messages). Tests were written first and failed to build without the headers; a mutant `check_limit` (`>=` instead of `>`) was caught. Review: 6 findings (implicit explicit-conversions, valueless variant, missing ceilings, untested branches, unenforced static messages, stale note), all fixed. |
 
 ## M0 — Discovery (closed)
 
@@ -35,7 +36,7 @@ None.
 
 ## Known limitations
 
-- Only the build skeleton and a version function exist. Nothing in the compatibility matrix is implemented.
+- Only the build skeleton and core error/limit types exist (M1-1, M1-3). Nothing in the compatibility matrix is implemented.
 - GCC, Clang, macOS and sanitizer presets are defined but have not been run yet: no local toolchain, and CI comes with M1-2.
 - The local environment has MSVC only; GCC, Clang, TSan and `gh` are not installed. The local Python is 3.10, which is end of life.
 
