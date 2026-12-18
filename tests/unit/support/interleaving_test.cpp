@@ -4,6 +4,8 @@
 
 #include "support/interleaving.h"
 
+#include "core/latch.h"
+
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -183,6 +185,111 @@ TEST_F(InterleavingMisuseDeathTest, RunningTwiceOrAddingStepsAfterRunAborts) {
         schedule.step(a, "late", [] {});
       },
       "step\\(\\) after run\\(\\)");
+}
+
+// --- Asynchronous steps (roadmap M2-1b) --------------------------------------
+
+// The acceptance scenario: a step blocked on a latch stays pending until
+// another actor releases the latch, then completes.
+TEST(InterleavingAsyncTest, StepBlockedOnALatchStaysPendingUntilReleased) {
+  Interleaving schedule;
+  const auto writer = schedule.actor("writer");
+  const auto reader = schedule.actor("reader");
+  SharedLatch latch;
+  std::atomic<bool> reader_got_in{false};
+  std::atomic<bool> writer_released{false};
+
+  schedule.step(writer, "writer locks", [&] { latch.lock(); });
+  const auto read = schedule.step_async(reader, "reader waits for the latch", [&] {
+    latch.lock_shared();
+    if (!writer_released.load()) throw std::runtime_error("reader got in before the release");
+    reader_got_in = true;
+    latch.unlock_shared();
+  });
+  schedule.expect_pending(read, "reader is still blocked");
+  schedule.step(writer, "writer unlocks", [&] {
+    writer_released = true;
+    latch.unlock();
+  });
+  schedule.await_async(read, "reader finishes");
+
+  ASSERT_EQ(schedule.run(), "");
+  EXPECT_TRUE(reader_got_in.load());
+  EXPECT_EQ(schedule.trace(),
+            (std::vector<std::string>{"writer locks", "reader waits for the latch",
+                                      "reader is still blocked", "writer unlocks",
+                                      "reader finishes"}));
+}
+
+TEST(InterleavingAsyncTest, ExpectPendingFailsWhenTheStepAlreadyFinished) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  const auto quick = schedule.step_async(a, "A returns at once", [] {});
+  schedule.expect_pending(quick, "A should be blocked", 200ms);
+  schedule.await_async(quick, "A finishes");
+  const std::string error = schedule.run();
+  EXPECT_NE(error.find("'A returns at once' finished"), std::string::npos) << error;
+}
+
+TEST(InterleavingAsyncTest, AnExceptionInAnAsyncStepIsReported) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  const auto failing = schedule.step_async(a, "A throws later", [] {
+    std::this_thread::sleep_for(5ms);
+    throw std::runtime_error("async boom");
+  });
+  schedule.await_async(failing, "A finishes");
+  const std::string error = schedule.run();
+  EXPECT_NE(error.find("A throws later"), std::string::npos) << error;
+  EXPECT_NE(error.find("async boom"), std::string::npos) << error;
+}
+
+TEST(InterleavingAsyncTest, OtherActorsRunWhileAnAsyncStepIsBusy) {
+  Interleaving schedule;
+  const auto a = schedule.actor("A");
+  const auto b = schedule.actor("B");
+  std::atomic<bool> release{false};
+  std::atomic<int> b_steps{0};
+  const auto busy = schedule.step_async(a, "A spins until released", [&] {
+    while (!release.load()) std::this_thread::yield();
+  });
+  for (int i = 0; i < 3; ++i) schedule.step(b, "B step " + std::to_string(i), [&] { ++b_steps; });
+  schedule.step(b, "B releases A", [&] { release = true; });
+  schedule.await_async(busy, "A finishes");
+  ASSERT_EQ(schedule.run(), "");
+  EXPECT_EQ(b_steps.load(), 3);
+}
+
+TEST(InterleavingAsyncDeathTest, AnAwaitThatTimesOutAbortsWithTheLabel) {
+  EXPECT_DEATH(
+      {
+        Interleaving schedule;
+        const auto a = schedule.actor("A");
+        const auto slow = schedule.step_async(a, "A sleeps", [] { std::this_thread::sleep_for(10s); });
+        schedule.await_async(slow, "A finishes");
+        (void)schedule.run(100ms);
+      },
+      "async step 'A sleeps' of actor 'A' did not finish within 100 ms");
+}
+
+TEST(InterleavingAsyncDeathTest, EveryAsyncStepMustBeAwaitedOnce) {
+  EXPECT_DEATH(
+      {
+        Interleaving schedule;
+        const auto a = schedule.actor("A");
+        (void)schedule.step_async(a, "never awaited", [] {});
+        (void)schedule.run();
+      },
+      "async step without await_async");
+  EXPECT_DEATH(
+      {
+        Interleaving schedule;
+        const auto a = schedule.actor("A");
+        const auto once = schedule.step_async(a, "awaited twice", [] {});
+        schedule.await_async(once, "first");
+        schedule.await_async(once, "second");
+      },
+      "awaited twice");
 }
 
 }  // namespace
