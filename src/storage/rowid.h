@@ -28,7 +28,8 @@ class RowidCounter {
   Result<std::int64_t> allocate() noexcept;
   void advance_past(std::int64_t rowid) noexcept;  // negative ids change nothing
 
-  // The id allocate() would return next; INT64_MAX once exhausted.
+  // The id allocate() would return next. Also INT64_MAX once exhausted, so
+  // only allocate()'s kLimitExceeded tells exhaustion apart.
   std::int64_t next_value() const noexcept;
 
  private:

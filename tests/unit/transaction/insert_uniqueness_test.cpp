@@ -4,6 +4,7 @@
 
 #include "transaction/transaction_manager.h"
 
+#include "storage/key_range.h"
 #include "storage/rowid.h"
 #include "storage/versioned_table.h"
 #include "support/interleaving.h"
@@ -79,6 +80,65 @@ TEST(InsertTest, InsertOfAnOwnLiveKeyFailsAndAfterOwnDeleteSucceeds) {
   ASSERT_TRUE(manager.commit(*txn).ok());
   auto reader = manager.begin();
   EXPECT_EQ(reader->get(table, "k").value, "3");
+}
+
+TEST(InsertTest, InsertOfAKeyLiveAtTheSnapshotButDeletedSinceFailsAtTheStatement) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "k", "v");
+  auto txn = manager.begin();
+  commit_erase(manager, table, "k");
+  EXPECT_EQ(txn->insert(table, "k", "mine").code(), StatusCode::kConstraint);  // still in our view
+}
+
+// A staged delete of a key that was absent at the snapshot hides nothing of
+// ours: the newest accepted version is still checked at the statement.
+TEST(InsertTest, OwnBlindDeleteDoesNotHideAKeyCommittedAfterTheSnapshot) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  txn->erase(table, "k");
+  commit_put(manager, table, "k", "theirs");
+  EXPECT_EQ(txn->insert(table, "k", "mine").code(), StatusCode::kConstraint);
+}
+
+// A failed insert tells the caller the key exists: that is a read. If the
+// key is deleted before the commit, the history would not be serializable
+// (write skew: U read y absent and deleted k; T saw k and wrote y).
+TEST(InsertTest, AFailedInsertIsAReadValidatedAtCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "k", "v");
+  auto t = manager.begin();
+  auto u = manager.begin();
+  EXPECT_FALSE(u->get(table, "y").found);
+  u->erase(table, "k");
+  ASSERT_TRUE(manager.commit(*u).ok());
+  EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);  // live at T's snapshot
+  t->put(table, "y", "dup");
+  EXPECT_EQ(manager.commit(*t).code(), StatusCode::kConflict);
+}
+
+// The same when the insert failed on a key committed after the snapshot.
+TEST(InsertTest, AFailedInsertOnANewerKeyIsAReadValidatedAtCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t = manager.begin();
+  commit_put(manager, table, "k", "theirs");
+  EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);
+  commit_erase(manager, table, "k");
+  t->put(table, "y", "dup");
+  EXPECT_EQ(manager.commit(*t).code(), StatusCode::kConflict);
+}
+
+TEST(InsertTest, AFailedInsertWhoseKeyStaysLiveLetsTheTransactionCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, "k", "v");
+  auto t = manager.begin();
+  EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);
+  t->put(table, "y", "other");
+  EXPECT_TRUE(manager.commit(*t).ok());
 }
 
 TEST(InsertTest, InsertAfterACommittedDeleteSucceeds) {
@@ -166,6 +226,52 @@ TEST(InsertRaceTest, AnInsertRaceTogetherWithAnotherConflictReportsConflict) {
   EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConflict);
 }
 
+// Insert, delete and insert again is still an insert of a key that was
+// absent: losing the race to another insert is CONSTRAINT.
+TEST(InsertRaceTest, InsertDeleteReinsertThenARacingInsertReportsConstraint) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  ASSERT_TRUE(t1->insert(table, "k", "1").ok());
+  t1->erase(table, "k");
+  ASSERT_TRUE(t1->insert(table, "k", "2").ok());
+  commit_put(manager, table, "k", "t2");
+  EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConstraint);
+}
+
+TEST(InsertRaceTest, InsertThenUpdateThenARacingInsertReportsConstraint) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  ASSERT_TRUE(t1->insert(table, "k", "1").ok());
+  t1->put(table, "k", "2");
+  commit_put(manager, table, "k", "t2");
+  EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConstraint);
+}
+
+// Step 2 leaves out keys this transaction wrote, so a scan of the range
+// does not turn a lost insert race into CONFLICT ...
+TEST(InsertRaceTest, ScanThenInsertThenARacingInsertOfTheSameKeyReportsConstraint) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  EXPECT_FALSE(t1->scan(table, KeyRange::all(), 100).more);
+  ASSERT_TRUE(t1->insert(table, "k", "1").ok());
+  commit_put(manager, table, "k", "t2");
+  EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConstraint);
+}
+
+// ... but a phantom of another key in the scanned range is CONFLICT.
+TEST(InsertRaceTest, ScanThenInsertThenARacingInsertOfAnotherKeyReportsConflict) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto t1 = manager.begin();
+  EXPECT_FALSE(t1->scan(table, KeyRange::all(), 100).more);
+  ASSERT_TRUE(t1->insert(table, "k", "1").ok());
+  commit_put(manager, table, "m", "t2");
+  EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConflict);
+}
+
 TEST(InsertRaceTest, InsertsOfDifferentKeysBothCommit) {
   TransactionManager manager;
   VersionedTable table;
@@ -211,6 +317,7 @@ TEST(RowidTest, AnExplicitRowidAheadOfTheCounterAdvancesIt) {
   VersionedTable table;
   auto txn = manager.begin();
   ASSERT_TRUE(txn->insert_with_rowid(table, 100, "explicit").ok());
+  EXPECT_EQ(table.rowids().next_value(), 101);  // moved past it, not onto it
   EXPECT_EQ(rowid_or_fail(txn->insert_with_new_rowid(table, "implicit")), 101);
   ASSERT_TRUE(manager.commit(*txn).ok());
   auto later = manager.begin();
@@ -223,6 +330,18 @@ TEST(RowidTest, AnImplicitRowidThatIsAlreadyLiveIsSkipped) {
   commit_put(manager, table, encode_rowid(1), "written without the counter");
   auto txn = manager.begin();
   EXPECT_EQ(rowid_or_fail(txn->insert_with_new_rowid(table, "x")), 2);
+}
+
+// Skipping a live id is not a read: the caller never saw it, so deleting
+// that row concurrently does not fail the commit.
+TEST(RowidTest, ASkippedLiveRowidIsNotARead) {
+  TransactionManager manager;
+  VersionedTable table;
+  commit_put(manager, table, encode_rowid(1), "written without the counter");
+  auto txn = manager.begin();
+  EXPECT_EQ(rowid_or_fail(txn->insert_with_new_rowid(table, "x")), 2);
+  commit_erase(manager, table, encode_rowid(1));
+  EXPECT_TRUE(manager.commit(*txn).ok());
 }
 
 TEST(RowidTest, TheCounterSaturatesInsteadOfOverflowing) {

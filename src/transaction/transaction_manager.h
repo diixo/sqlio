@@ -47,10 +47,12 @@ class Transaction {
   // Inserts a new key (ADR-0001 "Insert uniqueness at the statement"). If
   // the key is live in this transaction's view or in the newest accepted
   // state, the statement fails at once with kConstraint and the transaction
-  // stays active. Otherwise the absence is recorded for commit validation;
-  // if another transaction commits the key first, commit reports
-  // kConstraint (see TransactionManager). Re-inserting a key this
-  // transaction deleted is a replacement, not an insert.
+  // stays active; the existence it observed is recorded as a read, so a
+  // later change to it fails commit. Otherwise the absence is recorded for
+  // commit validation; if another transaction commits the key first, commit
+  // can report kConstraint (see TransactionManager for when). Re-inserting
+  // a committed row this transaction deleted is a replacement; re-inserting
+  // a key that was absent at the snapshot is an insert again.
   Status insert(VersionedTable& table, std::string key, std::string value);
 
   // Inserts with the next implicit row id from the table's counter (keys are
@@ -107,6 +109,8 @@ class Transaction {
   // Keys written by insert() (and not deleted since), per table.
   std::map<VersionedTable*, std::set<std::string, std::less<>>> inserts_;
   bool inserted(const VersionedTable* table, std::string_view key) const;
+  Status insert_key(VersionedTable& table, std::string key, std::string value,
+                    bool record_existing);
 };
 
 // Begins and commits transactions (roadmap M2-3, ADR-0001). Thread-safe.

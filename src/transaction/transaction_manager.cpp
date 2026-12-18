@@ -100,12 +100,17 @@ void Transaction::put(VersionedTable& table, std::string key, std::string value)
 
 void Transaction::erase(VersionedTable& table, std::string key) {
   check_active();
+  // Find the insert flag first, clear it only once the (allocating) erase
+  // is staged, so a failed statement changes nothing.
+  std::set<std::string, std::less<>>* inserted_keys = nullptr;
+  std::set<std::string, std::less<>>::iterator flag;
   const auto inserts = inserts_.find(&table);
   if (inserts != inserts_.end()) {
-    const auto it = inserts->second.find(key);
-    if (it != inserts->second.end()) inserts->second.erase(it);
+    flag = inserts->second.find(key);
+    if (flag != inserts->second.end()) inserted_keys = &inserts->second;
   }
   writes_[&table].erase(std::move(key));
+  if (inserted_keys != nullptr) inserted_keys->erase(flag);
 }
 
 bool Transaction::inserted(const VersionedTable* table, std::string_view key) const {
@@ -115,21 +120,49 @@ bool Transaction::inserted(const VersionedTable* table, std::string_view key) co
 
 Status Transaction::insert(VersionedTable& table, std::string key, std::string value) {
   check_active();
+  return insert_key(table, std::move(key), std::move(value), /*record_existing=*/true);
+}
+
+Status Transaction::insert_key(VersionedTable& table, std::string key, std::string value,
+                               bool record_existing) {
   const StagedWrites* own = own_writes(&table);
   const std::optional<std::string>* staged = own == nullptr ? nullptr : own->find(key);
-  if (staged != nullptr) {
-    if (staged->has_value()) return kKeyExists;  // our own live row
-    put(table, std::move(key), std::move(value));  // we deleted it: a replacement
-    return Status::Ok();
-  }
-  const Lookup at_snapshot = table.get(key, snapshot());
-  if (at_snapshot.found) return kKeyExists;
-  // Committed after our snapshot: fail now rather than at commit.
-  if (table.newest_accepted(key).state == VersionState::kLive) return kKeyExists;
+  if (staged != nullptr && staged->has_value()) return kKeyExists;  // our own live row
 
+  const Lookup at_snapshot = table.get(key, snapshot());
+  if (at_snapshot.found) {
+    if (staged != nullptr) {  // we deleted a committed row: a replacement
+      put(table, std::move(key), std::move(value));
+      return Status::Ok();
+    }
+    // The caller learns that the key exists: that is a read, validated at
+    // commit like any other (otherwise write skew through a failed insert).
+    if (record_existing) reads_.push_back(ReadEntry{&table, std::move(key), true, at_snapshot.cts});
+    return kKeyExists;
+  }
+  // Absent at the snapshot (also behind our own staged delete): this is an
+  // insert. Committed after our snapshot: fail now rather than at commit.
+  const VersionInfo newest = table.newest_accepted(key);
+  if (newest.state == VersionState::kLive) {
+    if (record_existing) reads_.push_back(ReadEntry{&table, std::move(key), true, newest.cts});
+    return kKeyExists;
+  }
+
+  // Bookkeeping with the strong guarantee: undo on std::bad_alloc.
   reads_.push_back(ReadEntry{&table, key, false, at_snapshot.cts});  // absent-key read
-  inserts_[&table].insert(key);
-  writes_[&table].put(std::move(key), std::move(value));
+  try {
+    std::set<std::string, std::less<>>& inserted_keys = inserts_[&table];
+    const bool added = inserted_keys.insert(key).second;
+    try {
+      writes_[&table].put(key, std::move(value));
+    } catch (...) {
+      if (added) inserted_keys.erase(key);
+      throw;
+    }
+  } catch (...) {
+    reads_.pop_back();
+    throw;
+  }
   return Status::Ok();
 }
 
@@ -138,7 +171,9 @@ Result<std::int64_t> Transaction::insert_with_new_rowid(VersionedTable& table, s
   for (;;) {
     const Result<std::int64_t> rowid = table.rowids().allocate();
     if (!rowid.ok()) return rowid.status();
-    const Status status = insert(table, encode_rowid(rowid.value()), value);
+    // A skipped id was never shown to the caller: no read to record.
+    const Status status = insert_key(table, encode_rowid(rowid.value()), value,
+                                     /*record_existing=*/false);
     if (status.ok()) return rowid.value();
     if (status.code() != StatusCode::kConstraint) return status;
     // The id is already live (written with an explicit id or a raw key):
