@@ -76,7 +76,7 @@ class VersionedTable {
 
   // Up to `max_rows` (> 0) live rows of `range` visible at `snapshot`, in key
   // order, each with the CTS of its visible version. Own staged writes are
-  // not overlaid here; scans with own writes are part of roadmap task M2-4.
+  // not overlaid here; Transaction::scan does that.
   ScanBatch scan(const KeyRange& range, Timestamp snapshot, std::size_t max_rows) const;
 
   // The newest version regardless of snapshots, including versions accepted

@@ -131,7 +131,13 @@ Status TransactionManager::commit(Transaction& txn) {
   Status outcome = Status::Ok();
   {
     std::lock_guard<std::mutex> guard(commit_mutex_);
-    outcome = validate_and_install(txn, snapshot);
+    // Validation and preparation allocate; running out of memory there is
+    // harmless (nothing is installed yet). install_and_publish cannot throw.
+    try {
+      outcome = validate_and_install(txn, snapshot);
+    } catch (const std::bad_alloc&) {
+      outcome = kNoMemory;
+    }
   }
   // Freeing the read and write sets happens outside the critical section.
   finish(txn, outcome.ok() ? Transaction::State::kCommitted : Transaction::State::kAborted);
@@ -161,13 +167,10 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
     }
   }
 
-  // Allocate everything the install needs while failing is still harmless.
-  try {
-    for (const auto& table_writes : txn.writes_) {
-      if (!table_writes.second.empty()) table_writes.first->prepare_install(table_writes.second);
-    }
-  } catch (const std::bad_alloc&) {
-    return kNoMemory;
+  // Allocate everything the install needs while failing is still harmless
+  // (std::bad_alloc is turned into kNoMemory by commit()).
+  for (const auto& table_writes : txn.writes_) {
+    if (!table_writes.second.empty()) table_writes.first->prepare_install(table_writes.second);
   }
 
   // Inside the commit mutex: a handler must not begin a commit itself.
@@ -183,6 +186,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
 // concurrent changes to them are caught by step 3.
 bool TransactionManager::scan_still_current(const Transaction& txn,
                                             const Transaction::ScanEntry& scan) {
+  SQLITE_MT_TEST_POINT("transaction.transaction_manager.scan_still_current");
   const StagedWrites* own = txn.own_writes(scan.table);
   auto not_own = [own](const std::string& key) { return own == nullptr || own->find(key) == nullptr; };
 

@@ -4,6 +4,7 @@
 
 #include "transaction/transaction_manager.h"
 
+#include "core/test_points.h"
 #include "storage/versioned_table.h"
 #include "support/interleaving.h"
 
@@ -11,6 +12,7 @@
 
 #include <chrono>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -212,6 +214,81 @@ TEST(TransactionScanAnomalyTest, AnEarlyStoppedScanCoversOnlyWhatItExamined) {
       EXPECT_TRUE(status.ok());
     }
   }
+}
+
+// A change in a later batch of a multi-batch scan is caught too: every
+// batch records its own covered range, including resumed ones.
+TEST(TransactionScanAnomalyTest, AChangeInALaterBatchIsCaught) {
+  for (const bool inside : {true, false}) {
+    SCOPED_TRACE(inside ? "insert g, inside the second batch" : "insert x, outside the range");
+    TransactionManager manager;
+    VersionedTable table, other;
+    for (const char* key : {"b", "d", "f", "h"}) commit_put(manager, table, key, "1");
+    auto t1 = manager.begin();
+    EXPECT_EQ(scan_all(*t1, table, KeyRange::between("a", "m"), 2).size(), 4u);  // two batches
+    t1->put(other, "log", "x");
+    commit_put(manager, table, inside ? "g" : "x", "new");
+    const Status status = manager.commit(*t1);
+    if (inside) {
+      EXPECT_EQ(status.code(), StatusCode::kConflict);
+    } else {
+      EXPECT_TRUE(status.ok());
+    }
+  }
+}
+
+// A batch cut short by the visit limit covers every key it examined, even
+// tombstones after its last row: an insert among them conflicts, one after
+// the examined part does not.
+TEST(TransactionScanAnomalyTest, AVisitLimitedBatchCoversTheTombstonesItExamined) {
+  for (const bool inside : {true, false}) {
+    SCOPED_TRACE(inside ? "insert among the examined tombstones" : "insert after them");
+    TransactionManager manager;
+    VersionedTable table, other;
+    {
+      auto txn = manager.begin();
+      txn->put(table, "a", "live");
+      for (int i = 0; i < 600; ++i) txn->put(table, "k" + std::to_string(1000 + i), "v");
+      ASSERT_TRUE(manager.commit(*txn).ok());
+    }
+    {
+      auto txn = manager.begin();
+      for (int i = 0; i < 600; ++i) txn->erase(table, "k" + std::to_string(1000 + i));
+      ASSERT_TRUE(manager.commit(*txn).ok());
+    }
+    auto t1 = manager.begin();
+    const auto batch = t1->scan(table, KeyRange::all(), 1);
+    ASSERT_EQ(batch.rows.size(), 1u);  // "a"
+    ASSERT_TRUE(batch.more);
+    ASSERT_GT(batch.resume_key, "k1100");  // the visit limit stopped it among the tombstones
+    ASSERT_LT(batch.resume_key, "k1599");
+    t1->put(other, "log", "x");
+    commit_put(manager, table, inside ? "k1100x" : "k1599x", "new");
+    const Status status = manager.commit(*t1);
+    if (inside) {
+      EXPECT_EQ(status.code(), StatusCode::kConflict);
+    } else {
+      EXPECT_TRUE(status.ok());
+    }
+  }
+}
+
+// Running out of memory while re-validating scans rolls back cleanly.
+TEST(TransactionScanTest, OutOfMemoryDuringScanValidationRollsBack) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
+  TransactionManager manager;
+  VersionedTable table, other;
+  commit_put(manager, table, "a", "1");
+  auto t1 = manager.begin();
+  (void)scan_all(*t1, table, KeyRange::all());
+  t1->put(other, "log", "x");
+  {
+    test_points::ScopedHandler fail("transaction.transaction_manager.scan_still_current",
+                                    [] { throw std::bad_alloc(); });
+    EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kNoMemory);
+  }
+  EXPECT_FALSE(t1->active());
+  EXPECT_EQ(manager.snapshots().active_count(), 0u);
 }
 
 // Own writes are excluded from both sides of the comparison: a concurrent

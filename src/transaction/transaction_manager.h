@@ -47,8 +47,9 @@ class Transaction {
   // batch can hold more than `max_rows` rows when own inserts add some.
   // Continue with range.resume_after(batch.resume_key) while batch.more.
   //
-  // Each batch records its covered range and every committed (key, CTS) it
-  // examined. The covered range ends at the last key examined (inclusive)
+  // Each batch records its covered range and the committed (key, CTS) pairs
+  // visible in it (tombstones and invisible versions are not recorded: a key
+  // that becomes live later shows up as added). The covered range ends at the last key examined (inclusive)
   // if rows remain, or at the range's end, so a scan stopped early (LIMIT)
   // covers only what it looked at.
   VersionedTable::ScanBatch scan(VersionedTable& table, const KeyRange& range,
@@ -104,8 +105,11 @@ class Transaction {
 // first failing check decides (M2-5 must evaluate every check, as ADR-0001
 // step 4 requires, to choose between CONSTRAINT and CONFLICT, and needs
 // staged writes that know whether they are inserts). If memory runs out
-// while preparing the install, the transaction is rolled back and kNoMemory
-// returned; once a commit timestamp is assigned nothing can fail.
+// during validation or while preparing the install, the transaction is
+// rolled back and kNoMemory returned; once a commit timestamp is assigned
+// nothing can fail. Step 2 re-scans every covered range under the commit
+// mutex, so its cost grows with the scan sets (ADR-0001 names this as the
+// first thing to optimise).
 //
 // commit() returns success only once the commit is visible to new
 // snapshots, so the caller's next transaction sees it. Read-only
