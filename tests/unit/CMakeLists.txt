@@ -7,7 +7,8 @@ add_executable(multisqlite_unit_tests
   core/crc32c_test.cpp
   core/latch_test.cpp
   storage/ordered_table_test.cpp
-  property/ordered_table_property_test.cpp)
+  property/ordered_table_property_test.cpp
+  vfs/memory_vfs_test.cpp)
 
 target_link_libraries(multisqlite_unit_tests PRIVATE
   multisqlite::multisqlite

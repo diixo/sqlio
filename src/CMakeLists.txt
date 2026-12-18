@@ -6,7 +6,8 @@ add_library(multisqlite
   core/limits.cpp
   core/status.cpp
   core/version.cpp
-  storage/ordered_table.cpp)
+  storage/ordered_table.cpp
+  vfs/memory_vfs.cpp)
 add_library(multisqlite::multisqlite ALIAS multisqlite)
 
 # Public headers live in include/; internal headers under src/ are included
