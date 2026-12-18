@@ -116,4 +116,4 @@ Licensed under the [Apache License, Version 2.0](LICENSE). Third-party component
 
 ## Credits
 
-The development process comes from the [sdlc template](https://github.com/diixo/sdlc), based on the [Claude Code Pro course by FoxmindEd](https://foxminded.ua/claude-code-pro/).
+The development process comes from the [sdlc template](https://github.com/diixo/sdlc).
