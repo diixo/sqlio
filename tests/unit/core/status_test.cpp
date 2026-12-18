@@ -9,7 +9,7 @@
 #include <string>
 #include <type_traits>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 // The numeric values become part of the C ABI in M4; changing one is a
@@ -118,4 +118,4 @@ TEST(StatusTest, IsCheapAndCannotThrow) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

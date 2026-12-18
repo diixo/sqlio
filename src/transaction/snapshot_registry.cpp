@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 Snapshot::Snapshot(Snapshot&& other) noexcept
     : registry_(std::exchange(other.registry_, nullptr)), timestamp_(other.timestamp_) {}
@@ -30,7 +30,7 @@ void Snapshot::release() noexcept {
 
 SnapshotRegistry::~SnapshotRegistry() {
   std::lock_guard<std::mutex> guard(mutex_);
-  MULTISQLITE_CHECK(active_.empty(), "snapshot registry destroyed while snapshots are active");
+  SQLITE_MT_CHECK(active_.empty(), "snapshot registry destroyed while snapshots are active");
 }
 
 Snapshot SnapshotRegistry::take() {
@@ -41,7 +41,7 @@ Snapshot SnapshotRegistry::take() {
 
 void SnapshotRegistry::publish(Timestamp ts) {
   std::lock_guard<std::mutex> guard(mutex_);
-  MULTISQLITE_CHECK(ts > visible_, "visible_ts must increase");
+  SQLITE_MT_CHECK(ts > visible_, "visible_ts must increase");
   visible_ = ts;
 }
 
@@ -63,8 +63,8 @@ std::size_t SnapshotRegistry::active_count() const {
 void SnapshotRegistry::release(Timestamp timestamp) noexcept {
   std::lock_guard<std::mutex> guard(mutex_);
   const auto it = active_.find(timestamp);
-  MULTISQLITE_CHECK(it != active_.end(), "releasing a snapshot that is not registered");
+  SQLITE_MT_CHECK(it != active_.end(), "releasing a snapshot that is not registered");
   active_.erase(it);
 }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

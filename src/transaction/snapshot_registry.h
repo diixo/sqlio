@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_TRANSACTION_SNAPSHOT_REGISTRY_H
-#define MULTISQLITE_TRANSACTION_SNAPSHOT_REGISTRY_H
+#ifndef SQLITE_MT_TRANSACTION_SNAPSHOT_REGISTRY_H
+#define SQLITE_MT_TRANSACTION_SNAPSHOT_REGISTRY_H
 
 #include "storage/timestamp.h"
 
@@ -7,7 +7,7 @@
 #include <mutex>
 #include <set>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 class SnapshotRegistry;
 
@@ -69,6 +69,6 @@ class SnapshotRegistry {
   std::multiset<Timestamp> active_;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_TRANSACTION_SNAPSHOT_REGISTRY_H
+#endif  // SQLITE_MT_TRANSACTION_SNAPSHOT_REGISTRY_H

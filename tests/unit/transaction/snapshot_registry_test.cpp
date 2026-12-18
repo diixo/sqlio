@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 TEST(SnapshotRegistryTest, StartsAtZero) {
@@ -125,4 +125,4 @@ TEST_F(SnapshotRegistryDeathTest, RegistryMustOutliveItsSnapshots) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

@@ -1,13 +1,13 @@
-#ifndef MULTISQLITE_STORAGE_KEY_RANGE_H
-#define MULTISQLITE_STORAGE_KEY_RANGE_H
+#ifndef SQLITE_MT_STORAGE_KEY_RANGE_H
+#define SQLITE_MT_STORAGE_KEY_RANGE_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
 #include <optional>
 #include <string>
 #include <utility>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Key range for scans: start inclusive (or exclusive after resume_after),
 // end exclusive. Missing bounds are open. Keys compare as unsigned bytes.
@@ -34,6 +34,6 @@ struct KeyRange {
   }
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_STORAGE_KEY_RANGE_H
+#endif  // SQLITE_MT_STORAGE_KEY_RANGE_H

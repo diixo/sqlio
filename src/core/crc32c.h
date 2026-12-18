@@ -1,12 +1,12 @@
-#ifndef MULTISQLITE_CORE_CRC32C_H
-#define MULTISQLITE_CORE_CRC32C_H
+#ifndef SQLITE_MT_CORE_CRC32C_H
+#define SQLITE_MT_CORE_CRC32C_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
 #include <cstddef>
 #include <cstdint>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // CRC-32C (Castagnoli polynomial 0x1EDC6F41, reflected 0x82F63B78), as used
 // by iSCSI (RFC 3720) and many storage formats. Detects torn and corrupted
@@ -18,6 +18,6 @@ std::uint32_t crc32c(const std::uint8_t* data, std::size_t size) noexcept;
 std::uint32_t crc32c_extend(std::uint32_t crc, const std::uint8_t* data,
                             std::size_t size) noexcept;
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_CORE_CRC32C_H
+#endif  // SQLITE_MT_CORE_CRC32C_H

@@ -2,7 +2,7 @@
 // version matches the CMake project version, and the strict C++17 guard is
 // active in test code too.
 
-#include "multisqlite/version.h"
+#include "sqlite_mt/version.h"
 
 #include <gtest/gtest.h>
 
@@ -11,19 +11,19 @@
 namespace {
 
 TEST(VersionTest, StringMatchesProjectVersion) {
-  EXPECT_STREQ(multisqlite::version_string(), EXPECTED_VERSION_STRING);
+  EXPECT_STREQ(sqlite_mt::version_string(), EXPECTED_VERSION_STRING);
 }
 
 TEST(VersionTest, NumbersMatchString) {
-  const multisqlite::Version v = multisqlite::version();
+  const sqlite_mt::Version v = sqlite_mt::version();
   const std::string joined = std::to_string(v.major) + "." +
                              std::to_string(v.minor) + "." +
                              std::to_string(v.patch);
-  EXPECT_EQ(joined, multisqlite::version_string());
+  EXPECT_EQ(joined, sqlite_mt::version_string());
 }
 
 TEST(BuildConfigTest, CompiledAsExactlyCxx17) {
-  EXPECT_EQ(MULTISQLITE_CPLUSPLUS, 201703L);
+  EXPECT_EQ(SQLITE_MT_CPLUSPLUS, 201703L);
 }
 
 }  // namespace

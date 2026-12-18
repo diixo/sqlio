@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_CORE_BYTES_H
-#define MULTISQLITE_CORE_BYTES_H
+#ifndef SQLITE_MT_CORE_BYTES_H
+#define SQLITE_MT_CORE_BYTES_H
 
 #include "core/check.h"
 #include "core/result.h"
@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Non-owning view of bytes (std::span is C++20). The bytes must outlive it.
 class ByteView {
@@ -23,7 +23,7 @@ class ByteView {
 
   // Checked: an index outside the view aborts instead of reading past it.
   std::uint8_t operator[](std::size_t i) const noexcept {
-    MULTISQLITE_CHECK(i < size_, "ByteView index out of range");
+    SQLITE_MT_CHECK(i < size_, "ByteView index out of range");
     return data_[i];
   }
 
@@ -69,7 +69,7 @@ class ByteReader {
  public:
   ByteReader(const std::uint8_t* data, std::size_t size) noexcept
       : data_(data), size_(size) {
-    MULTISQLITE_CHECK(data != nullptr || size == 0, "ByteReader over null data");
+    SQLITE_MT_CHECK(data != nullptr || size == 0, "ByteReader over null data");
   }
   explicit ByteReader(ByteView view) noexcept : ByteReader(view.data(), view.size()) {}
 
@@ -101,7 +101,7 @@ class ByteWriter {
  public:
   ByteWriter(std::uint8_t* data, std::size_t capacity) noexcept
       : data_(data), capacity_(capacity) {
-    MULTISQLITE_CHECK(data != nullptr || capacity == 0, "ByteWriter over null buffer");
+    SQLITE_MT_CHECK(data != nullptr || capacity == 0, "ByteWriter over null buffer");
   }
 
   std::size_t position() const noexcept { return pos_; }
@@ -123,6 +123,6 @@ class ByteWriter {
   std::size_t pos_ = 0;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_CORE_BYTES_H
+#endif  // SQLITE_MT_CORE_BYTES_H

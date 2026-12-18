@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_TESTS_SUPPORT_REFERENCE_MODEL_H
-#define MULTISQLITE_TESTS_SUPPORT_REFERENCE_MODEL_H
+#ifndef SQLITE_MT_TESTS_SUPPORT_REFERENCE_MODEL_H
+#define SQLITE_MT_TESTS_SUPPORT_REFERENCE_MODEL_H
 
 // Trivially correct reference model of an ordered table (roadmap M1-6,
 // docs/testing/strategy.md "Property"). Property tests and, from M2, the
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace test_support {
 
 // Unsigned bytewise "a < b", written out independently of std::string.
@@ -95,6 +95,6 @@ class ReferenceTable {
 };
 
 }  // namespace test_support
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_TESTS_SUPPORT_REFERENCE_MODEL_H
+#endif  // SQLITE_MT_TESTS_SUPPORT_REFERENCE_MODEL_H

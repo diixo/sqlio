@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_VFS_VFS_H
-#define MULTISQLITE_VFS_VFS_H
+#ifndef SQLITE_MT_VFS_VFS_H
+#define SQLITE_MT_VFS_VFS_H
 
 #include "core/bytes.h"
 #include "core/result.h"
@@ -10,7 +10,7 @@
 #include <memory>
 #include <string>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Platform abstraction for files (docs/architecture.md §1, ADR-0002). All
 // persistence goes through these interfaces, so tests can replace the real
@@ -88,6 +88,6 @@ class Vfs {
   virtual Result<std::unique_ptr<FileLock>> lock_exclusive(const std::string& path) = 0;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_VFS_VFS_H
+#endif  // SQLITE_MT_VFS_VFS_H

@@ -1,9 +1,9 @@
-#ifndef MULTISQLITE_VERSION_H
-#define MULTISQLITE_VERSION_H
+#ifndef SQLITE_MT_VERSION_H
+#define SQLITE_MT_VERSION_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 struct Version {
   int major;
@@ -19,6 +19,6 @@ Version version() noexcept;
 // duration and must not be freed.
 const char* version_string() noexcept;
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_VERSION_H
+#endif  // SQLITE_MT_VERSION_H

@@ -6,7 +6,7 @@
 #include <mutex>
 #include <shared_mutex>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 const VersionedTable::Version* VersionedTable::visible(const Chain& chain, Timestamp snapshot) {
   for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
@@ -46,7 +46,7 @@ Lookup VersionedTable::get(std::string_view key, Timestamp snapshot,
 
 VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp snapshot,
                                                std::size_t max_rows) const {
-  MULTISQLITE_CHECK(max_rows > 0, "scan batch size must be positive");
+  SQLITE_MT_CHECK(max_rows > 0, "scan batch size must be positive");
   ScanBatch batch;
   std::shared_lock<SharedLatch> guard(latch_);
 
@@ -89,14 +89,14 @@ VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
 }
 
 void VersionedTable::install(const StagedWrites& writes, Timestamp cts) {
-  MULTISQLITE_CHECK(cts != kNoTimestamp, "install needs a commit timestamp");
-  MULTISQLITE_TEST_POINT("storage.versioned_table.install.before_latch");
+  SQLITE_MT_CHECK(cts != kNoTimestamp, "install needs a commit timestamp");
+  SQLITE_MT_TEST_POINT("storage.versioned_table.install.before_latch");
   std::unique_lock<SharedLatch> guard(latch_);
   // Check every key first, so that a violated precondition aborts before
   // anything is installed.
   for (const auto& write : writes) {
     const auto it = rows_.find(write.first);
-    MULTISQLITE_CHECK(it == rows_.end() || it->second.empty() || it->second.back().cts < cts,
+    SQLITE_MT_CHECK(it == rows_.end() || it->second.empty() || it->second.back().cts < cts,
                       "commit timestamps must increase per key");
   }
   for (const auto& write : writes) {
@@ -110,4 +110,4 @@ std::size_t VersionedTable::version_count(std::string_view key) const {
   return it == rows_.end() ? 0 : it->second.size();
 }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

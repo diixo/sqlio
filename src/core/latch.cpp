@@ -2,7 +2,7 @@
 
 #include "core/check.h"
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Notifications are sent while the mutex is held. Notifying after releasing
 // it would let another thread acquire and release the latch and destroy its
@@ -27,7 +27,7 @@ bool SharedLatch::try_lock() {
 
 void SharedLatch::unlock() {
   std::lock_guard<std::mutex> guard(mutex_);
-  MULTISQLITE_CHECK(writer_, "unlock without an exclusive hold");
+  SQLITE_MT_CHECK(writer_, "unlock without an exclusive hold");
   writer_ = false;
   if (waiting_writers_ > 0) {
     writers_cv_.notify_one();
@@ -53,7 +53,7 @@ bool SharedLatch::try_lock_shared() {
 
 void SharedLatch::unlock_shared() {
   std::lock_guard<std::mutex> guard(mutex_);
-  MULTISQLITE_CHECK(readers_ > 0, "unlock_shared without a shared hold");
+  SQLITE_MT_CHECK(readers_ > 0, "unlock_shared without a shared hold");
   --readers_;
   if (readers_ == 0 && waiting_writers_ > 0) writers_cv_.notify_one();
 }
@@ -68,4 +68,4 @@ std::size_t SharedLatch::waiting_readers() const {
   return waiting_readers_;
 }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

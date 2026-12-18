@@ -2,7 +2,7 @@
 
 #include <cstddef>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 constexpr bool is_power_of_two(std::uint32_t v) noexcept {
@@ -50,4 +50,4 @@ Status Limits::validate() const noexcept {
   return Status::Ok();
 }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

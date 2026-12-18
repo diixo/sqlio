@@ -23,9 +23,9 @@ void require(bool condition, const char* what) {
 }
 
 void check_reader(const std::uint8_t* data, std::size_t size) {
-  using multisqlite::ByteReader;
-  using multisqlite::ByteView;
-  using multisqlite::ByteWriter;
+  using sqlite_mt::ByteReader;
+  using sqlite_mt::ByteView;
+  using sqlite_mt::ByteWriter;
 
   ByteReader r(data, size);
   // Bounded number of steps so every input finishes quickly.
@@ -47,7 +47,7 @@ void check_reader(const std::uint8_t* data, std::size_t size) {
         ok = v.ok();
         if (ok) {
           // Canonical round trip: re-encoding gives exactly the bytes read.
-          std::array<std::uint8_t, multisqlite::kMaxVarintSize> buffer{};
+          std::array<std::uint8_t, sqlite_mt::kMaxVarintSize> buffer{};
           ByteWriter w(buffer.data(), buffer.size());
           require(w.write_varint(v.value()).ok(), "re-encode varint");
           require(w.position() == r.position() - before, "varint length");
@@ -83,10 +83,10 @@ void check_reader(const std::uint8_t* data, std::size_t size) {
 }
 
 void check_crc(const std::uint8_t* data, std::size_t size) {
-  const std::uint32_t whole = multisqlite::crc32c(data, size);
+  const std::uint32_t whole = sqlite_mt::crc32c(data, size);
   const std::size_t split = size == 0 ? 0 : data[0] % (size + 1);
-  const std::uint32_t parts = multisqlite::crc32c_extend(
-      multisqlite::crc32c(data, split), data + split, size - split);
+  const std::uint32_t parts = sqlite_mt::crc32c_extend(
+      sqlite_mt::crc32c(data, split), data + split, size - split);
   require(whole == parts, "crc32c_extend over two parts equals whole");
 }
 

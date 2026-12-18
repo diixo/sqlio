@@ -6,8 +6,8 @@
 
 ```mermaid
 flowchart TD
-  PY[python/multisqlite: DB-API layer] --> EXT[bindings/python: limited-API module]
-  DJ[python/multisqlite_django] --> PY
+  PY[python/sqlite_mt: DB-API layer] --> EXT[bindings/python: limited-API module]
+  DJ[python/sqlite_mt_django] --> PY
   EXT --> CAPI[api: C ABI + C++ façade]
   CAPI --> SQL[sql: lexer, parser, binder]
   SQL --> PLAN[planner]
@@ -26,7 +26,7 @@ flowchart TD
 Rules:
 
 - Dependencies point downwards only. `core` depends on nothing but the standard library. No cycles; CMake targets enforce this by listing only allowed dependencies.
-- Only `api` is public (`include/multisqlite/`). Everything else is internal and may change.
+- Only `api` is public (`include/sqlite_mt/`). Everything else is internal and may change.
 - The runtime (`src/`) never includes Python or Django headers (CON-04).
 - Modules are created when a milestone needs them (spec §4.2). M1 creates `core`, `vfs` (skeleton), `storage` (in-memory) and the reference model; M2 adds `transaction` and `scheduler`.
 

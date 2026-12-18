@@ -25,7 +25,7 @@
 
 ## Documented intentional differences
 
-| Topic | SQLite | multisqlite | Reason |
+| Topic | SQLite | sqlite-mt | Reason |
 |---|---|---|---|
 | Concurrent writers | One writer at a time | Many; conflicts detected at commit | Product goal |
 | Commit of an explicit transaction | Fails only on I/O, constraints, busy | May also fail with a conflict error; the caller retries. A lost uniqueness race is a constraint error | ADR-0001 |
@@ -50,7 +50,7 @@ Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its
 
 | Feature | Status | Milestone |
 |---|---|---|
-| Backend `multisqlite_django`, `migrate` from empty database | ⏳ | M6 |
+| Backend `sqlite_mt_django`, `migrate` from empty database | ⏳ | M6 |
 | ORM CRUD, lookups, relations, aggregation | ⏳ | M6 |
 | `transaction.atomic()`, savepoints | ⏳ | M6 |
 | Multi-threaded single-process deployment | ⏳ | M6 |

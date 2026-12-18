@@ -1,7 +1,7 @@
 // Property test: random operation sequences on OrderedTable give exactly the
 // results of the reference model (roadmap M1-6; docs/testing/strategy.md).
 //
-// Seeds are fixed for CI. To replay one seed, set MULTISQLITE_SEED=<n>; a
+// Seeds are fixed for CI. To replay one seed, set SQLITE_MT_SEED=<n>; a
 // failure message names the seed and the operation number.
 
 #include "storage/ordered_table.h"
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 using test_support::ReferenceTable;
@@ -26,7 +26,7 @@ using test_support::ReferenceTable;
 constexpr int kOperationsPerSeed = 10000;
 constexpr std::uint64_t kCiSeeds[] = {1, 2, 3, 4, 5, 6, 7, 8, 0xC0FFEE, 0x5EED};
 
-// MULTISQLITE_SEED from the environment: unset or empty means "use the CI
+// SQLITE_MT_SEED from the environment: unset or empty means "use the CI
 // seeds"; otherwise it must be a decimal number or 0x-prefixed hex.
 // Anything else fails the test with a clear message instead of guessing.
 std::optional<std::uint64_t> parse_seed(const std::string& text, std::string* error) {
@@ -34,13 +34,13 @@ std::optional<std::uint64_t> parse_seed(const std::string& text, std::string* er
   const std::string digits = hex ? text.substr(2) : text;
   const std::string allowed = hex ? "0123456789abcdefABCDEF" : "0123456789";
   if (digits.empty() || digits.find_first_not_of(allowed) != std::string::npos) {
-    *error = "MULTISQLITE_SEED must be a decimal number or 0x-prefixed hex: '" + text + "'";
+    *error = "SQLITE_MT_SEED must be a decimal number or 0x-prefixed hex: '" + text + "'";
     return std::nullopt;
   }
   try {
     return std::stoull(digits, nullptr, hex ? 16 : 10);
   } catch (const std::out_of_range&) {
-    *error = "MULTISQLITE_SEED does not fit in 64 bits: '" + text + "'";
+    *error = "SQLITE_MT_SEED does not fit in 64 bits: '" + text + "'";
     return std::nullopt;
   }
 }
@@ -49,12 +49,12 @@ std::string seed_variable() {
 #if defined(_MSC_VER)
   char* raw = nullptr;
   std::size_t length = 0;
-  if (_dupenv_s(&raw, &length, "MULTISQLITE_SEED") != 0 || raw == nullptr) return "";
+  if (_dupenv_s(&raw, &length, "SQLITE_MT_SEED") != 0 || raw == nullptr) return "";
   const std::string text(raw);
   std::free(raw);
   return text;
 #else
-  const char* raw = std::getenv("MULTISQLITE_SEED");
+  const char* raw = std::getenv("SQLITE_MT_SEED");
   return raw == nullptr ? std::string() : std::string(raw);
 #endif
 }
@@ -129,7 +129,7 @@ class Runner {
     if (ok) return "";
     std::ostringstream out;
     out << what << " at operation " << operation_ << " (seed " << seed_
-        << "; replay with MULTISQLITE_SEED=" << seed_ << ")";
+        << "; replay with SQLITE_MT_SEED=" << seed_ << ")";
     return out.str();
   }
 
@@ -230,7 +230,7 @@ TEST(OrderedTablePropertyTest, SeedVariableIsParsedStrictly) {
   EXPECT_EQ(parse_seed("010", &error).value(), 10u);  // decimal, not octal
   for (const char* bad : {"seed3", "3x", "-1", "0x", " 3", "99999999999999999999999"}) {
     EXPECT_FALSE(parse_seed(bad, &error).has_value()) << bad;
-    EXPECT_NE(error.find("MULTISQLITE_SEED"), std::string::npos);
+    EXPECT_NE(error.find("SQLITE_MT_SEED"), std::string::npos);
   }
 }
 
@@ -254,4 +254,4 @@ TEST(ReferenceModelTest, OrdersBytesUnsignedAndHonoursBounds) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

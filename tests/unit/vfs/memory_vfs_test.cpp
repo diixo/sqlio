@@ -15,7 +15,7 @@
 #include <thread>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 using Bytes = std::vector<std::uint8_t>;
@@ -497,4 +497,4 @@ TEST(MemoryVfsConcurrencyTest, ParallelFilesAndSharedReads) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

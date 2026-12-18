@@ -1,4 +1,4 @@
-add_executable(multisqlite_unit_tests
+add_executable(sqlite_mt_unit_tests
   version_test.cpp
   core/status_test.cpp
   core/result_test.cpp
@@ -14,21 +14,21 @@ add_executable(multisqlite_unit_tests
   storage/versioned_table_test.cpp
   transaction/snapshot_registry_test.cpp)
 
-target_link_libraries(multisqlite_unit_tests PRIVATE
-  multisqlite::multisqlite
+target_link_libraries(sqlite_mt_unit_tests PRIVATE
+  sqlite_mt::sqlite_mt
   GTest::gtest_main)
 
 # Unit tests exercise internal headers under src/ as well as the public API.
-target_include_directories(multisqlite_unit_tests PRIVATE
+target_include_directories(sqlite_mt_unit_tests PRIVATE
   "${PROJECT_SOURCE_DIR}/src"
   "${PROJECT_SOURCE_DIR}/tests")  # tests/support/
 
-target_compile_definitions(multisqlite_unit_tests PRIVATE
+target_compile_definitions(sqlite_mt_unit_tests PRIVATE
   EXPECTED_VERSION_STRING="${PROJECT_VERSION}")
 
-multisqlite_configure_target(multisqlite_unit_tests)
+sqlite_mt_configure_target(sqlite_mt_unit_tests)
 
 # A hanging test must fail, not stall CI: every test gets a time limit.
-gtest_discover_tests(multisqlite_unit_tests
+gtest_discover_tests(sqlite_mt_unit_tests
   DISCOVERY_TIMEOUT 30
   PROPERTIES TIMEOUT 120)

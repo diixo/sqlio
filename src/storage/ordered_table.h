@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_STORAGE_ORDERED_TABLE_H
-#define MULTISQLITE_STORAGE_ORDERED_TABLE_H
+#ifndef SQLITE_MT_STORAGE_ORDERED_TABLE_H
+#define SQLITE_MT_STORAGE_ORDERED_TABLE_H
 
 #include "core/latch.h"
 #include "storage/key_range.h"
@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // One in-memory table: keys and values are arbitrary byte strings, ordered
 // by unsigned bytewise comparison (roadmap M1-5, ADR-0002). No transaction
@@ -52,6 +52,6 @@ class OrderedTable {
   std::map<std::string, std::string, std::less<>> rows_;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_STORAGE_ORDERED_TABLE_H
+#endif  // SQLITE_MT_STORAGE_ORDERED_TABLE_H

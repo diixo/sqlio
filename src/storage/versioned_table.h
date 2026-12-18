@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_STORAGE_VERSIONED_TABLE_H
-#define MULTISQLITE_STORAGE_VERSIONED_TABLE_H
+#ifndef SQLITE_MT_STORAGE_VERSIONED_TABLE_H
+#define SQLITE_MT_STORAGE_VERSIONED_TABLE_H
 
 #include "core/latch.h"
 #include "storage/key_range.h"
@@ -14,7 +14,7 @@
 #include <string_view>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Result of a snapshot read. `cts` is the commit timestamp of the version
 // that decided the result: of the live version, of a tombstone, or
@@ -105,6 +105,6 @@ class VersionedTable {
   std::map<std::string, Chain, std::less<>> rows_;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_STORAGE_VERSIONED_TABLE_H
+#endif  // SQLITE_MT_STORAGE_VERSIONED_TABLE_H

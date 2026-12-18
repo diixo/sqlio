@@ -76,10 +76,10 @@ These come straight from the specification. Changing any of them needs an ADR an
 |---|---|---|
 | FR-API-01 | Stable C ABI with opaque handles: open/close, prepare, bind, step, column access, transactions, errors, interrupt, version. | M4 |
 | FR-API-02 | C++ RAII façade over the engine. | M4 |
-| FR-PY-01 | PEP 249 driver, `import multisqlite as sqlite3`, `threadsafety = 1`, qmark params, DB-API exceptions. | M5 |
+| FR-PY-01 | PEP 249 driver, `import sqlite_mt as sqlite3`, `threadsafety = 1`, qmark params, DB-API exceptions. | M5 |
 | FR-PY-02 | Native work runs with the GIL released; objects stay alive while native work is in flight. | M5 |
 | FR-PY-03 | Platform wheels; no manual compilation for supported targets. | M5 |
-| FR-DJ-01 | Separate backend `multisqlite_django`; `migrate`, ORM CRUD, `atomic()`, savepoints, constraints pass for the pinned Django version. | M6 |
+| FR-DJ-01 | Separate backend `sqlite_mt_django`; `migrate`, ORM CRUD, `atomic()`, savepoints, constraints pass for the pinned Django version. | M6 |
 | FR-DJ-02 | Until M8, a second worker process is rejected rather than corrupting data. | M3, M6 |
 
 ## 4. Non-functional requirements
@@ -106,7 +106,7 @@ Each item has a proposed resolution; the owner confirms or changes it in the M0 
 5. **Platform order.** §14 suggests Linux first; the only local toolchain is MSVC on Windows, and ThreadSanitizer is not available with MSVC. *Proposal:* develop locally on Windows/MSVC, and make Linux (GCC + Clang, ASan/UBSan, TSan) and macOS required CI jobs from M1 (task M1-2). TSan results come only from CI unless a WSL environment is added. See [ADR-0005](adr/0005-toolchain-and-dependencies.md).
 6. **Python version.** Django 5.2 LTS supports Python 3.10–3.14 (3.14 since 5.2.8). Python 3.10 reached end of life in October 2026, and the only local interpreter is 3.10. `sqlite3.Connection.autocommit` exists only from Python 3.12. *Proposal:* pin Django 5.2 LTS and Python 3.11–3.14; install Python 3.11+ locally before M5; implement legacy `isolation_level` behaviour first and the 3.12 `autocommit` attribute as an addition.
 7. **"Equivalent durability" baseline.** SQLite's default is `synchronous=FULL`, but WAL deployments and published benchmarks often use `NORMAL`, which can lose the most recent commits on power loss. *Proposal:* benchmarks compare our durable mode with SQLite `journal_mode=WAL, synchronous=FULL`, and our relaxed mode only with `synchronous=NORMAL`, labelled separately. The sync primitive is named per platform and must match on both sides: `FlushFileBuffers` on Windows, `fdatasync`/`fsync` on Linux, `fcntl(F_FULLFSYNC)` on macOS (SQLite `PRAGMA fullfsync=ON`, which is off by default). The file format spec (M3) fixes the same rules for the engine.
-8. **Repository location.** The specification proposes a `multisqlite/` root; this repository *is* that root. The template's tooling (agent hook, its Python tests) stays alongside the engine.
+8. **Repository location.** The specification proposes a `sqlite-mt/` root; this repository *is* that root. The template's tooling (agent hook, its Python tests) stays alongside the engine.
 
 ## 6. Out of scope until a later gate
 

@@ -12,8 +12,8 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "MULTISQLITE_BUILD_TESTS": "ON",
-        "MULTISQLITE_WARNINGS_AS_ERRORS": "ON"
+        "SQLITE_MT_BUILD_TESTS": "ON",
+        "SQLITE_MT_WARNINGS_AS_ERRORS": "ON"
       }
     },
     {
@@ -90,8 +90,8 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "MULTISQLITE_BUILD_TESTS": "OFF",
-        "MULTISQLITE_BUILD_FUZZERS": "ON"
+        "SQLITE_MT_BUILD_TESTS": "OFF",
+        "SQLITE_MT_BUILD_FUZZERS": "ON"
       }
     },
     {
@@ -101,8 +101,8 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "MULTISQLITE_BUILD_TESTS": "OFF",
-        "MULTISQLITE_BUILD_FUZZERS": "ON"
+        "SQLITE_MT_BUILD_TESTS": "OFF",
+        "SQLITE_MT_BUILD_FUZZERS": "ON"
       }
     }
   ],

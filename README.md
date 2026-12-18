@@ -1,6 +1,8 @@
-# multisqlite
+# sqlite-mt
 
-An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. `multisqlite` is a working name.
+An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. The name stands for SQLite-like, multithreaded ("mt").
+
+sqlite-mt is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
 
 **Status: milestone M2 (concurrent transactions); M0 and M1 are done. There is no SQL engine yet, only core building blocks**, and nothing in the [compatibility matrix](docs/compatibility/matrix.md) is implemented. Do not use this for data.
 

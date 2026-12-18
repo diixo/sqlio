@@ -1,13 +1,13 @@
-#ifndef MULTISQLITE_CORE_LATCH_H
-#define MULTISQLITE_CORE_LATCH_H
+#ifndef SQLITE_MT_CORE_LATCH_H
+#define SQLITE_MT_CORE_LATCH_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Short-duration reader/writer latch that prefers writers (ADR-0001,
 // "Synchronisation"). std::shared_mutex leaves fairness unspecified, and a
@@ -49,6 +49,6 @@ class SharedLatch {
   bool writer_ = false;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_CORE_LATCH_H
+#endif  // SQLITE_MT_CORE_LATCH_H

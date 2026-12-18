@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 TEST(LimitsTest, DefaultsAreValid) {
@@ -123,4 +123,4 @@ TEST(LimitsTest, CheckReportsLimitExceededOnlyAboveTheLimit) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

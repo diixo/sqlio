@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 constexpr Status kTruncated(StatusCode::kCorrupt, "unexpected end of data");
@@ -67,7 +67,7 @@ Result<std::uint64_t> ByteReader::read_varint() {
 }
 
 Result<std::int64_t> ByteReader::read_signed_varint() {
-  MULTISQLITE_ASSIGN_OR_RETURN(const std::uint64_t raw, read_varint());
+  SQLITE_MT_ASSIGN_OR_RETURN(const std::uint64_t raw, read_varint());
   return zigzag_decode(raw);
 }
 
@@ -115,7 +115,7 @@ Status ByteWriter::write_signed_varint(std::int64_t value) noexcept {
 }
 
 Status ByteWriter::write_bytes(ByteView bytes) noexcept {
-  MULTISQLITE_CHECK(bytes.data() != nullptr || bytes.empty(), "ByteView over null data");
+  SQLITE_MT_CHECK(bytes.data() != nullptr || bytes.empty(), "ByteView over null data");
   if (bytes.size() > remaining()) return kNoSpace;
   if (!bytes.empty()) {
     std::memcpy(data_ + pos_, bytes.data(), bytes.size());
@@ -124,4 +124,4 @@ Status ByteWriter::write_bytes(ByteView bytes) noexcept {
   return Status::Ok();
 }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

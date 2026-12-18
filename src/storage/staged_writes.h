@@ -1,7 +1,7 @@
-#ifndef MULTISQLITE_STORAGE_STAGED_WRITES_H
-#define MULTISQLITE_STORAGE_STAGED_WRITES_H
+#ifndef SQLITE_MT_STORAGE_STAGED_WRITES_H
+#define SQLITE_MT_STORAGE_STAGED_WRITES_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
 #include <cstddef>
 #include <functional>
@@ -11,7 +11,7 @@
 #include <string_view>
 #include <utility>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // The private writes of one transaction to one table (ADR-0001 "Execution"):
 // nothing shared changes until commit installs them. The last write to a key
@@ -44,6 +44,6 @@ class StagedWrites {
   Map writes_;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#endif  // MULTISQLITE_STORAGE_STAGED_WRITES_H
+#endif  // SQLITE_MT_STORAGE_STAGED_WRITES_H

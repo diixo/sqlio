@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 using test_support::Interleaving;
@@ -383,4 +383,4 @@ TEST(InterleavingAsyncDeathTest, EveryAsyncStepMustBeAwaitedOnce) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

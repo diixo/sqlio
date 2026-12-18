@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(multisqlite
+project(sqlite-mt
   VERSION 0.0.1
   DESCRIPTION "Embedded SQL database engine with concurrent write transactions"
   LANGUAGES CXX)
@@ -12,19 +12,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # PROJECT_IS_TOP_LEVEL needs CMake 3.21; compare directories instead.
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
-  set(multisqlite_is_top_level ON)
+  set(sqlite_mt_is_top_level ON)
 else()
-  set(multisqlite_is_top_level OFF)
+  set(sqlite_mt_is_top_level OFF)
 endif()
-option(MULTISQLITE_BUILD_TESTS "Build the multisqlite tests" ${multisqlite_is_top_level})
-option(MULTISQLITE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
-option(MULTISQLITE_BUILD_FUZZERS "Build libFuzzer targets (Clang or MSVC)" OFF)
-option(MULTISQLITE_TEST_POINTS "Compile test sync points into the engine" ${MULTISQLITE_BUILD_TESTS})
+option(SQLITE_MT_BUILD_TESTS "Build the sqlite-mt tests" ${sqlite_mt_is_top_level})
+option(SQLITE_MT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(SQLITE_MT_BUILD_FUZZERS "Build libFuzzer targets (Clang or MSVC)" OFF)
+option(SQLITE_MT_TEST_POINTS "Compile test sync points into the engine" ${SQLITE_MT_BUILD_TESTS})
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(ProjectOptions)
 
-if(MULTISQLITE_BUILD_FUZZERS)
+if(SQLITE_MT_BUILD_FUZZERS)
   # Instrument everything that is built, including the library, for coverage
   # feedback and AddressSanitizer; fuzz targets add the libFuzzer driver.
   if(MSVC)
@@ -36,18 +36,18 @@ if(MULTISQLITE_BUILD_FUZZERS)
       -fno-omit-frame-pointer -fno-sanitize-recover=all)
     add_link_options(-fsanitize=address,undefined)
   else()
-    message(FATAL_ERROR "MULTISQLITE_BUILD_FUZZERS needs Clang or MSVC")
+    message(FATAL_ERROR "SQLITE_MT_BUILD_FUZZERS needs Clang or MSVC")
   endif()
 endif()
 
 add_subdirectory(src)
 
-if(MULTISQLITE_BUILD_TESTS)
+if(SQLITE_MT_BUILD_TESTS)
   enable_testing()
   include(Dependencies)
   add_subdirectory(tests/unit)
 endif()
 
-if(MULTISQLITE_BUILD_FUZZERS)
+if(SQLITE_MT_BUILD_FUZZERS)
   add_subdirectory(tests/fuzz)
 endif()

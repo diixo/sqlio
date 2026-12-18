@@ -1,13 +1,13 @@
-#ifndef MULTISQLITE_CORE_STATUS_H
-#define MULTISQLITE_CORE_STATUS_H
+#ifndef SQLITE_MT_CORE_STATUS_H
+#define SQLITE_MT_CORE_STATUS_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Outcome classes (docs/architecture.md §2, FR-TX-06). The numeric values
 // will be exposed by the C ABI (M4): append new codes at the end and never
@@ -87,16 +87,16 @@ class [[nodiscard]] Status {
   const char* message_ = "";
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
 // Evaluates `expr` (a Status) once and returns it from the enclosing function
 // if it is an error. The enclosing function returns Status or Result<T>.
-#define MULTISQLITE_RETURN_IF_ERROR(expr)                       \
+#define SQLITE_MT_RETURN_IF_ERROR(expr)                       \
   do {                                                          \
-    const ::multisqlite::Status multisqlite_status_ = (expr);   \
-    if (!multisqlite_status_.ok()) {                            \
-      return multisqlite_status_;                               \
+    const ::sqlite_mt::Status sqlite_mt_status_ = (expr);   \
+    if (!sqlite_mt_status_.ok()) {                            \
+      return sqlite_mt_status_;                               \
     }                                                           \
   } while (false)
 
-#endif  // MULTISQLITE_CORE_STATUS_H
+#endif  // SQLITE_MT_CORE_STATUS_H

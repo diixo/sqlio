@@ -1,12 +1,12 @@
-#include "multisqlite/version.h"
+#include "sqlite_mt/version.h"
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 Version version() noexcept {
-  return Version{MULTISQLITE_VERSION_MAJOR, MULTISQLITE_VERSION_MINOR,
-                 MULTISQLITE_VERSION_PATCH};
+  return Version{SQLITE_MT_VERSION_MAJOR, SQLITE_MT_VERSION_MINOR,
+                 SQLITE_MT_VERSION_PATCH};
 }
 
-const char* version_string() noexcept { return MULTISQLITE_VERSION_STRING; }
+const char* version_string() noexcept { return SQLITE_MT_VERSION_STRING; }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

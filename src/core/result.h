@@ -1,5 +1,5 @@
-#ifndef MULTISQLITE_CORE_RESULT_H
-#define MULTISQLITE_CORE_RESULT_H
+#ifndef SQLITE_MT_CORE_RESULT_H
+#define SQLITE_MT_CORE_RESULT_H
 
 #include "core/check.h"
 #include "core/status.h"
@@ -8,7 +8,7 @@
 #include <utility>
 #include <variant>
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 // Either a value of type T or an error Status (std::expected is C++23).
 //
@@ -51,7 +51,7 @@ class [[nodiscard]] Result {
 
   Result(Status status) noexcept  // NOLINT(google-explicit-constructor)
       : storage_(std::in_place_index<kError>, status) {
-    MULTISQLITE_CHECK(!status.ok(), "Result constructed from an OK Status");
+    SQLITE_MT_CHECK(!status.ok(), "Result constructed from an OK Status");
   }
 
   bool ok() const noexcept { return storage_.index() == kValue; }
@@ -63,7 +63,7 @@ class [[nodiscard]] Result {
     if (ok()) {
       return Status::Ok();
     }
-    MULTISQLITE_CHECK(!storage_.valueless_by_exception(),
+    SQLITE_MT_CHECK(!storage_.valueless_by_exception(),
                       "Result is empty after an exception during assignment");
     return *std::get_if<kError>(&storage_);
   }
@@ -103,31 +103,31 @@ class [[nodiscard]] Result {
   static constexpr std::size_t kValue = 1;
 
   void check_has_value() const noexcept {
-    MULTISQLITE_CHECK(ok(), "value() called on an error Result");
+    SQLITE_MT_CHECK(ok(), "value() called on an error Result");
   }
 
   std::variant<Status, T> storage_;
 };
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
-#define MULTISQLITE_INTERNAL_CONCAT_INNER(a, b) a##b
-#define MULTISQLITE_INTERNAL_CONCAT(a, b) MULTISQLITE_INTERNAL_CONCAT_INNER(a, b)
+#define SQLITE_MT_INTERNAL_CONCAT_INNER(a, b) a##b
+#define SQLITE_MT_INTERNAL_CONCAT(a, b) SQLITE_MT_INTERNAL_CONCAT_INNER(a, b)
 
 // Evaluates `expr` (a Result<T>) once. On error, returns its Status from the
 // enclosing function; otherwise moves the value into `lhs`, which may be a
 // declaration (`const int x`) or an existing lvalue (`*out`).
 // Limitations: `lhs` must not contain unparenthesised commas, and two uses
 // must not share a source line.
-#define MULTISQLITE_ASSIGN_OR_RETURN(lhs, expr)                               \
-  MULTISQLITE_INTERNAL_ASSIGN_OR_RETURN(                                      \
-      MULTISQLITE_INTERNAL_CONCAT(multisqlite_result_, __LINE__), lhs, expr)
+#define SQLITE_MT_ASSIGN_OR_RETURN(lhs, expr)                               \
+  SQLITE_MT_INTERNAL_ASSIGN_OR_RETURN(                                      \
+      SQLITE_MT_INTERNAL_CONCAT(sqlite_mt_result_, __LINE__), lhs, expr)
 
-#define MULTISQLITE_INTERNAL_ASSIGN_OR_RETURN(tmp, lhs, expr) \
+#define SQLITE_MT_INTERNAL_ASSIGN_OR_RETURN(tmp, lhs, expr) \
   auto tmp = (expr);                                          \
   if (!tmp.ok()) {                                            \
     return tmp.status();                                      \
   }                                                           \
   lhs = std::move(tmp).value()
 
-#endif  // MULTISQLITE_CORE_RESULT_H
+#endif  // SQLITE_MT_CORE_RESULT_H

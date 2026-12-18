@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 using namespace std::string_literals;
@@ -206,4 +206,4 @@ TEST(OrderedTableConcurrencyTest, ReadersAndOneWriter) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

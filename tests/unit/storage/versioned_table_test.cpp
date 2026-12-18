@@ -16,7 +16,7 @@
 #include <thread>
 #include <vector>
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace {
 
 using namespace std::chrono_literals;
@@ -291,4 +291,4 @@ TEST(VersionedTableTest, ACommitterCanBeParkedAtTheInstallTestPoint) {
 }
 
 }  // namespace
-}  // namespace multisqlite
+}  // namespace sqlite_mt

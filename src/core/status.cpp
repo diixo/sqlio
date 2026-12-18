@@ -1,6 +1,6 @@
 #include "core/status.h"
 
-namespace multisqlite {
+namespace sqlite_mt {
 
 const char* status_code_name(StatusCode code) noexcept {
   switch (code) {
@@ -32,4 +32,4 @@ std::string Status::to_string() const {
   return text;
 }
 
-}  // namespace multisqlite
+}  // namespace sqlite_mt

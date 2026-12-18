@@ -1,9 +1,9 @@
-#ifndef MULTISQLITE_CORE_CHECK_H
-#define MULTISQLITE_CORE_CHECK_H
+#ifndef SQLITE_MT_CORE_CHECK_H
+#define SQLITE_MT_CORE_CHECK_H
 
-#include "multisqlite/config.h"
+#include "sqlite_mt/config.h"
 
-namespace multisqlite {
+namespace sqlite_mt {
 namespace internal {
 
 // Reports a violated precondition or invariant on stderr and aborts the
@@ -13,16 +13,16 @@ namespace internal {
                                const char* message) noexcept;
 
 }  // namespace internal
-}  // namespace multisqlite
+}  // namespace sqlite_mt
 
 // Active in every build type: a violated invariant must never continue into
 // undefined behaviour (NFR-REL-01).
-#define MULTISQLITE_CHECK(condition, message)                                \
+#define SQLITE_MT_CHECK(condition, message)                                \
   do {                                                                       \
     if (!(condition)) {                                                      \
-      ::multisqlite::internal::check_failed(__FILE__, __LINE__, #condition,  \
+      ::sqlite_mt::internal::check_failed(__FILE__, __LINE__, #condition,  \
                                             (message));                      \
     }                                                                        \
   } while (false)
 
-#endif  // MULTISQLITE_CORE_CHECK_H
+#endif  // SQLITE_MT_CORE_CHECK_H
