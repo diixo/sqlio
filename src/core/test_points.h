@@ -29,7 +29,9 @@ bool enabled() noexcept;
 void hit(const char* name);
 
 // Registers a handler for one test point for the lifetime of the object.
-// A point has at most one handler; registering a second one aborts.
+// A point has at most one handler; registering a second one aborts. The
+// destructor waits for calls of the handler that are already running, so it
+// must not be destroyed from inside its own handler.
 class ScopedHandler {
  public:
   ScopedHandler(std::string name, Handler handler);

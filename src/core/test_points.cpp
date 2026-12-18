@@ -3,6 +3,7 @@
 #include "core/check.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -11,9 +12,15 @@ namespace multisqlite {
 namespace test_points {
 namespace {
 
+struct Entry {
+  Handler handler;
+  std::size_t running = 0;  // calls in progress
+};
+
 struct Registry {
   std::mutex mutex;
-  std::map<std::string, std::shared_ptr<Handler>> handlers;
+  std::condition_variable idle;
+  std::map<std::string, std::shared_ptr<Entry>> handlers;
   std::atomic<std::size_t> count{0};  // fast path: no handlers at all
 };
 
@@ -35,30 +42,42 @@ bool enabled() noexcept {
 void hit(const char* name) {
   Registry& r = registry();
   if (r.count.load(std::memory_order_acquire) == 0) return;
-  std::shared_ptr<Handler> handler;
+  std::shared_ptr<Entry> entry;
   {
     std::lock_guard<std::mutex> guard(r.mutex);
     const auto it = r.handlers.find(name);
     if (it == r.handlers.end()) return;
-    handler = it->second;  // keeps the handler alive while it runs
+    entry = it->second;
+    ++entry->running;
   }
-  (*handler)();  // outside the lock: a handler may block or hit other points
+  entry->handler();  // outside the lock: a handler may block or hit other points
+  {
+    std::lock_guard<std::mutex> guard(r.mutex);
+    --entry->running;
+  }
+  r.idle.notify_all();
 }
 
 ScopedHandler::ScopedHandler(std::string name, Handler handler) : name_(std::move(name)) {
   Registry& r = registry();
   std::lock_guard<std::mutex> guard(r.mutex);
-  const bool inserted =
-      r.handlers.emplace(name_, std::make_shared<Handler>(std::move(handler))).second;
+  auto entry = std::make_shared<Entry>();
+  entry->handler = std::move(handler);
+  const bool inserted = r.handlers.emplace(name_, std::move(entry)).second;
   MULTISQLITE_CHECK(inserted, "test point already has a handler");
   r.count.fetch_add(1, std::memory_order_release);
 }
 
 ScopedHandler::~ScopedHandler() {
   Registry& r = registry();
-  std::lock_guard<std::mutex> guard(r.mutex);
-  r.handlers.erase(name_);
+  std::unique_lock<std::mutex> guard(r.mutex);
+  const auto it = r.handlers.find(name_);
+  const std::shared_ptr<Entry> entry = it->second;
+  r.handlers.erase(it);  // no new calls start
   r.count.fetch_sub(1, std::memory_order_release);
+  // Calls already running may use state the test frees after this object
+  // goes away, so wait for them.
+  r.idle.wait(guard, [&] { return entry->running == 0; });
 }
 
 }  // namespace test_points

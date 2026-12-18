@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,7 +15,12 @@
 namespace multisqlite {
 namespace {
 
-TEST(TestPointsTest, EnabledInTestBuilds) { EXPECT_TRUE(test_points::enabled()); }
+// Builds with tests compile test points in by default (MULTISQLITE_TEST_POINTS);
+// tests that need them skip otherwise.
+TEST(TestPointsTest, EnabledInTestBuilds) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
+  SUCCEED();
+}
 
 TEST(TestPointsTest, HitWithoutHandlerDoesNothing) {
   MULTISQLITE_TEST_POINT("test.nothing.registered");
@@ -21,6 +28,7 @@ TEST(TestPointsTest, HitWithoutHandlerDoesNothing) {
 }
 
 TEST(TestPointsTest, ScopedHandlerRunsOnlyForItsNameAndOnlyWhileAlive) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
   int calls = 0;
   {
     test_points::ScopedHandler handler("test.point.a", [&] { ++calls; });
@@ -34,6 +42,7 @@ TEST(TestPointsTest, ScopedHandlerRunsOnlyForItsNameAndOnlyWhileAlive) {
 }
 
 TEST(TestPointsTest, HandlersRunOnTheThreadThatHitsThePoint) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
   std::thread::id seen;
   test_points::ScopedHandler handler("test.point.thread", [&] { seen = std::this_thread::get_id(); });
   std::thread other([] { MULTISQLITE_TEST_POINT("test.point.thread"); });
@@ -59,6 +68,24 @@ TEST(TestPointsTest, ConcurrentHitsAndHandlerChanges) {
   stop = true;
   for (std::thread& t : hitters) t.join();
   SUCCEED() << calls.load() << " handler calls";
+}
+
+// Destroying a handler waits for a call that is already running, so the
+// handler cannot touch test state after its ScopedHandler is gone.
+TEST(TestPointsTest, DestroyingAHandlerWaitsForRunningCalls) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
+  std::atomic<bool> inside{false};
+  std::atomic<bool> finished{false};
+  auto handler = std::make_unique<test_points::ScopedHandler>("test.point.slow", [&] {
+    inside = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    finished = true;
+  });
+  std::thread hitter([] { MULTISQLITE_TEST_POINT("test.point.slow"); });
+  while (!inside.load()) std::this_thread::yield();
+  handler.reset();  // must wait for the running call
+  EXPECT_TRUE(finished.load());
+  hitter.join();
 }
 
 using TestPointsDeathTest = ::testing::Test;

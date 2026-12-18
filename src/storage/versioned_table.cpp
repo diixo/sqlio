@@ -34,6 +34,7 @@ Lookup VersionedTable::get(std::string_view key, Timestamp snapshot,
                            const StagedWrites& own) const {
   if (const std::optional<std::string>* staged = own.find(key)) {
     Lookup lookup;
+    lookup.from_own_writes = true;
     if (staged->has_value()) {
       lookup.found = true;
       lookup.value = **staged;
@@ -54,16 +55,25 @@ VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp 
     it = range.start_inclusive ? rows_.lower_bound(*range.start)
                                : rows_.upper_bound(*range.start);
   }
+  const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
   for (; it != rows_.end(); ++it) {
     if (range.end.has_value() && !(it->first < *range.end)) break;
-    const Version* version = visible(it->second, snapshot);
-    if (version == nullptr || !version->value.has_value()) continue;  // invisible or deleted
-    if (batch.rows.size() == max_rows) {
+    if (batch.visited == visit_limit) {  // bound the time the latch is held
       batch.more = true;
       break;
     }
-    batch.rows.push_back(Row{it->first, *version->value, version->cts});
+    const Version* version = visible(it->second, snapshot);
+    if (version != nullptr && version->value.has_value()) {
+      if (batch.rows.size() == max_rows) {  // a further visible row exists
+        batch.more = true;
+        break;
+      }
+      batch.rows.push_back(Row{it->first, *version->value, version->cts});
+    }
+    ++batch.visited;
+    batch.resume_key = it->first;
   }
+  if (!batch.more) batch.resume_key.clear();
   return batch;
 }
 

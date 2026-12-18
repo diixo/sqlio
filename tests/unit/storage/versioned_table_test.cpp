@@ -101,10 +101,23 @@ TEST(VersionedTableTest, StagedWritesAreReadBeforeCommittedVersions) {
   own.erase("c");
   own.put("d", "d-new");
 
-  EXPECT_EQ(table.get("a", 4, own).value, "a1");      // untouched: committed version
-  EXPECT_EQ(table.get("b", 4, own).value, "b-mine");  // own update
-  EXPECT_FALSE(table.get("c", 4, own).found);          // own delete
-  EXPECT_EQ(table.get("d", 4, own).value, "d-new");   // own insert
+  const Lookup a = table.get("a", 4, own);  // untouched: committed version
+  EXPECT_EQ(a.value, "a1");
+  EXPECT_EQ(a.cts, 4u);
+  EXPECT_FALSE(a.from_own_writes);
+  const Lookup b = table.get("b", 4, own);  // own update
+  EXPECT_EQ(b.value, "b-mine");
+  EXPECT_TRUE(b.from_own_writes);
+  const Lookup c = table.get("c", 4, own);  // own delete of a committed key
+  EXPECT_FALSE(c.found);
+  EXPECT_TRUE(c.from_own_writes);  // not "absent at the snapshot": no read-set entry
+  const Lookup d = table.get("d", 4, own);  // own insert
+  EXPECT_EQ(d.value, "d-new");
+  EXPECT_TRUE(d.from_own_writes);
+  StagedWrites erase_missing;
+  erase_missing.erase("zzz");
+  EXPECT_FALSE(table.get("zzz", 4, erase_missing).found);
+  EXPECT_TRUE(table.get("zzz", 4, erase_missing).from_own_writes);
   EXPECT_EQ(table.get("b", 4).value, "b1");            // others still see b1
   EXPECT_FALSE(table.get("d", 4).found);
 }
@@ -139,7 +152,7 @@ TEST(VersionedTableTest, ScanReturnsRowsVisibleAtTheSnapshotWithTheirTimestamps)
     EXPECT_LE(batch.rows.size(), 2u);
     rows.insert(rows.end(), batch.rows.begin(), batch.rows.end());
     if (!batch.more) break;
-    range = range.resume_after(batch.rows.back().key);
+    range = range.resume_after(batch.resume_key);
   }
   ASSERT_EQ(rows.size(), 3u);  // a, b (version 5), d; c deleted, e in the future
   EXPECT_EQ(rows[0].key, "a");
@@ -158,6 +171,59 @@ TEST(VersionedTableTest, ScanBoundsAreInclusiveStartExclusiveEnd) {
   EXPECT_EQ(batch.rows[0].key, "b");
   EXPECT_EQ(batch.rows[1].key, "c");
   EXPECT_FALSE(batch.more);
+}
+
+// "more" means another visible row exists, not merely another key.
+TEST(VersionedTableTest, MoreIsFalseWhenOnlyDeletedOrFutureRowsFollow) {
+  VersionedTable table;
+  table.install(puts({{"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "4"}}), 1);
+  StagedWrites erase_cd;
+  erase_cd.erase("c");
+  erase_cd.erase("d");
+  table.install(erase_cd, 2);
+  table.install(puts({{"e", "5"}}), 9);  // invisible at snapshot 5
+  const auto batch = table.scan(KeyRange::all(), 5, 2);
+  ASSERT_EQ(batch.rows.size(), 2u);  // a, b: a full batch
+  EXPECT_FALSE(batch.more);
+  EXPECT_TRUE(batch.resume_key.empty());
+
+  StagedWrites erase_ab;
+  erase_ab.erase("a");
+  erase_ab.erase("b");
+  table.install(erase_ab, 10);
+  const auto none = table.scan(KeyRange::all(), 10, 4);  // e is the only live row
+  ASSERT_EQ(none.rows.size(), 1u);
+  EXPECT_EQ(none.rows[0].key, "e");
+  EXPECT_FALSE(none.more);
+}
+
+// Many tombstones: each batch examines a bounded number of entries, may come
+// back empty with more=true, and the scan still finds every live row.
+TEST(VersionedTableTest, ScanOverManyTombstonesExaminesABoundedNumberOfEntries) {
+  VersionedTable table;
+  StagedWrites inserts;
+  for (int i = 0; i < 2000; ++i) inserts.put("k" + std::to_string(10000 + i), "v");
+  inserts.put("zz-live", "last");
+  table.install(inserts, 1);
+  StagedWrites deletes;
+  for (int i = 0; i < 2000; ++i) deletes.erase("k" + std::to_string(10000 + i));
+  table.install(deletes, 2);
+
+  std::vector<VersionedTable::Row> rows;
+  KeyRange range = KeyRange::all();
+  int batches = 0, empty_batches_with_more = 0;
+  for (;; ++batches) {
+    ASSERT_LT(batches, 100);
+    const auto batch = table.scan(range, 2, 4);
+    EXPECT_LE(batch.visited, 4 + VersionedTable::kExtraVisitsPerBatch);
+    if (batch.rows.empty() && batch.more) ++empty_batches_with_more;
+    rows.insert(rows.end(), batch.rows.begin(), batch.rows.end());
+    if (!batch.more) break;
+    range = range.resume_after(batch.resume_key);
+  }
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0].key, "zz-live");
+  EXPECT_GT(empty_batches_with_more, 0);
 }
 
 using VersionedTableDeathTest = ::testing::Test;
@@ -185,6 +251,7 @@ TEST_F(VersionedTableDeathTest, InstallNeedsARealTimestamp) {
 // working and see the old state; once released, the install completes.
 // Shows the sync point and the async harness working together (M2-1b).
 TEST(VersionedTableTest, ACommitterCanBeParkedAtTheInstallTestPoint) {
+  if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
   VersionedTable table;
   table.install(puts({{"k", "old"}}), 1);
 
@@ -192,7 +259,11 @@ TEST(VersionedTableTest, ACommitterCanBeParkedAtTheInstallTestPoint) {
   std::atomic<bool> parked{false};
   test_points::ScopedHandler park("storage.versioned_table.install.before_latch", [&] {
     parked = true;
-    while (!release.load()) std::this_thread::yield();
+    // Bounded, so that a failed reader step ends with a clean error report.
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (!release.load() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
   });
 
   Interleaving schedule;

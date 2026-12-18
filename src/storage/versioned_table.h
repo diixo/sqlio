@@ -18,13 +18,15 @@ namespace multisqlite {
 
 // Result of a snapshot read. `cts` is the commit timestamp of the version
 // that decided the result: of the live version, of a tombstone, or
-// kNoTimestamp if no version existed at the snapshot (or the value comes
-// from the caller's own staged writes). Transactions record it in their read
-// set (ADR-0001 "Execution").
+// kNoTimestamp if no version existed at the snapshot. Transactions record
+// (key, cts or absent) in their read set (ADR-0001 "Execution"), except
+// when `from_own_writes` is set: a value from the transaction's own staged
+// writes is not a read of shared state (commit step 3 covers those keys).
 struct Lookup {
   bool found = false;
   std::string value;
   Timestamp cts = kNoTimestamp;
+  bool from_own_writes = false;
 };
 
 enum class VersionState { kAbsent, kTombstone, kLive };
@@ -51,9 +53,19 @@ class VersionedTable {
     std::string value;
     Timestamp cts;
   };
+  // A batch examines at most `max_rows + kExtraVisitsPerBatch` entries, so
+  // tombstones and versions newer than the snapshot cannot keep the latch
+  // held for long (INV-06). A batch may therefore hold fewer rows than asked,
+  // even none, while `more` is true.
+  static constexpr std::size_t kExtraVisitsPerBatch = 256;
+
   struct ScanBatch {
     std::vector<Row> rows;
-    bool more = false;  // true if the range has visible rows after this batch
+    // false: the range has no further visible rows. true: continue with
+    // range.resume_after(resume_key).
+    bool more = false;
+    std::string resume_key;  // the last key examined, when `more` is true
+    std::size_t visited = 0;  // entries examined; for tests and diagnostics
   };
 
   Lookup get(std::string_view key, Timestamp snapshot) const;
@@ -63,7 +75,8 @@ class VersionedTable {
   Lookup get(std::string_view key, Timestamp snapshot, const StagedWrites& own) const;
 
   // Up to `max_rows` (> 0) live rows of `range` visible at `snapshot`, in key
-  // order, each with the CTS of its visible version.
+  // order, each with the CTS of its visible version. Own staged writes are
+  // not overlaid here; scans with own writes are part of roadmap task M2-4.
   ScanBatch scan(const KeyRange& range, Timestamp snapshot, std::size_t max_rows) const;
 
   // The newest version regardless of snapshots, including versions accepted
