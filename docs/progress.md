@@ -4,7 +4,9 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 ## Current milestone: M2 — Concurrent transactions (in memory)
 
-No M2 task has started yet. Next: M2-1 (deterministic interleaving harness); see [`roadmap.md`](roadmap.md).
+| Task | Status | Evidence |
+|---|---|---|
+| M2-1 Deterministic interleaving harness | On branch `m2/1-interleaving-harness`; CI and review pending | Local (MSVC Debug and Release): 126 tests pass, 7 of them harness self-tests: a two-actor script runs in the stated order in 200 consecutive runs; each actor runs on its own thread; steps see earlier writes without synchronisation (checked by TSan in CI); exceptions stop the schedule; a stuck step aborts with its label (death test); misuse aborts. Mutation check: letting any thread run the next step fails 2 self-tests (thread ownership, stale value). |
 
 ## M1 — Core (closed)
 
