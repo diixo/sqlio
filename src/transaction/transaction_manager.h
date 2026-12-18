@@ -41,6 +41,19 @@ class Transaction {
   void put(VersionedTable& table, std::string key, std::string value);
   void erase(VersionedTable& table, std::string key);
 
+  // One batch of a range scan at the snapshot, with this transaction's own
+  // writes in the batch's covered part laid over it (FR-TX-07): own inserts
+  // and updates appear (with CTS kNoTimestamp), own deletes are hidden. A
+  // batch can hold more than `max_rows` rows when own inserts add some.
+  // Continue with range.resume_after(batch.resume_key) while batch.more.
+  //
+  // Each batch records its covered range and every committed (key, CTS) it
+  // examined. The covered range ends at the last key examined (inclusive)
+  // if rows remain, or at the range's end, so a scan stopped early (LIMIT)
+  // covers only what it looked at.
+  VersionedTable::ScanBatch scan(VersionedTable& table, const KeyRange& range,
+                                 std::size_t max_rows);
+
  private:
   friend class TransactionManager;
   enum class State { kActive, kCommitted, kAborted };
@@ -53,13 +66,23 @@ class Transaction {
     Timestamp cts;  // its CTS; for "not found" only informative
   };
 
+  // A scan batch for commit step 2: the covered range and the committed
+  // (key, CTS) pairs that were visible in it.
+  struct ScanEntry {
+    VersionedTable* table;
+    KeyRange covered;
+    std::vector<std::pair<std::string, Timestamp>> visited;
+  };
+
   explicit Transaction(Snapshot snapshot) : snapshot_(std::move(snapshot)) {}
+  const StagedWrites* own_writes(const VersionedTable* table) const;
   bool has_writes() const;
   void check_active() const;
 
   Snapshot snapshot_;
   State state_ = State::kActive;
   std::vector<ReadEntry> reads_;
+  std::vector<ScanEntry> scans_;
   std::map<VersionedTable*, StagedWrites> writes_;
 };
 
@@ -69,6 +92,10 @@ class Transaction {
 //   1. every recorded read is still current: a live version seen must still
 //      be the newest accepted version (same CTS); a key seen as absent must
 //      still have no live version ("still absent", a tombstone is fine);
+//   2. every scan batch's covered range, re-scanned at the newest accepted
+//      state, gives exactly the recorded (key, CTS) pairs, after removing the
+//      keys this transaction wrote from both sides: this catches phantom
+//      inserts and deletes and value-only changes of scanned rows;
 //   3. no written key has a version newer than the snapshot (first
 //      committer wins);
 //   5. the commit gets CTS = ++commit counter, its writes are installed in
@@ -78,8 +105,7 @@ class Transaction {
 // step 4 requires, to choose between CONSTRAINT and CONFLICT, and needs
 // staged writes that know whether they are inserts). If memory runs out
 // while preparing the install, the transaction is rolled back and kNoMemory
-// returned; once a commit timestamp is assigned nothing can fail. Range
-// scans (step 2) arrive with M2-4.
+// returned; once a commit timestamp is assigned nothing can fail.
 //
 // commit() returns success only once the commit is visible to new
 // snapshots, so the caller's next transaction sees it. Read-only
@@ -109,6 +135,7 @@ class TransactionManager {
  private:
   void finish(Transaction& txn, Transaction::State state);
   Status validate_and_install(Transaction& txn, Timestamp snapshot);
+  static bool scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
   void install_and_publish(Transaction& txn) noexcept;
 
   SnapshotRegistry snapshots_;

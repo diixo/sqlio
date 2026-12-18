@@ -15,6 +15,10 @@ using Timestamp = std::uint64_t;
 // reported when no version exists.
 inline constexpr Timestamp kNoTimestamp = 0;
 
+// "After every commit": a snapshot that sees the newest accepted version of
+// every key, used by commit validation.
+inline constexpr Timestamp kNewestTimestamp = ~Timestamp{0};
+
 }  // namespace sqlite_mt
 
 #endif  // SQLITE_MT_STORAGE_TIMESTAMP_H

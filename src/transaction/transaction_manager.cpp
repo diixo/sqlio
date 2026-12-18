@@ -40,6 +40,55 @@ Lookup Transaction::get(VersionedTable& table, std::string_view key) {
   return lookup;
 }
 
+const StagedWrites* Transaction::own_writes(const VersionedTable* table) const {
+  const auto it = writes_.find(const_cast<VersionedTable*>(table));
+  return it == writes_.end() ? nullptr : &it->second;
+}
+
+VersionedTable::ScanBatch Transaction::scan(VersionedTable& table, const KeyRange& range,
+                                            std::size_t max_rows) {
+  check_active();
+  VersionedTable::ScanBatch committed = table.scan(range, snapshot(), max_rows);
+
+  // The part of the range this batch covered: up to the last key examined
+  // (inclusive, encoded as the exclusive bound key + '\0') if rows remain.
+  KeyRange covered = range;
+  if (committed.more) covered.end = committed.resume_key + std::string(1, '\0');
+
+  ScanEntry entry{&table, covered, {}};
+  entry.visited.reserve(committed.rows.size());
+  for (const auto& row : committed.rows) entry.visited.emplace_back(row.key, row.cts);
+
+  // Lay own writes in the covered part over the committed rows (both sorted).
+  std::vector<VersionedTable::Row> merged;
+  const StagedWrites* own = own_writes(&table);
+  auto c = committed.rows.begin();
+  StagedWrites::Map::const_iterator o, o_end;
+  if (own != nullptr) {
+    const StagedWrites::Map& writes = own->entries();
+    o = !covered.start.has_value() ? writes.begin()
+        : covered.start_inclusive  ? writes.lower_bound(*covered.start)
+                                   : writes.upper_bound(*covered.start);
+    o_end = covered.end.has_value() ? writes.lower_bound(*covered.end) : writes.end();
+  }
+  const bool has_own = own != nullptr;
+  while (c != committed.rows.end() || (has_own && o != o_end)) {
+    const bool take_committed =
+        !has_own || o == o_end || (c != committed.rows.end() && c->key < o->first);
+    if (take_committed) {
+      merged.push_back(*c++);
+      continue;
+    }
+    if (c != committed.rows.end() && c->key == o->first) ++c;  // overridden by own write
+    if (o->second.has_value()) merged.push_back(VersionedTable::Row{o->first, *o->second, kNoTimestamp});
+    ++o;
+  }
+
+  scans_.push_back(std::move(entry));
+  committed.rows = std::move(merged);
+  return committed;
+}
+
 void Transaction::put(VersionedTable& table, std::string key, std::string value) {
   check_active();
   writes_[&table].put(std::move(key), std::move(value));
@@ -60,6 +109,7 @@ std::unique_ptr<Transaction> TransactionManager::begin() {
 void TransactionManager::finish(Transaction& txn, Transaction::State state) {
   txn.state_ = state;
   txn.reads_.clear();
+  txn.scans_.clear();
   txn.writes_.clear();
   txn.snapshot_.release();
 }
@@ -99,6 +149,11 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
     if (!still_current) return kConflict;
   }
 
+  // Step 2: every scanned range still holds exactly what the scan saw.
+  for (const Transaction::ScanEntry& scan : txn.scans_) {
+    if (!scan_still_current(txn, scan)) return kConflict;
+  }
+
   // Step 3: no written key changed after the snapshot.
   for (const auto& table_writes : txn.writes_) {
     for (const auto& write : table_writes.second) {
@@ -120,6 +175,34 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
 
   install_and_publish(txn);
   return Status::Ok();
+}
+
+// Re-scans `scan.covered` at the newest accepted state and compares the live
+// (key, CTS) pairs with the recorded ones. Keys the transaction wrote are
+// removed from both sides (at commit time, since writes may follow the scan);
+// concurrent changes to them are caught by step 3.
+bool TransactionManager::scan_still_current(const Transaction& txn,
+                                            const Transaction::ScanEntry& scan) {
+  const StagedWrites* own = txn.own_writes(scan.table);
+  auto not_own = [own](const std::string& key) { return own == nullptr || own->find(key) == nullptr; };
+
+  std::vector<std::pair<std::string, Timestamp>> recorded;
+  for (const auto& pair : scan.visited) {
+    if (not_own(pair.first)) recorded.push_back(pair);
+  }
+
+  std::vector<std::pair<std::string, Timestamp>> current;
+  KeyRange range = scan.covered;
+  for (;;) {
+    const VersionedTable::ScanBatch batch = scan.table->scan(range, kNewestTimestamp, 256);
+    for (const auto& row : batch.rows) {
+      if (not_own(row.key)) current.emplace_back(row.key, row.cts);
+    }
+    if (current.size() > recorded.size()) return false;  // stop early: already different
+    if (!batch.more) break;
+    range = range.resume_after(batch.resume_key);
+  }
+  return current == recorded;
 }
 
 // Step 5. Cannot fail: a half-installed commit must never exist, because a

@@ -38,6 +38,7 @@ class StagedWrites {
   // Hands the writes over (for install), leaving this object empty.
   Map release() && { return std::move(writes_); }
 
+  const Map& entries() const { return writes_; }
   std::size_t size() const { return writes_.size(); }
   bool empty() const { return writes_.empty(); }
   Map::const_iterator begin() const { return writes_.begin(); }
