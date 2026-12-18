@@ -1,5 +1,7 @@
 add_library(multisqlite
+  core/bytes.cpp
   core/check.cpp
+  core/crc32c.cpp
   core/limits.cpp
   core/status.cpp
   core/version.cpp)

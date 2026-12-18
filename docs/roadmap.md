@@ -22,7 +22,7 @@ Goal: a strict C++17 build on all CI platforms with the foundations M2 needs. No
 | ID | Task | Depends on | Accept | Requirements |
 |---|---|---|---|---|
 | M1-1 | CMake skeleton: root `CMakeLists.txt`, presets (MSVC, GCC, Clang, ASan, TSan), `cxx_std_17`, warnings as errors, GoogleTest pinned via FetchContent, one smoke test, `docs/dependencies.md` | M0 | `ctest` passes locally with MSVC; a deliberate C++20 construct fails the build (checked once, recorded in the PR) | CON-01, CON-02, NFR-DEP-01 |
-| M1-2 | CI matrix: Windows/MSVC, Linux GCC + Clang, macOS, Linux ASan+UBSan, Linux TSan, one job on the minimum CMake 3.20; hook tests keep running | M1-1 | All jobs green on the PR | NFR-PORT-01, NFR-REL-01 |
+| M1-2 | CI matrix: Windows/MSVC, Linux GCC + Clang, macOS, Linux ASan+UBSan, Linux TSan, one job on the minimum CMake 3.20, Linux Clang `fuzz` preset build plus a short run of each fuzz target; hook tests keep running | M1-1 | All jobs green on the PR | NFR-PORT-01, NFR-REL-01 |
 | M1-3 | `core`: `Status`, `Result<T>`, error codes, limits struct | M1-1 | Unit tests for every code path, including moved-from and error propagation | FR-TX-06, NFR-SEC-02 |
 | M1-4 | `core`: bounded `ByteReader`/`ByteWriter`, little-endian fixed ints, varint, CRC32C | M1-3 | Unit tests at every boundary (empty, exact fit, one short, overflowing varint); known CRC32C vectors; libFuzzer target builds in Linux Clang job | FR-DUR-05, INV-10, NFR-SEC-01 |
 | M1-5 | `storage`: in-memory ordered table behind a project-owned writer-preferring latch, get/put/erase/batched range scan | M1-3 | Unit tests; concurrent readers + one writer test passes in the CI TSan job; writer is not starved by a stream of readers | FR-TX-01 (base), INV-06 |

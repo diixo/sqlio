@@ -2,7 +2,9 @@ add_executable(multisqlite_unit_tests
   version_test.cpp
   core/status_test.cpp
   core/result_test.cpp
-  core/limits_test.cpp)
+  core/limits_test.cpp
+  core/bytes_test.cpp
+  core/crc32c_test.cpp)
 
 target_link_libraries(multisqlite_unit_tests PRIVATE
   multisqlite::multisqlite
