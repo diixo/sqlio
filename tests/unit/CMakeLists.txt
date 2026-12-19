@@ -20,6 +20,7 @@ add_executable(sqlite_mt_unit_tests
   transaction/garbage_collection_test.cpp
   transaction/cursor_test.cpp
   transaction/connection_test.cpp
+  scheduler/thread_pool_test.cpp
   property/history_checker_test.cpp)
 
 target_link_libraries(sqlite_mt_unit_tests PRIVATE
