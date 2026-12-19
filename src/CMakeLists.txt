@@ -9,6 +9,7 @@ add_library(sqlite_mt
   core/test_points.cpp
   core/version.cpp
   storage/btree.cpp
+  storage/btree_write.cpp
   storage/ordered_table.cpp
   storage/pager.cpp
   storage/rowid.cpp

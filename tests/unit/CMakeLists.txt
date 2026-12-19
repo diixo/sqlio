@@ -28,6 +28,7 @@ add_executable(sqlite_mt_unit_tests
   format/sqlite_codec_test.cpp
   storage/pager_test.cpp
   storage/btree_test.cpp
+  storage/btree_write_test.cpp
   property/history_checker_test.cpp)
 
 target_link_libraries(sqlite_mt_unit_tests PRIVATE

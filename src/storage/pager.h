@@ -70,6 +70,47 @@ class Pager {
   // many leaves, or disagrees with the header's count.
   Result<std::vector<PageNumber>> freelist();
 
+  // --- Writing (roadmap M3-8) -----------------------------------------------
+  // Changes are kept as dirty pages until flush() writes them and the header
+  // to the file, or discard() drops them. page() returns a page's dirty
+  // version. Writing needs a writable file and exclusive use of the Pager
+  // (one writer, no concurrent readers; M3-12 separates them). Until the WAL
+  // (M3-9) flush() writes the database file in place: a crash in it can
+  // leave a damaged file.
+
+  // Makes a new database: page 1 with the header and an empty sqlite_schema
+  // root. Only for a new (empty) file; `page_size` a power of two in
+  // 512..65536.
+  Status initialize(std::uint32_t page_size);
+
+  // A modifiable copy of page `number`, kept until flush() or discard().
+  Result<std::vector<std::uint8_t>*> modify(PageNumber number);
+
+  // A page for new content: from the freelist if it has one (the last leaf
+  // of the first trunk, or the trunk itself when it has no leaves), else at
+  // the end of the database (never the lock-byte page). Zeroed.
+  Result<PageNumber> allocate();
+
+  // Puts a page no longer used on the freelist (as a leaf of the first
+  // trunk while it has room, else as a new trunk).
+  Status release(PageNumber number);
+
+  // The header as it will be written (page count and freelist kept in
+  // step), for writers to change the schema cookie and user fields; counts
+  // as a change (page 1 becomes dirty), so flush() and discard() see it.
+  Result<sqlite_format::DatabaseHeader*> modify_header();
+
+  // Writes the dirty pages and the header (change counter incremented, page
+  // count valid, sqlite-mt's writer version), then syncs the file.
+  Status flush();
+  // Drops every change since the last flush() (or open).
+  void discard() noexcept;
+  bool has_changes() const;
+
+  // The writer version recorded at header offset 96: the pinned SQLite
+  // release sqlite-mt is tested against (spec §2).
+  static constexpr std::uint32_t kWriterVersion = 3055000;
+
   struct CacheStats {
     std::size_t hits = 0;
     std::size_t misses = 0;
@@ -96,6 +137,13 @@ class Pager {
   };
   std::map<PageNumber, Entry> cache_;
   CacheStats stats_;
+
+  // Writing state: dirty pages and what to restore on discard().
+  std::map<PageNumber, std::shared_ptr<std::vector<std::uint8_t>>> dirty_;
+  sqlite_format::DatabaseHeader saved_header_;
+  PageNumber saved_page_count_ = 0;
+  bool saved_is_new_ = false;
+  void save_state_if_clean();
 };
 
 }  // namespace sqlite_mt

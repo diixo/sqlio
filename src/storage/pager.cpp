@@ -18,6 +18,10 @@ constexpr Status kFreelistCount(StatusCode::kCorrupt, "freelist length differs f
 constexpr Status kShortRead(StatusCode::kIoError, "short read inside the file");
 constexpr Status kCountBeyondFile(StatusCode::kCorrupt,
                                   "database header counts more pages than the file holds");
+constexpr Status kReadOnlyFile(StatusCode::kUnsupported, "database is read-only for sqlite-mt");
+constexpr Status kNotNew(StatusCode::kMisuse, "initialize() needs a new, empty database");
+constexpr Status kFull(StatusCode::kLimitExceeded, "database has the maximum number of pages");
+constexpr Status kBadRelease(StatusCode::kMisuse, "releasing a page outside the database");
 
 }  // namespace
 
@@ -67,6 +71,8 @@ Result<PageRef> Pager::page(PageNumber number) {
   if (number == sqlite_format::lock_byte_page(page_size())) return kLockBytePage;
   {
     std::lock_guard<std::mutex> guard(mutex_);
+    const auto dirty = dirty_.find(number);
+    if (dirty != dirty_.end()) return PageRef(dirty->second);
     const auto it = cache_.find(number);
     if (it != cache_.end()) {
       ++stats_.hits;
@@ -140,6 +146,174 @@ Pager::CacheStats Pager::cache_stats() const {
   CacheStats stats = stats_;
   stats.cached_pages = cache_.size();
   return stats;
+}
+
+// --- Writing -------------------------------------------------------------------
+
+void Pager::save_state_if_clean() {
+  if (!dirty_.empty()) return;
+  saved_header_ = header_;
+  saved_page_count_ = page_count_;
+  saved_is_new_ = is_new_;
+}
+
+Status Pager::initialize(std::uint32_t page_size) {
+  if (!is_new_) return kNotNew;
+  if (page_size < sqlite_format::kMinPageSize || page_size > sqlite_format::kMaxPageSize ||
+      (page_size & (page_size - 1)) != 0) {
+    return Status(StatusCode::kMisuse, "page size must be a power of two in 512..65536");
+  }
+  std::lock_guard<std::mutex> guard(mutex_);
+  save_state_if_clean();
+  header_ = sqlite_format::new_database_header(page_size, kWriterVersion);
+  writability_ = sqlite_format::Writability{};
+  auto page1 = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size}, std::uint8_t{0});
+  (*page1)[sqlite_format::kHeaderSize] = 13;  // empty table leaf: sqlite_schema
+  sqlite_format::put_be(page_size == 65536 ? 0 : page_size, 2,
+                        page1->data() + sqlite_format::kHeaderSize + 5);  // content start
+  dirty_[1] = page1;
+  page_count_ = 1;
+  is_new_ = false;
+  return Status::Ok();
+}
+
+Result<std::vector<std::uint8_t>*> Pager::modify(PageNumber number) {
+  if (!writability_.writable) return kReadOnlyFile;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    const auto it = dirty_.find(number);
+    if (it != dirty_.end()) return it->second.get();
+  }
+  const Result<PageRef> current = page(number);
+  if (!current.ok()) return current.status();
+  std::lock_guard<std::mutex> guard(mutex_);
+  save_state_if_clean();
+  auto copy = std::make_shared<std::vector<std::uint8_t>>(*current.value());
+  std::vector<std::uint8_t>* bytes = copy.get();
+  dirty_[number] = std::move(copy);
+  return bytes;
+}
+
+Result<PageNumber> Pager::allocate() {
+  if (!writability_.writable) return kReadOnlyFile;
+  PageNumber number = 0;
+  if (header_.freelist_trunk != 0) {
+    const PageNumber trunk = header_.freelist_trunk;
+    const Result<std::vector<std::uint8_t>*> trunk_page = modify(trunk);
+    if (!trunk_page.ok()) return trunk_page.status();
+    std::uint8_t* p = trunk_page.value()->data();
+    const std::uint32_t leaves = static_cast<std::uint32_t>(sqlite_format::get_be(p + 4, 4));
+    if (leaves > usable_size() / 4 - 2) return kFreelistTrunk;
+    if (leaves > 0) {  // take the last leaf
+      number = static_cast<PageNumber>(sqlite_format::get_be(p + 8 + 4 * (leaves - 1), 4));
+      sqlite_format::put_be(leaves - 1, 4, p + 4);
+    } else {  // the trunk itself; its successor becomes the first trunk
+      number = trunk;
+      header_.freelist_trunk = static_cast<PageNumber>(sqlite_format::get_be(p, 4));
+    }
+    if (number == 0 || number > page_count_) return kPageOutOfRange;
+    if (header_.freelist_count == 0) return kFreelistCount;
+    --header_.freelist_count;
+  } else {
+    std::lock_guard<std::mutex> guard(mutex_);
+    save_state_if_clean();
+    if (page_count_ >= 0xFFFFFFFEu) return kFull;
+    number = ++page_count_;
+    if (number == sqlite_format::lock_byte_page(page_size())) number = ++page_count_;
+    dirty_[number] =
+        std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size()}, std::uint8_t{0});
+    return number;
+  }
+  const Result<std::vector<std::uint8_t>*> bytes = modify(number);
+  if (!bytes.ok()) return bytes.status();
+  std::fill(bytes.value()->begin(), bytes.value()->end(), std::uint8_t{0});
+  return number;
+}
+
+Status Pager::release(PageNumber number) {
+  if (!writability_.writable) return kReadOnlyFile;
+  if (number < 2 || number > page_count_ || number == sqlite_format::lock_byte_page(page_size())) {
+    return kBadRelease;
+  }
+  // As SQLite's freePage2: a leaf of the first trunk while it holds fewer
+  // than usable/4 - 8 leaves, else the page becomes the new first trunk.
+  if (header_.freelist_trunk != 0) {
+    const Result<std::vector<std::uint8_t>*> trunk = modify(header_.freelist_trunk);
+    if (!trunk.ok()) return trunk.status();
+    std::uint8_t* p = trunk.value()->data();
+    const std::uint32_t leaves = static_cast<std::uint32_t>(sqlite_format::get_be(p + 4, 4));
+    if (leaves < usable_size() / 4 - 8) {
+      sqlite_format::put_be(number, 4, p + 8 + 4 * leaves);
+      sqlite_format::put_be(leaves + 1, 4, p + 4);
+      ++header_.freelist_count;
+      return Status::Ok();
+    }
+  }
+  const Result<std::vector<std::uint8_t>*> page_bytes = modify(number);
+  if (!page_bytes.ok()) return page_bytes.status();
+  std::fill(page_bytes.value()->begin(), page_bytes.value()->end(), std::uint8_t{0});
+  sqlite_format::put_be(header_.freelist_trunk, 4, page_bytes.value()->data());  // next trunk
+  header_.freelist_trunk = number;
+  ++header_.freelist_count;
+  return Status::Ok();
+}
+
+Result<sqlite_format::DatabaseHeader*> Pager::modify_header() {
+  const Result<std::vector<std::uint8_t>*> page1 = modify(1);  // saves the state first
+  if (!page1.ok()) return page1.status();
+  return &header_;
+}
+
+bool Pager::has_changes() const {
+  std::lock_guard<std::mutex> guard(mutex_);
+  return !dirty_.empty();
+}
+
+Status Pager::flush() {
+  if (!writability_.writable) return kReadOnlyFile;
+  if (!has_changes()) return Status::Ok();
+  // The header goes into page 1 with this transaction's counters.
+  sqlite_format::DatabaseHeader written = header_;
+  written.change_counter = header_.change_counter + 1;
+  written.version_valid_for = written.change_counter;
+  written.page_count = page_count_;
+  written.sqlite_version = kWriterVersion;
+  const Result<std::vector<std::uint8_t>*> page1 = modify(1);
+  if (!page1.ok()) return page1.status();
+  const auto header_bytes = sqlite_format::encode_header(written);
+  std::copy(header_bytes.begin(), header_bytes.end(), page1.value()->begin());
+
+  std::map<PageNumber, std::shared_ptr<std::vector<std::uint8_t>>> pages;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    pages = dirty_;
+  }
+  for (const auto& entry : pages) {
+    const std::uint64_t offset = std::uint64_t{entry.first - 1} * page_size();
+    const Status written_page = file_.write_at(offset, ByteView(entry.second->data(), entry.second->size()));
+    if (!written_page.ok()) return written_page;
+  }
+  const Status synced = file_.sync();
+  if (!synced.ok()) return synced;
+
+  std::lock_guard<std::mutex> guard(mutex_);
+  header_ = written;
+  file_size_ = std::max<std::uint64_t>(file_size_, std::uint64_t{page_count_} * page_size());
+  for (auto& entry : dirty_) {  // the written pages become the cached ones
+    cache_.erase(entry.first);
+    lru_.remove(entry.first);
+  }
+  dirty_.clear();
+  return Status::Ok();
+}
+
+void Pager::discard() noexcept {
+  std::lock_guard<std::mutex> guard(mutex_);
+  if (dirty_.empty()) return;
+  header_ = saved_header_;
+  page_count_ = saved_page_count_;
+  is_new_ = saved_is_new_;
+  dirty_.clear();
 }
 
 }  // namespace sqlite_mt
