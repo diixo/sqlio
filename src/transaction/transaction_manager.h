@@ -59,6 +59,13 @@ class Transaction {
   // the commit point. kNoTimestamp unless committed.
   Timestamp serialization_timestamp() const noexcept { return serialized_at_; }
 
+  // After a commit failed validation (kConflict, or kConstraint for a lost
+  // insert race): the newest commit accepted when it failed, which is at or
+  // after every commit it conflicted with. A retry waits until this is
+  // visible, so its new snapshot sees them (ADR-0001 "Conflicts in
+  // autocommit statements"). kNoTimestamp otherwise.
+  Timestamp conflict_timestamp() const noexcept { return conflict_ts_; }
+
   // Reads `key` at the snapshot, or from this transaction's own writes
   // (FR-TX-07). Reads of shared state are recorded for commit validation.
   // kSnapshotTooOld once the snapshot has expired (the transaction stays
@@ -137,6 +144,7 @@ class Transaction {
   State state_ = State::kActive;
   Timestamp commit_ts_ = kNoTimestamp;
   Timestamp serialized_at_ = kNoTimestamp;
+  Timestamp conflict_ts_ = kNoTimestamp;
   // Set when the transaction learned something newer than its snapshot
   // (a failed insert on a key committed after it); then even a read-only
   // commit must validate its reads.

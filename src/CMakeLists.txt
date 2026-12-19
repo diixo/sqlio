@@ -10,6 +10,7 @@ add_library(sqlite_mt
   storage/ordered_table.cpp
   storage/rowid.cpp
   storage/versioned_table.cpp
+  transaction/connection.cpp
   transaction/snapshot_registry.cpp
   transaction/transaction_manager.cpp
   vfs/memory_vfs.cpp)

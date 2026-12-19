@@ -409,6 +409,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
 
   // Step 4: classify. CONSTRAINT only if every failure is about a key this
   // transaction inserted and each such key is live now.
+  if (other_failure || !insert_failures.empty()) txn.conflict_ts_ = commit_counter_;
   if (other_failure) return kConflict;
   if (!insert_failures.empty()) {
     for (const auto& failure : insert_failures) {

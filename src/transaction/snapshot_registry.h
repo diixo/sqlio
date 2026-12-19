@@ -5,6 +5,8 @@
 #include "storage/timestamp.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -103,6 +105,10 @@ class SnapshotRegistry {
   std::size_t expire(Timestamp ts) noexcept;
 
   Timestamp visible_ts() const;
+  // Waits until visible_ts >= ts or `deadline` passes and returns whether
+  // visible_ts got there. Used before retrying an autocommit statement, so
+  // its new snapshot sees the commit it conflicted with (ADR-0001).
+  bool wait_visible(Timestamp ts, std::chrono::steady_clock::time_point deadline) const;
   Timestamp horizon() const;  // min(active snapshots and visible_ts)
   std::optional<Timestamp> oldest() const;  // the oldest active snapshot
   std::size_t active_count() const;         // registrations not expired
@@ -112,6 +118,7 @@ class SnapshotRegistry {
   void release(snapshot_detail::Group& group) noexcept;
 
   mutable std::mutex mutex_;
+  mutable std::condition_variable visible_changed_;
   Timestamp visible_ = kNoTimestamp;
   std::map<Timestamp, std::shared_ptr<snapshot_detail::Group>> active_;
   std::size_t active_registrations_ = 0;

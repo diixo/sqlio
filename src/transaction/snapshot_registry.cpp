@@ -81,6 +81,18 @@ void SnapshotRegistry::publish(Timestamp ts) noexcept {
   std::lock_guard<std::mutex> guard(mutex_);
   SQLITE_MT_CHECK(ts > visible_, "visible_ts must increase");
   visible_ = ts;
+  visible_changed_.notify_all();
+}
+
+bool SnapshotRegistry::wait_visible(Timestamp ts,
+                                    std::chrono::steady_clock::time_point deadline) const {
+  std::unique_lock<std::mutex> guard(mutex_);
+  const auto visible = [&] { return visible_ >= ts; };
+  if (deadline == std::chrono::steady_clock::time_point::max()) {  // no limit; avoids
+    visible_changed_.wait(guard, visible);                        // overflow in wait_until
+    return true;
+  }
+  return visible_changed_.wait_until(guard, deadline, visible);
 }
 
 std::size_t SnapshotRegistry::expire(Timestamp ts) noexcept {
