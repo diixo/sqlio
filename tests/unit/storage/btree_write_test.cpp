@@ -251,7 +251,9 @@ TEST(BtreeWriteTest, ManyTablesSplitAndCollapsePageOne) {
     const PageNumber root = btree::create_table_in_schema(
         *w.pager, name, "CREATE TABLE " + name + "(a INTEGER PRIMARY KEY, b TEXT)").value();
     require_ok(btree::insert_row(*w.pager, root, 1, view(row_record(name))), "insert");
-    if (i % 10 == 9) EXPECT_EQ(check(i), i + 1);
+    if (i % 10 == 9) {
+      EXPECT_EQ(check(i), i + 1);
+    }
   }
   const Result<PageRef> page1 = w.pager->page(1);
   ASSERT_TRUE(page1.ok());
@@ -259,7 +261,9 @@ TEST(BtreeWriteTest, ManyTablesSplitAndCollapsePageOne) {
   for (int i = 59; i >= 0; --i) {
     require_ok(btree::drop_table_in_schema(*w.pager, "TABLE_WITH_A_LONG_NAME_" + std::to_string(i)),
                "drop");  // names compare without case
-    if (i % 10 == 0) EXPECT_EQ(check(i), i);
+    if (i % 10 == 0) {
+      EXPECT_EQ(check(i), i);
+    }
   }
   EXPECT_EQ((*w.pager->page(1).value())[100], 13);  // back to one leaf
   EXPECT_EQ(w.pager->header().freelist_count + 1, w.pager->page_count());  // all freed
