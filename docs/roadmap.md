@@ -59,7 +59,7 @@ Goal: prove the central requirement before persistence: disjoint writers execute
 |---|---|---|
 | M3 Durable storage | Stable table ids (transactions order tables by address today; WAL records and the ADR-0001 lock order need a stable order); file format spec + owner approval; real VFS (Windows, POSIX); page codec; B+Tree; WAL framing and group commit; recovery; checkpoint; process lock | Crash/fault injection passes; no partial commits or lost acknowledged commits; second process rejected |
 | M4 SQL MVP | Catalog; lexer/parser/AST; binder with affinity; planner; iterator executor; C ABI; differential test tool | Differential tests for the supported subset; transactional SQL concurrency tests |
-| M5 Python driver | Limited-API module; DB-API layer; GIL tests; wheels in CI; CLI | Python concurrency and lifetime tests; clean installs |
+| M5 Python driver | Limited-API module; DB-API layer; GIL tests; wheels in CI (scikit-build-core and cibuildwheel, published to GitHub Releases, ADR-0006); CLI | Python concurrency and lifetime tests; clean installs |
 | M6 Django | SQL expansion; indexes, constraints, savepoints, ALTER strategy; backend; migrate and ORM suites | Django suite passes for 5.2 LTS, single process |
 | M7 Scaling | Benchmarks vs SQLite WAL; latch sharding; group-commit tuning; parallel operators | Fair benchmarks published; no correctness regression |
 | M8 Multi-process | Shared-memory or file-based coordination design (ADR), cross-process WAL and visibility | Multi-process histories, crash/restart, multi-worker Django |

@@ -15,3 +15,5 @@ The engine library itself has no third-party runtime dependencies.
 | CMake | 3.20 | Presets file version 2 |
 | Ninja | any recent | Generator used by all presets |
 | C++ compiler | C++17 | MSVC 2022, GCC, Clang, AppleClang (ADR-0005) |
+| scikit-build-core | from M5 | PEP 517 backend for the Python package, drives the CMake build (ADR-0006); pinned in `pyproject.toml` when added |
+| cibuildwheel | from M5 | Builds and tests the platform wheels in CI (ADR-0006); pinned in the workflow when added |

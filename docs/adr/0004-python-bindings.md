@@ -10,7 +10,7 @@
 
 ## Decision
 
-Build the extension module in C++17 against the CPython limited API, calling only the public C ABI (FR-API-01). The DB-API layer (`Connection`, `Cursor`, exceptions, adapters) is written in Python on top of a thin native module.
+Build the extension module in C++17 against the CPython limited API, calling only the public C ABI (FR-API-01). The DB-API layer (`Connection`, `Cursor`, exceptions, adapters) is written in Python on top of a thin native module. How the package is built, which wheels are produced and how it is distributed is [ADR-0006](0006-python-packaging.md).
 
 ## Rationale
 
