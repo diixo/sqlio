@@ -23,11 +23,13 @@ add_executable(sqlite_mt_unit_tests
   scheduler/thread_pool_test.cpp
   core/metrics_test.cpp
   transaction/metrics_test.cpp
+  oracle/sqlite_oracle_test.cpp
   property/history_checker_test.cpp)
 
 target_link_libraries(sqlite_mt_unit_tests PRIVATE
   sqlite_mt::sqlite_mt
-  GTest::gtest_main)
+  GTest::gtest_main
+  sqlite3_oracle)
 
 # Unit tests exercise internal headers under src/ as well as the public API.
 target_include_directories(sqlite_mt_unit_tests PRIVATE
