@@ -85,7 +85,8 @@ class File {
   // SQLITE_BUSY. Fails at once with kBusyTimeout if another handle holds
   // any of those locks (waiting is the engine's job). Held until unlock(),
   // the handle's destruction, or the death of the process. Taking it again
-  // while held does nothing.
+  // while held does nothing. On a read-only handle the lock is shared: it
+  // keeps writers (SQLite's and ours) out but lets SQLite readers in.
   virtual Status lock_exclusive() = 0;
   virtual void unlock() noexcept = 0;
 

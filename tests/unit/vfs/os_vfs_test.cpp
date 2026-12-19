@@ -9,14 +9,19 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <thread>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #ifndef _WIN32
+#include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -107,16 +112,73 @@ TEST(OsVfsTest, IdentityFollowsTheFileNotThePath) {
 
 // --- SQLite's exclusive lock (spec §11) -----------------------------------------
 
-TEST(OsVfsLockTest, ASecondHandleCannotTakeTheLock) {
+#ifndef _WIN32
+// Runs `child` in a forked process and returns its exit code (or -1 if it
+// did not exit within the deadline, after killing it).
+int run_in_child(const std::function<int()>& child) {
+  const pid_t pid = ::fork();
+  if (pid < 0) return -1;
+  if (pid == 0) ::_exit(child());
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  int status = 0;
+  for (;;) {
+    const pid_t done = ::waitpid(pid, &status, WNOHANG);
+    if (done == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (done < 0 || std::chrono::steady_clock::now() > deadline) {
+      ::kill(pid, SIGKILL);
+      ::waitpid(pid, &status, 0);
+      return -1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+#endif
+
+// What a SQLite connection gets when it runs `sql` on `path`: "ok", or its
+// error message. On POSIX it runs in another process, so the result does
+// not depend on whether locks separate handles of one process; on Windows
+// locks are per handle, so the same process is as good.
+std::string sqlite_attempt(const std::string& path, const std::string& sql) {
+  const auto attempt = [&]() -> std::string {
+    try {
+      OracleDb db(path);
+      db.exec(sql);
+      return "ok";
+    } catch (const std::runtime_error& error) {
+      return error.what();
+    }
+  };
+#ifdef _WIN32
+  return attempt();
+#else
+  // The child reports through its exit code: 0 ok, 1 locked, 2 other error.
+  const int code = run_in_child([&] {
+    const std::string result = attempt();
+    if (result == "ok") return 0;
+    return result.find("locked") != std::string::npos ? 1 : 2;
+  });
+  return code == 0 ? "ok" : code == 1 ? "database is locked" : "error " + std::to_string(code);
+#endif
+}
+
+bool is_locked(const std::string& result) { return result.find("locked") != std::string::npos; }
+
+std::string make_database(const TempDir& dir) {
+  const std::string path = dir.file("db");
+  OracleDb db(path);
+  db.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1)");
+  return path;
+}
+
+TEST(OsVfsLockTest, AnotherHandleOfThisVfsCannotTakeTheLock) {
   TempDir dir;
   OsVfs vfs;
   auto first = open_file(vfs, dir.file("db"));
   auto second = open_file(vfs, dir.file("db"));
   ASSERT_TRUE(first->lock_exclusive().ok());
   EXPECT_TRUE(first->lock_exclusive().ok());  // again: nothing changes
-#if defined(__APPLE__)
-  GTEST_SKIP() << "classic fcntl locks do not separate handles of one process (see os_vfs.h)";
-#endif
+  EXPECT_EQ(second->lock_exclusive().code(), StatusCode::kBusyTimeout);
+  second->unlock();  // not the owner: releases nothing
   EXPECT_EQ(second->lock_exclusive().code(), StatusCode::kBusyTimeout);
   first->unlock();
   EXPECT_TRUE(second->lock_exclusive().ok());
@@ -124,44 +186,57 @@ TEST(OsVfsLockTest, ASecondHandleCannotTakeTheLock) {
   EXPECT_TRUE(first->lock_exclusive().ok());
 }
 
-// The point of the lock: a SQLite connection cannot read or write the file
-// while sqlite-mt holds it, and works again once it is released.
+// The point of the lock: SQLite cannot read or write the file while
+// sqlite-mt holds it, and works again once it is released.
 TEST(OsVfsLockTest, SqliteGetsBusyWhileTheLockIsHeld) {
-#if defined(__APPLE__)
-  GTEST_SKIP() << "in-process check needs per-handle locks; the cross-process test covers macOS";
-#endif
   TempDir dir;
-  const std::string path = dir.file("db");
-  {
-    OracleDb db(path);
-    db.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1)");
-  }
+  const std::string path = make_database(dir);
   OsVfs vfs;
   auto file = open_file(vfs, path);
   ASSERT_TRUE(file->lock_exclusive().ok());
-  {
-    OracleDb db(path);
-    try {
-      (void)db.query("SELECT x FROM t");
-      ADD_FAILURE() << "SQLite read a file sqlite-mt holds";
-    } catch (const std::runtime_error& error) {
-      EXPECT_NE(std::string(error.what()).find("locked"), std::string::npos) << error.what();
-    }
-  }
+  EXPECT_PRED1(is_locked, sqlite_attempt(path, "SELECT x FROM t"));
+  EXPECT_PRED1(is_locked, sqlite_attempt(path, "INSERT INTO t VALUES (2)"));
   file->unlock();
-  OracleDb db(path);
-  EXPECT_EQ(db.query("SELECT x FROM t"), (std::vector<std::vector<std::string>>{{"1"}}));
+  EXPECT_EQ(sqlite_attempt(path, "SELECT x FROM t"), "ok");
+}
+
+// Closing another handle of a locked file must not drop the lock (with
+// classic fcntl locks, closing any descriptor would).
+TEST(OsVfsLockTest, ClosingAnotherHandleKeepsTheLock) {
+  TempDir dir;
+  const std::string path = make_database(dir);
+  OsVfs vfs;
+  auto owner = open_file(vfs, path);
+  ASSERT_TRUE(owner->lock_exclusive().ok());
+  open_file(vfs, path).reset();  // e.g. opened to learn the identity
+  EXPECT_PRED1(is_locked, sqlite_attempt(path, "SELECT x FROM t"));
+  owner.reset();  // releases the lock and the deferred descriptor
+  EXPECT_EQ(sqlite_attempt(path, "SELECT x FROM t"), "ok");
+}
+
+// A read-only handle holds a shared lock: SQLite may read, not write.
+TEST(OsVfsLockTest, AReadOnlyHandleHoldsASharedLock) {
+  TempDir dir;
+  const std::string path = make_database(dir);
+  OsVfs vfs;
+  auto file = open_file(vfs, path, {false, true});
+  ASSERT_TRUE(file->lock_exclusive().ok());
+  EXPECT_EQ(sqlite_attempt(path, "SELECT x FROM t"), "ok");
+  EXPECT_PRED1(is_locked, sqlite_attempt(path, "INSERT INTO t VALUES (2)"));
+  file->unlock();
+  EXPECT_EQ(sqlite_attempt(path, "INSERT INTO t VALUES (2)"), "ok");
 }
 
 // And the other way round: while SQLite reads, sqlite-mt cannot take it.
+// SQLite holds its lock in this process, so this needs per-handle locks.
 TEST(OsVfsLockTest, TheLockIsBusyWhileSqliteReads) {
-#if defined(__APPLE__)
-  GTEST_SKIP() << "in-process check needs per-handle locks";
+#if !defined(_WIN32) && !defined(F_OFD_SETLK)
+  GTEST_SKIP() << "classic fcntl locks do not separate this process's SQLite from OsVfs";
 #endif
   TempDir dir;
-  const std::string path = dir.file("db");
+  const std::string path = make_database(dir);
   OracleDb db(path);
-  db.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1); BEGIN; SELECT * FROM t;");
+  db.exec("BEGIN; SELECT * FROM t;");
   OsVfs vfs;
   auto file = open_file(vfs, path);
   EXPECT_EQ(file->lock_exclusive().code(), StatusCode::kBusyTimeout);
@@ -170,32 +245,29 @@ TEST(OsVfsLockTest, TheLockIsBusyWhileSqliteReads) {
 }
 
 #ifndef _WIN32
-// Another process is kept out, and a handle inherited through fork() is
-// refused in the child (FR-DUR-06).
+// A handle inherited through fork() is refused in the child, destroying it
+// there releases nothing, and another process cannot take the lock.
 TEST(OsVfsLockTest, AnotherProcessIsRejectedAndInheritedHandlesAreRefused) {
   TempDir dir;
-  const std::string path = dir.file("db");
+  const std::string path = make_database(dir);
   OsVfs vfs;
   auto file = open_file(vfs, path);
-  ASSERT_TRUE(file->write_at(0, view("data")).ok());
   ASSERT_TRUE(file->lock_exclusive().ok());
-  const pid_t child = ::fork();
-  ASSERT_GE(child, 0);
-  if (child == 0) {
-    int code = 0;
+  const int code = run_in_child([&] {
+    int result = 0;
     std::uint8_t byte;
-    if (file->read_at(0, &byte, 1).status().code() != StatusCode::kMisuse) code |= 1;
-    if (file->lock_exclusive().code() != StatusCode::kMisuse) code |= 2;
+    if (file->read_at(0, &byte, 1).status().code() != StatusCode::kMisuse) result |= 1;
+    if (file->lock_exclusive().code() != StatusCode::kMisuse) result |= 2;
+    file.reset();  // the inherited handle's destructor must not unlock
     OsVfs child_vfs;
     Result<std::unique_ptr<File>> own = child_vfs.open(path, {false, false});
-    if (!own.ok() || own.value()->lock_exclusive().code() != StatusCode::kBusyTimeout) code |= 4;
-    ::_exit(code);
-  }
-  int status = 0;
-  ASSERT_EQ(::waitpid(child, &status, 0), child);
-  ASSERT_TRUE(WIFEXITED(status));
-  EXPECT_EQ(WEXITSTATUS(status), 0) << "bit 1: read after fork, 2: lock after fork, 4: second process";
-  // The child's exit did not release the parent's lock or file.
+    if (!own.ok() || own.value()->lock_exclusive().code() != StatusCode::kBusyTimeout) result |= 4;
+    return result;
+  });
+  EXPECT_EQ(code, 0) << "bit 1: read after fork, 2: lock after fork, 4: second process";
+  // The child dropped its copy of the handle: the parent still holds the
+  // lock, and its handle works.
+  EXPECT_PRED1(is_locked, sqlite_attempt(path, "SELECT x FROM t"));
   std::uint8_t byte;
   EXPECT_EQ(file->read_at(0, &byte, 1).value(), 1u);
 }

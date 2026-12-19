@@ -1,32 +1,43 @@
 #ifndef SQLITE_MT_VFS_OS_VFS_STATE_H
 #define SQLITE_MT_VFS_OS_VFS_STATE_H
 
-// Platform-independent part of OsVfs: the identities of open files, so that
-// remove() can refuse to remove one. Internal to the vfs module.
+// Platform-independent part of OsVfs, internal to the vfs module: per file
+// identity, the open handles, which handle holds the lock, and (on
+// platforms with per-process locks) descriptors whose close is deferred
+// until the lock is released, as SQLite's unixInodeInfo does.
 
 #include "vfs/os_vfs.h"
 
+#include <cstddef>
 #include <map>
 #include <mutex>
+#include <vector>
 
 namespace sqlite_mt {
 
 struct OsVfs::State {
-  std::mutex mutex;
-  std::map<FileId, std::size_t> open_files;  // identity -> open handles
+  struct Entry {
+    std::size_t handles = 0;
+    const File* lock_owner = nullptr;   // the handle that holds the lock
+    std::vector<int> deferred_close;    // POSIX descriptors to close on unlock
+  };
 
-  void opened(const FileId& id) {
-    std::lock_guard<std::mutex> guard(mutex);
-    ++open_files[id];
+  // Guards `files`; open() and remove() hold it around their system calls,
+  // so a file cannot be opened between remove()'s check and its delete.
+  std::mutex mutex;
+  std::map<FileId, Entry> files;
+
+  // All called with `mutex` held.
+  bool is_open(const FileId& id) const {
+    const auto it = files.find(id);
+    return it != files.end() && it->second.handles > 0;
   }
-  void closed(const FileId& id) noexcept {
-    std::lock_guard<std::mutex> guard(mutex);
-    const auto it = open_files.find(id);
-    if (it != open_files.end() && --it->second == 0) open_files.erase(it);
-  }
-  bool is_open(const FileId& id) {
-    std::lock_guard<std::mutex> guard(mutex);
-    return open_files.count(id) > 0;
+  void forget_if_unused(const FileId& id) {
+    const auto it = files.find(id);
+    if (it != files.end() && it->second.handles == 0 && it->second.deferred_close.empty() &&
+        it->second.lock_owner == nullptr) {
+      files.erase(it);
+    }
   }
 };
 

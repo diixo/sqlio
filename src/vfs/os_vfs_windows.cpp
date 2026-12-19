@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -40,6 +41,10 @@ constexpr Status kLocked(StatusCode::kBusyTimeout, "file is locked by another ha
 constexpr Status kIdentityFailed(StatusCode::kIoError, "cannot read the file identity");
 constexpr Status kRemoveFailed(StatusCode::kIoError, "DeleteFileW failed");
 constexpr Status kAttributesFailed(StatusCode::kIoError, "GetFileAttributesW failed");
+constexpr Status kTooLarge(StatusCode::kLimitExceeded, "file offset or size out of range");
+
+// Offsets must fit a signed 64-bit LARGE_INTEGER.
+bool fits(std::uint64_t value) { return value <= static_cast<std::uint64_t>(INT64_MAX); }
 
 // A single ReadFile/WriteFile call moves at most this much.
 constexpr DWORD kMaxChunk = DWORD{1} << 30;
@@ -92,9 +97,12 @@ class WindowsFile final : public File {
       : state_(std::move(state)), handle_(handle), read_only_(read_only), id_(id) {}
 
   ~WindowsFile() override {
-    unlock();
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    release_lock_locked();
     CloseHandle(handle_);
-    state_->closed(id_);
+    OsVfs::State::Entry& entry = state_->files[id_];
+    if (entry.handles > 0) --entry.handles;
+    state_->forget_if_unused(id_);
   }
 
   Result<std::size_t> read_at(std::uint64_t offset, std::uint8_t* buffer,
@@ -103,6 +111,7 @@ class WindowsFile final : public File {
     std::size_t done = 0;
     while (done < size) {
       const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, kMaxChunk));
+      if (!fits(offset + done)) return kTooLarge;
       OVERLAPPED overlapped = at(offset + done);
       DWORD got = 0;
       if (!ReadFile(handle_, buffer + done, chunk, &got, &overlapped)) {
@@ -120,6 +129,7 @@ class WindowsFile final : public File {
     std::size_t done = 0;
     while (done < data.size()) {
       const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, kMaxChunk));
+      if (!fits(offset + done)) return kTooLarge;
       OVERLAPPED overlapped = at(offset + done);
       DWORD put = 0;
       if (!WriteFile(handle_, data.data() + done, chunk, &put, &overlapped) || put == 0) {
@@ -140,6 +150,7 @@ class WindowsFile final : public File {
 
   Status truncate(std::uint64_t size) override {
     if (read_only_) return kReadOnly;
+    if (!fits(size)) return kTooLarge;
     FILE_END_OF_FILE_INFO info{};
     info.EndOfFile.QuadPart = static_cast<LONGLONG>(size);
     return SetFileInformationByHandle(handle_, FileEndOfFileInfo, &info, sizeof info)
@@ -148,35 +159,49 @@ class WindowsFile final : public File {
   }
 
   Status lock_exclusive() override {
-    std::lock_guard<std::mutex> guard(lock_mutex_);
-    if (locked_) return Status::Ok();
-    OVERLAPPED overlapped = at(kPendingByte);
-    if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
-                    static_cast<DWORD>(2 + kSharedSize), 0, &overlapped)) {
-      const DWORD error = GetLastError();
-      return error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING ? kLocked : kLockFailed;
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    OsVfs::State::Entry& entry = state_->files[id_];
+    if (entry.lock_owner == this) return Status::Ok();
+    if (entry.lock_owner != nullptr) return kLocked;  // another handle in this process
+    // A read-only handle holds what a SQLite reader holds once it has its
+    // SHARED lock: a shared lock on the shared range. Readers can join; a
+    // writer cannot get its exclusive lock on that range, so it gets
+    // SQLITE_BUSY. Otherwise an exclusive lock on all of SQLite's lock bytes.
+    const DWORD mode = (read_only_ ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY;
+    OVERLAPPED overlapped = at(lock_start());
+    if (!LockFileEx(handle_, mode, 0, lock_length(), 0, &overlapped)) {
+      return GetLastError() == ERROR_LOCK_VIOLATION ? kLocked : kLockFailed;
     }
-    locked_ = true;
+    entry.lock_owner = this;
     return Status::Ok();
   }
 
   void unlock() noexcept override {
-    std::lock_guard<std::mutex> guard(lock_mutex_);
-    if (!locked_) return;
-    OVERLAPPED overlapped = at(kPendingByte);
-    UnlockFileEx(handle_, 0, static_cast<DWORD>(2 + kSharedSize), 0, &overlapped);
-    locked_ = false;
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    release_lock_locked();
   }
 
   Result<FileId> identity() override { return id_; }
 
  private:
+  // With the state mutex held.
+  void release_lock_locked() noexcept {
+    const auto it = state_->files.find(id_);
+    if (it == state_->files.end() || it->second.lock_owner != this) return;
+    OVERLAPPED overlapped = at(lock_start());
+    UnlockFileEx(handle_, 0, lock_length(), 0, &overlapped);
+    it->second.lock_owner = nullptr;
+  }
+
+  std::uint64_t lock_start() const noexcept { return read_only_ ? kSharedFirst : kPendingByte; }
+  DWORD lock_length() const noexcept {
+    return static_cast<DWORD>(read_only_ ? kSharedSize : 2 + kSharedSize);
+  }
+
   std::shared_ptr<OsVfs::State> state_;
   HANDLE handle_;
   bool read_only_;
   FileId id_;
-  std::mutex lock_mutex_;
-  bool locked_ = false;
 };
 
 }  // namespace
@@ -188,10 +213,12 @@ Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions o
   const Result<std::wstring> wide = widen(path);
   if (!wide.ok()) return wide.status();
   const DWORD access = GENERIC_READ | (options.read_only ? 0 : GENERIC_WRITE);
+  std::lock_guard<std::mutex> guard(state_->mutex);  // atomic with remove()
   // No SECURITY_ATTRIBUTES: the handle is not inherited by child processes.
-  HANDLE handle = CreateFileW(wide.value().c_str(), access,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              options.create ? OPEN_ALWAYS : OPEN_EXISTING,
+  // No FILE_SHARE_DELETE (as in SQLite): the file cannot be deleted or
+  // renamed while it is open.
+  HANDLE handle = CreateFileW(wide.value().c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, options.create ? OPEN_ALWAYS : OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
   if (handle == INVALID_HANDLE_VALUE) return not_found(GetLastError()) ? kNotFound : kOpenFailed;
   const Result<FileId> id = identity_of(handle);
@@ -199,13 +226,18 @@ Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions o
     CloseHandle(handle);
     return id.status();
   }
+  std::unique_ptr<File> file;
   try {
-    state_->opened(id.value());
+    ++state_->files[id.value()].handles;
+    file.reset(new WindowsFile(state_, handle, options.read_only, id.value()));
   } catch (const std::bad_alloc&) {
+    const auto it = state_->files.find(id.value());
+    if (it != state_->files.end() && it->second.handles > 0) --it->second.handles;
+    state_->forget_if_unused(id.value());
     CloseHandle(handle);
     throw;
   }
-  return std::unique_ptr<File>(new WindowsFile(state_, handle, options.read_only, id.value()));
+  return file;
 }
 
 Result<bool> OsVfs::exists(const std::string& path) {
@@ -218,6 +250,7 @@ Result<bool> OsVfs::exists(const std::string& path) {
 Status OsVfs::remove(const std::string& path) {
   const Result<std::wstring> wide = widen(path);
   if (!wide.ok()) return wide.status();
+  std::lock_guard<std::mutex> guard(state_->mutex);  // atomic with open()
   HANDLE handle = CreateFileW(wide.value().c_str(), FILE_READ_ATTRIBUTES,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);

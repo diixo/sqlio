@@ -22,10 +22,14 @@ namespace sqlite_mt {
 //   Locks are open-file-description locks (F_OFD_SETLK) where available
 //   (Linux), so they conflict with every other open of the file, also in
 //   this process, and with SQLite's fcntl locks. Without them (macOS) they
-//   are classic fcntl locks, which belong to the process: they still keep
-//   out other processes, but not other handles in this process, and closing
-//   any descriptor of the file drops them. The engine therefore opens each
-//   database file once per process (one engine per file identity).
+//   are classic fcntl locks, which belong to the process and are dropped
+//   when any descriptor of the file in the process is closed. On every
+//   platform OsVfs therefore records which of its handles holds each file's
+//   lock: another of its handles gets kBusyTimeout, and (with classic locks)
+//   closing another handle of a locked file is deferred until the lock is
+//   released, as SQLite's unix VFS does. What OsVfs cannot see: SQLite (or
+//   any other code) in the same process opening and closing the same file
+//   drops classic locks; on such platforms an application must not do that.
 // - After fork(), a handle opened by the parent fails with kMisuse in the
 //   child, and its destructor does no I/O (FR-DUR-06).
 // - remove() of a file that has an open handle from this OsVfs is kMisuse.
