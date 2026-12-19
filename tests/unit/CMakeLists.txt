@@ -17,6 +17,7 @@ add_executable(sqlite_mt_unit_tests
   transaction/scan_validation_test.cpp
   transaction/insert_uniqueness_test.cpp
   transaction/concurrency_proof_test.cpp
+  transaction/garbage_collection_test.cpp
   property/history_checker_test.cpp)
 
 target_link_libraries(sqlite_mt_unit_tests PRIVATE

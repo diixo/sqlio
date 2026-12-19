@@ -7,6 +7,7 @@
 #include "storage/staged_writes.h"
 #include "storage/timestamp.h"
 
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -28,6 +29,9 @@ struct Lookup {
   std::string value;
   Timestamp cts = kNoTimestamp;
   bool from_own_writes = false;
+  // The reader's snapshot had expired (SNAPSHOT_TOO_OLD); nothing else is
+  // set. See VersionedTable::get.
+  bool expired = false;
 };
 
 enum class VersionState { kAbsent, kTombstone, kLive };
@@ -45,8 +49,16 @@ struct VersionInfo {
 //
 // Thread-safe. Every call holds the table's writer-preferring latch only for
 // its own duration and returns copies (INV-06). install() is called inside
-// the commit critical section; nothing else changes the table.
-// Old versions are kept until garbage collection (roadmap M2-8).
+// the commit critical section; only collect() changes the table otherwise.
+// Old versions are kept until collect() reclaims those that no snapshot at
+// or after the GC horizon can see (roadmap M2-8, ADR-0001 "Garbage
+// collection").
+//
+// Reads take an optional expiry flag (Snapshot::expiry_flag()). It is
+// checked after the shared latch is taken: garbage collection reclaims only
+// under the exclusive latch and only after setting the flag, so a reader
+// either sees the flag or reads versions that are still there. An expired
+// read returns `expired` and no data, never wrong rows.
 class VersionedTable {
  public:
   struct Row {
@@ -67,18 +79,31 @@ class VersionedTable {
     bool more = false;
     std::string resume_key;  // the last key examined, when `more` is true
     std::size_t visited = 0;  // entries examined; for tests and diagnostics
+    bool expired = false;     // the snapshot had expired; nothing else is set
   };
 
-  Lookup get(std::string_view key, Timestamp snapshot) const;
+  // One batch of collect().
+  struct CollectBatch {
+    bool more = false;        // continue with resume_after = resume_key
+    std::string resume_key;   // the last key examined, when `more` is true
+    std::size_t keys_visited = 0;
+    std::size_t versions_freed = 0;
+    std::size_t bytes_freed = 0;  // as counted by old_version_bytes()
+  };
+
+  Lookup get(std::string_view key, Timestamp snapshot,
+             const std::atomic<bool>* expired = nullptr) const;
 
   // The same, but the caller's own staged writes are seen first
-  // (read-your-own-writes, FR-TX-07).
-  Lookup get(std::string_view key, Timestamp snapshot, const StagedWrites& own) const;
+  // (read-your-own-writes, FR-TX-07). An expired snapshot fails here too.
+  Lookup get(std::string_view key, Timestamp snapshot, const StagedWrites& own,
+             const std::atomic<bool>* expired = nullptr) const;
 
   // Up to `max_rows` (> 0) live rows of `range` visible at `snapshot`, in key
   // order, each with the CTS of its visible version. Own staged writes are
   // not overlaid here; Transaction::scan does that.
-  ScanBatch scan(const KeyRange& range, Timestamp snapshot, std::size_t max_rows) const;
+  ScanBatch scan(const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
+                 const std::atomic<bool>* expired = nullptr) const;
 
   // The newest version regardless of snapshots, including versions accepted
   // but not yet visible to new snapshots.
@@ -102,8 +127,28 @@ class VersionedTable {
   // callers outside a commit.
   void install(const StagedWrites& writes, Timestamp cts);
 
+  // Reclaims what no snapshot at or after `horizon` can see, for at most
+  // `max_keys` (> 0) keys after `resume_after` (from the first key if
+  // nullopt), under the exclusive latch: in each chain, every version older
+  // than the newest one with CTS <= horizon; then a key whose only version
+  // is a tombstone with CTS <= horizon (or that has no version) is removed.
+  // Commit validation is unaffected: the newest version of a key is kept
+  // unless it is such a tombstone, which reads the same as an absent key.
+  // The caller guarantees that no snapshot older than `horizon` will read
+  // again (ADR-0001: horizon from the registry, expired snapshots fail) and
+  // that no commit is between prepare_install and install_prepared.
+  CollectBatch collect(Timestamp horizon, const std::optional<std::string>& resume_after,
+                       std::size_t max_keys);
+
+  // Memory held by versions that are not the newest of their key: the size
+  // of each value plus a fixed overhead per version. The long-reader memory
+  // limit is checked against the sum over tables.
+  std::size_t old_version_bytes() const;
+
   // Number of versions kept for `key`; for tests and diagnostics.
   std::size_t version_count(std::string_view key) const;
+  // Number of keys with a chain (live, deleted or not yet collected).
+  std::size_t key_count() const;
 
   // The table's row id counter (outside transactions and latches).
   RowidCounter& rowids() noexcept { return rowids_; }
@@ -117,9 +162,11 @@ class VersionedTable {
 
   // The newest version with cts <= snapshot, or nullptr.
   static const Version* visible(const Chain& chain, Timestamp snapshot);
+  static std::size_t cost(const Version& version) noexcept;
 
   mutable SharedLatch latch_;
   std::map<std::string, Chain, std::less<>> rows_;
+  std::size_t old_version_bytes_ = 0;  // guarded by latch_
   RowidCounter rowids_;
 };
 

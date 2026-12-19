@@ -55,7 +55,7 @@ TEST(InsertTest, InsertOfACommittedKeyFailsAtTheStatement) {
   const Status status = txn->insert(table, "k", "again");
   EXPECT_EQ(status.code(), StatusCode::kConstraint);
   EXPECT_TRUE(txn->active());  // only the statement fails
-  EXPECT_EQ(txn->get(table, "k").value, "v");
+  EXPECT_EQ(txn->get(table, "k").value().value, "v");
 }
 
 // A key committed after the snapshot is live in the newest accepted state:
@@ -79,7 +79,7 @@ TEST(InsertTest, InsertOfAnOwnLiveKeyFailsAndAfterOwnDeleteSucceeds) {
   EXPECT_TRUE(txn->insert(table, "k", "3").ok());
   ASSERT_TRUE(manager.commit(*txn).ok());
   auto reader = manager.begin();
-  EXPECT_EQ(reader->get(table, "k").value, "3");
+  EXPECT_EQ(reader->get(table, "k").value().value, "3");
 }
 
 TEST(InsertTest, InsertOfAKeyLiveAtTheSnapshotButDeletedSinceFailsAtTheStatement) {
@@ -111,7 +111,7 @@ TEST(InsertTest, AFailedInsertIsAReadValidatedAtCommit) {
   commit_put(manager, table, "k", "v");
   auto t = manager.begin();
   auto u = manager.begin();
-  EXPECT_FALSE(u->get(table, "y").found);
+  EXPECT_FALSE(u->get(table, "y").value().found);
   u->erase(table, "k");
   ASSERT_TRUE(manager.commit(*u).ok());
   EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);  // live at T's snapshot
@@ -149,7 +149,7 @@ TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyIsValidatedAtCommit) {
   VersionedTable table;
   commit_put(manager, table, "x", "1");
   auto t = manager.begin();
-  EXPECT_EQ(t->get(table, "x").value, "1");
+  EXPECT_EQ(t->get(table, "x").value().value, "1");
   auto u = manager.begin();
   u->put(table, "x", "2");
   u->put(table, "k", "new");
@@ -163,7 +163,7 @@ TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyIsSerializedAtItsCommit) {
   VersionedTable table;
   commit_put(manager, table, "x", "1");
   auto t = manager.begin();
-  EXPECT_EQ(t->get(table, "x").value, "1");
+  EXPECT_EQ(t->get(table, "x").value().value, "1");
   commit_put(manager, table, "k", "new");  // CTS 2
   EXPECT_EQ(t->insert(table, "k", "dup").code(), StatusCode::kConstraint);
   ASSERT_TRUE(manager.commit(*t).ok());
@@ -176,7 +176,7 @@ TEST(InsertTest, AReadOnlyTransactionThatSawANewerKeyHasItsScansValidated) {
   TransactionManager manager;
   VersionedTable table;
   auto t = manager.begin();
-  EXPECT_TRUE(t->scan(table, KeyRange{"a", true, "c"}, 100).rows.empty());
+  EXPECT_TRUE(t->scan(table, KeyRange{"a", true, "c"}, 100).value().rows.empty());
   auto u = manager.begin();
   u->put(table, "b", "phantom");
   u->put(table, "k", "new");
@@ -251,7 +251,7 @@ TEST(InsertRaceTest, GetOrCreateRaceReportsConstraint) {
   const auto b = schedule.actor("T2");
   schedule.step(a, "T1 gets k (absent) and inserts it", [&] {
     t1 = manager.begin();
-    require(!t1->get(table, "k").found, "absent");
+    require(!t1->get(table, "k").value().found, "absent");
     require(t1->insert(table, "k", "t1").ok(), "insert");
   });
   schedule.step(b, "T2 inserts and commits k", [&] { commit_put(manager, table, "k", "t2"); });
@@ -315,7 +315,7 @@ TEST(InsertRaceTest, ScanThenInsertThenARacingInsertOfTheSameKeyReportsConstrain
   TransactionManager manager;
   VersionedTable table;
   auto t1 = manager.begin();
-  EXPECT_FALSE(t1->scan(table, KeyRange::all(), 100).more);
+  EXPECT_FALSE(t1->scan(table, KeyRange::all(), 100).value().more);
   ASSERT_TRUE(t1->insert(table, "k", "1").ok());
   commit_put(manager, table, "k", "t2");
   EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConstraint);
@@ -326,7 +326,7 @@ TEST(InsertRaceTest, ScanThenInsertThenARacingInsertOfAnotherKeyReportsConflict)
   TransactionManager manager;
   VersionedTable table;
   auto t1 = manager.begin();
-  EXPECT_FALSE(t1->scan(table, KeyRange::all(), 100).more);
+  EXPECT_FALSE(t1->scan(table, KeyRange::all(), 100).value().more);
   ASSERT_TRUE(t1->insert(table, "k", "1").ok());
   commit_put(manager, table, "m", "t2");
   EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConflict);

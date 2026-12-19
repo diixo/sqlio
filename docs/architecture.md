@@ -63,8 +63,11 @@ class VersionedTable {
   // Exclusive latch; installation inside the commit critical section.
   void install(const WriteSet::TableWrites& w, Timestamp cts);
   // Bounded batches; horizon = min(registered snapshots ∪ {visible_ts}),
-  // computed by the caller under the snapshot registry mutex.
-  GcResume collect_garbage_batch(Timestamp horizon, GcResume from);
+  // computed by the caller under the snapshot registry mutex. Driven by
+  // TransactionManager::collect_garbage, which also applies the
+  // long-reader limits (lag in commits, bytes held by old versions).
+  CollectBatch collect(Timestamp horizon, std::optional<Key> resume_after,
+                       std::size_t max_keys);
 };
 
 // transaction: lifecycle and OCC (ADR-0001)

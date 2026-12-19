@@ -1,13 +1,16 @@
 #ifndef SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
 #define SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
 
+#include "core/result.h"
 #include "core/status.h"
 #include "storage/staged_writes.h"
 #include "storage/timestamp.h"
 #include "storage/versioned_table.h"
 #include "transaction/snapshot_registry.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
 #include <memory>
@@ -35,6 +38,9 @@ class Transaction {
 
   Timestamp snapshot() const noexcept { return snapshot_.timestamp(); }
   bool active() const noexcept { return state_ == State::kActive; }
+  // The snapshot was expired by a long-reader limit (ADR-0001): reads fail
+  // with kSnapshotTooOld, and so does commit if the transaction wrote.
+  bool expired() const noexcept { return snapshot_.expired(); }
   // The commit timestamp of a committed read-write transaction (its place
   // in the serial order); kNoTimestamp before commit, after an abort, and
   // for a read-only transaction.
@@ -50,7 +56,9 @@ class Transaction {
 
   // Reads `key` at the snapshot, or from this transaction's own writes
   // (FR-TX-07). Reads of shared state are recorded for commit validation.
-  Lookup get(VersionedTable& table, std::string_view key);
+  // kSnapshotTooOld once the snapshot has expired (the transaction stays
+  // active; it can only roll back usefully).
+  Result<Lookup> get(VersionedTable& table, std::string_view key);
 
   // put() writes whether or not the key exists (an upsert).
   void put(VersionedTable& table, std::string key, std::string value);
@@ -65,6 +73,7 @@ class Transaction {
   // can report kConstraint (see TransactionManager for when). Re-inserting
   // a committed row this transaction deleted is a replacement; re-inserting
   // a key that was absent at the snapshot is an insert again.
+  // kSnapshotTooOld once the snapshot has expired.
   Status insert(VersionedTable& table, std::string key, std::string value);
 
   // Inserts with the next implicit row id from the table's counter (keys are
@@ -84,9 +93,10 @@ class Transaction {
   // visible in it (tombstones and invisible versions are not recorded: a key
   // that becomes live later shows up as added). The covered range ends at the last key examined (inclusive)
   // if rows remain, or at the range's end, so a scan stopped early (LIMIT)
-  // covers only what it looked at.
-  VersionedTable::ScanBatch scan(VersionedTable& table, const KeyRange& range,
-                                 std::size_t max_rows);
+  // covers only what it looked at. kSnapshotTooOld once the snapshot has
+  // expired (checked for every batch).
+  Result<VersionedTable::ScanBatch> scan(VersionedTable& table, const KeyRange& range,
+                                         std::size_t max_rows);
 
  private:
   friend class TransactionManager;
@@ -156,6 +166,10 @@ class Transaction {
 // mutex, so its cost grows with the scan sets (ADR-0001 names this as the
 // first thing to optimise).
 //
+// A read-write transaction whose snapshot has expired gets kSnapshotTooOld
+// (step 3 needs the versions GC may have reclaimed); read-only ones still
+// commit, since their reads either succeeded before expiry or failed.
+//
 // commit() returns success only once the commit is visible to new
 // snapshots, so the caller's next transaction sees it. Read-only
 // transactions take no CTS. They commit without validation and are
@@ -164,9 +178,37 @@ class Transaction {
 // section, a stale read gives kConflict, and otherwise they are serialized
 // right after the newest accepted commit.
 //
+// collect_garbage() applies the long-reader limits and reclaims old versions
+// (ADR-0001 "Garbage collection", FR-TX-08). Each batch holds the commit
+// mutex and one table's exclusive latch for at most `keys_per_batch` keys;
+// the mutex is released (and the thread yields) between batches, so a
+// commit is not held up for a whole run.
+//
 // Lock order: commit mutex, then each table's latch (taken inside the table's
 // own calls, one table at a time). Nothing in the critical section waits for
 // I/O (M2 is in memory).
+//
+// Long-reader limits; the defaults are "no limit" until M2 measurements set
+// them (ADR-0001, D15).
+struct GcLimits {
+  // A snapshot more than this many commits behind visible_ts is expired.
+  Timestamp max_snapshot_lag = kNewestTimestamp;
+  // While versions that are not the newest of their key hold more bytes
+  // than this, summed over the tables passed in, the oldest snapshot older
+  // than visible_ts at the start of the run is expired and its versions
+  // reclaimed, one at a time.
+  std::size_t max_old_version_bytes = std::numeric_limits<std::size_t>::max();
+};
+
+struct GcStats {
+  Timestamp horizon = kNoTimestamp;      // of the last pass
+  std::size_t registrations_expired = 0;
+  std::size_t versions_freed = 0;
+  std::size_t bytes_freed = 0;
+  std::size_t batches = 0;
+  std::size_t old_version_bytes = 0;     // left, summed over the tables
+};
+
 class TransactionManager {
  public:
   TransactionManager() = default;
@@ -184,11 +226,23 @@ class TransactionManager {
   Timestamp visible_ts() const { return snapshots_.visible_ts(); }
   SnapshotRegistry& snapshots() { return snapshots_; }
 
+  // One garbage collection run over `tables`: expire snapshots over the
+  // lag limit, reclaim at the horizon min(active snapshots, visible_ts),
+  // then, while the memory limit is exceeded, expire the oldest snapshot
+  // and reclaim again. Safe to call from any thread, also concurrently with
+  // commits, readers and itself. May throw std::bad_alloc (nothing is lost:
+  // a later run continues).
+  GcStats collect_garbage(const std::vector<VersionedTable*>& tables,
+                          const GcLimits& limits = GcLimits(),
+                          std::size_t keys_per_batch = 256);
+
  private:
   void finish(Transaction& txn, Transaction::State state);
   Status validate_and_install(Transaction& txn, Timestamp snapshot);
   static bool scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
   void install_and_publish(Transaction& txn) noexcept;
+  void collect_pass(const std::vector<VersionedTable*>& tables, std::size_t keys_per_batch,
+                    GcStats& stats);
 
   SnapshotRegistry snapshots_;
   std::mutex commit_mutex_;

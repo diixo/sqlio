@@ -62,7 +62,7 @@ class OpRunner {
     const unsigned choice = static_cast<unsigned>(rng_() % 100);
     if (choice < 30) {
       op.kind = OpKind::kGet;
-      const Lookup found = txn.get(table, op.key);
+      const Lookup found = txn.get(table, op.key).value();
       if (found.found) op.got = found.value;
     } else if (choice < 50) {
       op.kind = OpKind::kPut;
@@ -83,7 +83,7 @@ class OpRunner {
       op.key = a;
       op.end = b + "~";  // inclusive of b
       const VersionedTable::ScanBatch batch =
-          txn.scan(table, KeyRange{op.key, true, op.end}, /*max_rows=*/100);
+          txn.scan(table, KeyRange{op.key, true, op.end}, /*max_rows=*/100).value();
       for (const VersionedTable::Row& row : batch.rows) op.rows.emplace_back(row.key, row.value);
       op.more = batch.more;
     }
@@ -104,7 +104,7 @@ std::vector<std::vector<ReferenceTable::Row>> final_rows(TransactionManager& man
   std::vector<std::vector<ReferenceTable::Row>> rows(kTables);
   auto reader = manager.begin();
   for (std::size_t t = 0; t < kTables; ++t) {
-    const VersionedTable::ScanBatch batch = reader->scan(tables[t], KeyRange{}, 1000);
+    const VersionedTable::ScanBatch batch = reader->scan(tables[t], KeyRange{}, 1000).value();
     for (const VersionedTable::Row& row : batch.rows) rows[t].emplace_back(row.key, row.value);
   }
   manager.rollback(*reader);

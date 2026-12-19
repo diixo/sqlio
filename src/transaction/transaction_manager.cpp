@@ -3,7 +3,11 @@
 #include "core/check.h"
 #include "core/test_points.h"
 
+#include <atomic>
 #include <new>
+#include <optional>
+#include <thread>
+#include <utility>
 
 namespace sqlite_mt {
 namespace {
@@ -13,6 +17,11 @@ constexpr Status kConflict(StatusCode::kConflict,
 constexpr Status kNoMemory(StatusCode::kNoMemory,
                            "out of memory while committing; transaction rolled back");
 constexpr Status kKeyExists(StatusCode::kConstraint, "unique constraint violated: key already exists");
+constexpr Status kSnapshotTooOld(StatusCode::kSnapshotTooOld,
+                                 "snapshot expired by the long-reader limit");
+constexpr Status kExpiredCommit(StatusCode::kSnapshotTooOld,
+                                "snapshot expired by the long-reader limit; "
+                                "transaction rolled back");
 constexpr Status kLostInsertRace(StatusCode::kConstraint,
                                  "unique constraint violated: key inserted concurrently; "
                                  "transaction rolled back");
@@ -32,12 +41,13 @@ bool Transaction::has_writes() const {
   return false;
 }
 
-Lookup Transaction::get(VersionedTable& table, std::string_view key) {
+Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
   check_active();
+  const std::atomic<bool>* expired = snapshot_.expiry_flag();
   const auto staged = writes_.find(&table);
-  const Lookup lookup = staged == writes_.end()
-                            ? table.get(key, snapshot())
-                            : table.get(key, snapshot(), staged->second);
+  Lookup lookup = staged == writes_.end() ? table.get(key, snapshot(), expired)
+                                          : table.get(key, snapshot(), staged->second, expired);
+  if (lookup.expired) return kSnapshotTooOld;
   if (!lookup.from_own_writes) {
     reads_.push_back(ReadEntry{&table, std::string(key), lookup.found, lookup.cts});
   }
@@ -49,10 +59,12 @@ const StagedWrites* Transaction::own_writes(const VersionedTable* table) const {
   return it == writes_.end() ? nullptr : &it->second;
 }
 
-VersionedTable::ScanBatch Transaction::scan(VersionedTable& table, const KeyRange& range,
-                                            std::size_t max_rows) {
+Result<VersionedTable::ScanBatch> Transaction::scan(VersionedTable& table, const KeyRange& range,
+                                                    std::size_t max_rows) {
   check_active();
-  VersionedTable::ScanBatch committed = table.scan(range, snapshot(), max_rows);
+  VersionedTable::ScanBatch committed =
+      table.scan(range, snapshot(), max_rows, snapshot_.expiry_flag());
+  if (committed.expired) return kSnapshotTooOld;
 
   // The part of the range this batch covered: up to the last key examined
   // (inclusive, encoded as the exclusive bound key + '\0') if rows remain.
@@ -131,7 +143,8 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   const std::optional<std::string>* staged = own == nullptr ? nullptr : own->find(key);
   if (staged != nullptr && staged->has_value()) return kKeyExists;  // our own live row
 
-  const Lookup at_snapshot = table.get(key, snapshot());
+  const Lookup at_snapshot = table.get(key, snapshot(), snapshot_.expiry_flag());
+  if (at_snapshot.expired) return kSnapshotTooOld;
   if (at_snapshot.found) {
     if (staged != nullptr) {  // we deleted a committed row: a replacement
       put(table, std::move(key), std::move(value));
@@ -244,6 +257,10 @@ Status TransactionManager::commit(Transaction& txn) {
 
 // Called with commit_mutex_ held.
 Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snapshot) {
+  // GC reclaims only under the commit mutex, so if the snapshot has not
+  // expired by now, everything step 3 compares with is still there.
+  if (txn.has_writes() && txn.snapshot_.expired()) return kExpiredCommit;
+
   // Every check is evaluated (ADR-0001 step 4) so that the outcome can be
   // classified: failures about keys this transaction inserted are collected
   // separately from all other failures.
@@ -354,6 +371,65 @@ void TransactionManager::install_and_publish(Transaction& txn) noexcept {
     }
   }
   snapshots_.publish(cts);  // visible before commit() returns
+}
+
+// --- Garbage collection --------------------------------------------------------
+
+GcStats TransactionManager::collect_garbage(const std::vector<VersionedTable*>& tables,
+                                            const GcLimits& limits, std::size_t keys_per_batch) {
+  GcStats stats;
+  // Only snapshots older than visible_ts at the start of this run are
+  // expired by the memory limit: the run stays bounded while writers keep
+  // committing, and readers that begin meanwhile are never expired by it.
+  const Timestamp started_at = snapshots_.visible_ts();
+  // Snapshot lag. A snapshot released meanwhile makes expire() return 0;
+  // the next oldest is looked at then. New snapshots are at visible_ts.
+  for (;;) {
+    const std::optional<Timestamp> oldest = snapshots_.oldest();
+    if (!oldest.has_value() || snapshots_.visible_ts() - *oldest <= limits.max_snapshot_lag) break;
+    stats.registrations_expired += snapshots_.expire(*oldest);
+  }
+
+  collect_pass(tables, keys_per_batch, stats);
+
+  // Memory held by old versions: expire the oldest snapshot until the
+  // versions left fit, or no snapshot older than `started_at` is left.
+  while (stats.old_version_bytes > limits.max_old_version_bytes) {
+    const std::optional<Timestamp> oldest = snapshots_.oldest();
+    if (!oldest.has_value() || *oldest >= started_at) break;
+    stats.registrations_expired += snapshots_.expire(*oldest);
+    collect_pass(tables, keys_per_batch, stats);
+  }
+  return stats;
+}
+
+void TransactionManager::collect_pass(const std::vector<VersionedTable*>& tables,
+                                      std::size_t keys_per_batch, GcStats& stats) {
+  // Computed under the registry mutex: no snapshot being taken is missed,
+  // and every snapshot taken later is at visible_ts >= horizon (INV-05).
+  const Timestamp horizon = snapshots_.horizon();
+  stats.horizon = horizon;
+  SQLITE_MT_TEST_POINT("transaction.transaction_manager.collect_garbage.horizon");
+  stats.old_version_bytes = 0;
+  for (VersionedTable* table : tables) {
+    std::optional<std::string> resume;
+    for (;;) {
+      VersionedTable::CollectBatch batch;
+      {
+        // No commit may be between prepare_install and install_prepared.
+        std::lock_guard<std::mutex> guard(commit_mutex_);
+        batch = table->collect(horizon, resume, keys_per_batch);
+      }
+      ++stats.batches;
+      stats.versions_freed += batch.versions_freed;
+      stats.bytes_freed += batch.bytes_freed;
+      if (!batch.more) break;
+      resume = std::move(batch.resume_key);
+      std::this_thread::yield();  // let waiting commits take the mutex
+      SQLITE_MT_TEST_POINT("transaction.transaction_manager.collect_garbage.between_batches");
+    }
+    stats.old_version_bytes += table->old_version_bytes();
+  }
 }
 
 }  // namespace sqlite_mt

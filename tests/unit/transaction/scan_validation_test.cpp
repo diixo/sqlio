@@ -41,7 +41,7 @@ std::vector<std::string> scan_all(Transaction& txn, VersionedTable& table, KeyRa
                                   std::size_t batch_size = 2) {
   std::vector<std::string> rows;
   for (int guard = 0; guard < 10000; ++guard) {
-    const VersionedTable::ScanBatch batch = txn.scan(table, range, batch_size);
+    const VersionedTable::ScanBatch batch = txn.scan(table, range, batch_size).value();
     for (const auto& row : batch.rows) rows.push_back(row.key + "=" + row.value);
     if (!batch.more) return rows;
     range = range.resume_after(batch.resume_key);
@@ -90,7 +90,7 @@ TEST(TransactionScanTest, LimitScanThenWriteCommits) {
   VersionedTable table;
   for (const char* key : {"a", "b", "c", "d"}) commit_put(manager, table, key, "1");
   auto txn = manager.begin();
-  const auto first = txn->scan(table, KeyRange::all(), 1);  // LIMIT 1: one batch only
+  const auto first = txn->scan(table, KeyRange::all(), 1).value();  // LIMIT 1: one batch only
   ASSERT_EQ(first.rows.size(), 1u);
   EXPECT_TRUE(first.more);
   txn->put(table, "a", "2");
@@ -202,7 +202,7 @@ TEST(TransactionScanAnomalyTest, AnEarlyStoppedScanCoversOnlyWhatItExamined) {
     VersionedTable table, other;
     for (const char* key : {"b", "d", "f", "h"}) commit_put(manager, table, key, "1");
     auto t1 = manager.begin();
-    const auto batch = t1->scan(table, KeyRange::all(), 2);  // b, d
+    const auto batch = t1->scan(table, KeyRange::all(), 2).value();  // b, d
     ASSERT_EQ(batch.rows.size(), 2u);
     ASSERT_TRUE(batch.more);
     t1->put(other, "log", "x");
@@ -257,7 +257,7 @@ TEST(TransactionScanAnomalyTest, AVisitLimitedBatchCoversTheTombstonesItExamined
       ASSERT_TRUE(manager.commit(*txn).ok());
     }
     auto t1 = manager.begin();
-    const auto batch = t1->scan(table, KeyRange::all(), 1);
+    const auto batch = t1->scan(table, KeyRange::all(), 1).value();
     ASSERT_EQ(batch.rows.size(), 1u);  // "a"
     ASSERT_TRUE(batch.more);
     ASSERT_GT(batch.resume_key, "k1100");  // the visit limit stopped it among the tombstones

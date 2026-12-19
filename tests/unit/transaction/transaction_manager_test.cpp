@@ -37,7 +37,7 @@ void seed(TransactionManager& manager, VersionedTable& table, const std::string&
 std::string read_committed(TransactionManager& manager, VersionedTable& table,
                            const std::string& key) {
   auto txn = manager.begin();
-  const Lookup lookup = txn->get(table, key);
+  const Lookup lookup = txn->get(table, key).value();
   EXPECT_TRUE(manager.commit(*txn).ok());
   return lookup.found ? lookup.value : "<absent>";
 }
@@ -59,7 +59,7 @@ TEST(TransactionManagerTest, CommittedWritesAreSeenByTheNextTransaction) {
 
   auto next = manager.begin();
   EXPECT_EQ(next->snapshot(), 1u);
-  EXPECT_EQ(next->get(table, "k").value, "v1");
+  EXPECT_EQ(next->get(table, "k").value().value, "v1");
 }
 
 TEST(TransactionManagerTest, ReadYourOwnWritesInsideATransaction) {
@@ -68,9 +68,9 @@ TEST(TransactionManagerTest, ReadYourOwnWritesInsideATransaction) {
   seed(manager, table, "k", "old");
   auto txn = manager.begin();
   txn->put(table, "k", "mine");
-  EXPECT_EQ(txn->get(table, "k").value, "mine");
+  EXPECT_EQ(txn->get(table, "k").value().value, "mine");
   txn->erase(table, "k");
-  EXPECT_FALSE(txn->get(table, "k").found);
+  EXPECT_FALSE(txn->get(table, "k").value().found);
   EXPECT_EQ(read_committed(manager, table, "k"), "old");  // others: unchanged
   ASSERT_TRUE(manager.commit(*txn).ok());
   EXPECT_EQ(read_committed(manager, table, "k"), "<absent>");
@@ -109,7 +109,7 @@ TEST(TransactionManagerTest, WritesToSeveralTablesBecomeVisibleTogether) {
   txn->put(audit, "log-1", "credit alice");
   ASSERT_TRUE(manager.commit(*txn).ok());
   auto reader = manager.begin();
-  EXPECT_EQ(reader->get(accounts, "alice").cts, reader->get(audit, "log-1").cts);
+  EXPECT_EQ(reader->get(accounts, "alice").value().cts, reader->get(audit, "log-1").value().cts);
 }
 
 TEST(TransactionManagerTest, AfterAConflictTheTransactionIsRolledBack) {
@@ -204,8 +204,8 @@ TEST(TransactionAnomalyTest, ACommitBecomesVisibleOnlyAfterEveryTableIsInstalled
     }
     require(parked.load(), "committer never parked between the two installs");
     auto txn = manager.begin();
-    require(txn->get(first, "a").value == "old", "first table already visible");
-    require(txn->get(second, "b").value == "old", "second table already visible");
+    require(txn->get(first, "a").value().value == "old", "first table already visible");
+    require(txn->get(second, "b").value().value == "old", "second table already visible");
     manager.rollback(*txn);
   });
   schedule.step(reader, "release the committer", [&] { release = true; });
@@ -248,11 +248,11 @@ TEST(TransactionAnomalyTest, LostUpdateAbortsTheSecondCommitter) {
   const auto b = schedule.actor("T2");
   schedule.step(a, "T1 begins and reads x", [&] {
     t1 = manager.begin();
-    require(t1->get(table, "x").value == "10", "T1 read");
+    require(t1->get(table, "x").value().value == "10", "T1 read");
   });
   schedule.step(b, "T2 begins and reads x", [&] {
     t2 = manager.begin();
-    require(t2->get(table, "x").value == "10", "T2 read");
+    require(t2->get(table, "x").value().value == "10", "T2 read");
   });
   schedule.step(a, "T1 writes x=11", [&] { t1->put(table, "x", "11"); });
   schedule.step(b, "T2 writes x=12", [&] { t2->put(table, "x", "12"); });
@@ -281,11 +281,11 @@ TEST(TransactionAnomalyTest, WriteSkewThroughPointReadsAbortsTheSecondCommitter)
   const auto b = schedule.actor("T2");
   schedule.step(a, "T1 reads x and y", [&] {
     t1 = manager.begin();
-    require(t1->get(table, "x").value == "on" && t1->get(table, "y").value == "on", "T1 read");
+    require(t1->get(table, "x").value().value == "on" && t1->get(table, "y").value().value == "on", "T1 read");
   });
   schedule.step(b, "T2 reads x and y", [&] {
     t2 = manager.begin();
-    require(t2->get(table, "x").value == "on" && t2->get(table, "y").value == "on", "T2 read");
+    require(t2->get(table, "x").value().value == "on" && t2->get(table, "y").value().value == "on", "T2 read");
   });
   schedule.step(a, "T1 takes x off", [&] { t1->put(table, "x", "off"); });
   schedule.step(b, "T2 takes y off", [&] { t2->put(table, "y", "off"); });
@@ -339,11 +339,11 @@ TEST(TransactionAnomalyTest, ReadOnlyTransactionKeepsItsSnapshotAndCommits) {
   const auto w = schedule.actor("writer");
   schedule.step(r, "reader begins and reads x", [&] {
     reader = manager.begin();
-    require(reader->get(table, "x").value == "old", "first read");
+    require(reader->get(table, "x").value().value == "old", "first read");
   });
   schedule.step(w, "writer commits x=new", [&] { seed(manager, table, "x", "new"); });
   schedule.step(r, "reader still sees old", [&] {
-    require(reader->get(table, "x").value == "old", "snapshot read");
+    require(reader->get(table, "x").value().value == "old", "snapshot read");
   });
   schedule.step(r, "reader commits", [&] { reader_commit = manager.commit(*reader); });
   ASSERT_EQ(schedule.run(5s), "");
@@ -365,7 +365,7 @@ TEST(TransactionAnomalyTest, AbsentReadConflictsOnlyIfTheKeyNowExists) {
     const auto b = schedule.actor("T2");
     schedule.step(a, "T1 sees k absent", [&] {
       t1 = manager.begin();
-      require(!t1->get(table, "k").found, "absent");
+      require(!t1->get(table, "k").value().found, "absent");
       t1->put(table, "other", "1");  // make T1 a writing transaction
     });
     schedule.step(b, "T2 changes k", [&] {
@@ -394,7 +394,7 @@ TEST(TransactionAnomalyTest, BlindWriteAfterAConcurrentCommitConflicts) {
   seed(manager, table, "k", "v0");
   auto t1 = manager.begin();
   t1->put(table, "k", "t1");
-  EXPECT_EQ(t1->get(table, "k").value, "t1");  // own write, not a read of shared state
+  EXPECT_EQ(t1->get(table, "k").value().value, "t1");  // own write, not a read of shared state
   seed(manager, table, "k", "t2");             // commits after T1's snapshot
   EXPECT_EQ(manager.commit(*t1).code(), StatusCode::kConflict);
   EXPECT_EQ(read_committed(manager, table, "k"), "t2");
@@ -406,7 +406,7 @@ TEST(TransactionAnomalyTest, DeleteThenReadOwnDeleteCommitsWithoutConflict) {
   seed(manager, table, "k", "v");
   auto txn = manager.begin();
   txn->erase(table, "k");
-  EXPECT_FALSE(txn->get(table, "k").found);  // from own writes: no (k, absent) entry
+  EXPECT_FALSE(txn->get(table, "k").value().found);  // from own writes: no (k, absent) entry
   EXPECT_TRUE(manager.commit(*txn).ok());
 }
 
@@ -426,7 +426,7 @@ TEST(TransactionConcurrencyTest, IncrementsWithRetryLoseNoUpdates) {
       for (int i = 0; i < 200; ++i) {
         for (int attempt = 0; attempt < 1000; ++attempt) {
           auto txn = manager.begin();
-          const int value = std::stoi(txn->get(table, key).value);
+          const int value = std::stoi(txn->get(table, key).value().value);
           txn->put(table, key, std::to_string(value + 1));
           const Status status = manager.commit(*txn);
           if (status.ok()) {

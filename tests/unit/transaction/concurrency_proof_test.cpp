@@ -202,7 +202,7 @@ TEST_P(DisjointWritersTest, OverlapInsideTheEngineAndAllCommit) {
       t_worker = i;
       const auto index = static_cast<std::size_t>(i);
       auto txn = manager.begin();
-      read_values[index] = txn->get(table, row_key(i)).value;
+      read_values[index] = txn->get(table, row_key(i)).value().value;
       const Status inserted = txn->insert(table, new_key(i), "inserted");
       if (!inserted.ok()) {
         commits[index] = inserted;
@@ -246,8 +246,8 @@ TEST_P(DisjointWritersTest, OverlapInsideTheEngineAndAllCommit) {
 
   auto reader = manager.begin();
   for (int i = 0; i < n; ++i) {
-    EXPECT_EQ(reader->get(table, row_key(i)).value, std::to_string(i + 1)) << "worker " << i;
-    EXPECT_TRUE(reader->get(table, new_key(i)).found) << "worker " << i;
+    EXPECT_EQ(reader->get(table, row_key(i)).value().value, std::to_string(i + 1)) << "worker " << i;
+    EXPECT_TRUE(reader->get(table, new_key(i)).value().found) << "worker " << i;
   }
 }
 
@@ -270,7 +270,7 @@ TEST_P(DisjointWritersTest, RepeatedDisjointTransactionsNeverConflict) {
     workers.emplace_back([&, i] {
       for (int round = 0; round < kRounds; ++round) {
         auto txn = manager.begin();
-        const int value = std::stoi(txn->get(table, row_key(i)).value);
+        const int value = std::stoi(txn->get(table, row_key(i)).value().value);
         const Status inserted =
             txn->insert(table, new_key(i) + "-" + std::to_string(round), "inserted");
         if (!inserted.ok()) {
@@ -288,7 +288,7 @@ TEST_P(DisjointWritersTest, RepeatedDisjointTransactionsNeverConflict) {
   EXPECT_EQ(failures.load(), 0);
   auto reader = manager.begin();
   for (int i = 0; i < n; ++i) {
-    EXPECT_EQ(reader->get(table, row_key(i)).value, std::to_string(kRounds)) << "worker " << i;
+    EXPECT_EQ(reader->get(table, row_key(i)).value().value, std::to_string(kRounds)) << "worker " << i;
   }
 }
 
