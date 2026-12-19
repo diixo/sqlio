@@ -22,13 +22,122 @@ constexpr Status kSnapshotTooOld(StatusCode::kSnapshotTooOld,
 constexpr Status kExpiredCommit(StatusCode::kSnapshotTooOld,
                                 "snapshot expired by the long-reader limit; "
                                 "transaction rolled back");
+constexpr Status kCursorClosed(StatusCode::kMisuse, "cursor is closed");
+constexpr Status kCursorRolledBack(StatusCode::kMisuse, "cursor's transaction was rolled back");
+constexpr std::size_t kExtensionBatchRows = 256;
 constexpr Status kLostInsertRace(StatusCode::kConstraint,
                                  "unique constraint violated: key inserted concurrently; "
                                  "transaction rolled back");
 
+// The part of `range` a batch covered: up to the last key examined
+// (inclusive, encoded as the exclusive bound key + '\0') if rows remain.
+KeyRange covered_part(const KeyRange& range, const VersionedTable::ScanBatch& batch) {
+  KeyRange covered = range;
+  if (batch.more) covered.end = batch.resume_key + std::string(1, '\0');
+  return covered;
+}
+
+// The staged writes whose keys lie in `range`.
+std::pair<StagedWrites::Map::const_iterator, StagedWrites::Map::const_iterator> writes_in(
+    const StagedWrites& writes, const KeyRange& range) {
+  const StagedWrites::Map& map = writes.entries();
+  auto first = !range.start.has_value() ? map.begin()
+               : range.start_inclusive  ? map.lower_bound(*range.start)
+                                        : map.upper_bound(*range.start);
+  auto last = range.end.has_value() ? map.lower_bound(*range.end) : map.end();
+  if (range.end.has_value() && first != map.end() && !(first->first < *range.end)) last = first;
+  return {first, last};
+}
+
+// Lays the staged writes in `covered` over the committed rows of a batch
+// (both sorted): own inserts and updates appear with CTS kNoTimestamp, own
+// deletes hide rows.
+std::vector<VersionedTable::Row> overlay(std::vector<VersionedTable::Row> committed,
+                                         const KeyRange& covered, const StagedWrites* own) {
+  if (own == nullptr || own->empty()) return committed;
+  std::vector<VersionedTable::Row> merged;
+  auto c = committed.begin();
+  auto [o, o_end] = writes_in(*own, covered);
+  while (c != committed.end() || o != o_end) {
+    const bool take_committed = o == o_end || (c != committed.end() && c->key < o->first);
+    if (take_committed) {
+      merged.push_back(std::move(*c++));
+      continue;
+    }
+    if (c != committed.end() && c->key == o->first) ++c;  // overridden by own write
+    if (o->second.has_value()) merged.push_back(VersionedTable::Row{o->first, *o->second, kNoTimestamp});
+    ++o;
+  }
+  return merged;
+}
+
 }  // namespace
 
 // --- Transaction ------------------------------------------------------------
+
+Transaction::~Transaction() {
+  for (Cursor* cursor : cursors_) cursor->end(Cursor::State::kAborted);  // implicit rollback
+}
+
+void Transaction::detach_cursor(Cursor* cursor) noexcept {
+  for (auto it = cursors_.begin(); it != cursors_.end(); ++it) {
+    if (*it == cursor) {
+      cursors_.erase(it);
+      return;
+    }
+  }
+}
+
+Result<std::unique_ptr<Cursor>> Transaction::open_cursor(VersionedTable& table, KeyRange range) {
+  check_active();
+  Result<Snapshot> registration = snapshot_.share();
+  if (!registration.ok()) return registration.status();
+  std::unique_ptr<Cursor> cursor(
+      new Cursor(this, &table, std::move(range), std::move(registration).value()));
+  cursors_.push_back(cursor.get());  // if this throws, ~Cursor finds nothing to detach
+  return Result<std::unique_ptr<Cursor>>(std::move(cursor));
+}
+
+Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
+  frozen.clear();
+  frozen.reserve(cursors_.size());
+  for (Cursor* cursor : cursors_) {
+    SQLITE_MT_TEST_POINT("transaction.transaction.extend_open_cursors");
+    // Read the unread range at the snapshot; scan() records each batch.
+    KeyRange range = cursor->remaining_;
+    bool expired = false;
+    for (;;) {
+      const Result<VersionedTable::ScanBatch> batch = scan(*cursor->table_, range, kExtensionBatchRows);
+      if (!batch.ok()) {
+        // Without writes the transaction still commits after expiry (its
+        // reads either succeeded or failed); only the cursor ends.
+        if (has_writes()) return kExpiredCommit;
+        expired = true;
+        break;
+      }
+      if (!batch.value().more) break;
+      range = range.resume_after(batch.value().resume_key);
+    }
+    if (expired) {
+      cursor->end(Cursor::State::kExpired);  // stays listed until finish()
+      frozen.emplace_back();
+      continue;
+    }
+    StagedWrites copy;
+    if (const StagedWrites* own = own_writes(cursor->table_)) {
+      auto [it, last] = writes_in(*own, cursor->remaining_);
+      for (; it != last; ++it) {
+        if (it->second.has_value()) {
+          copy.put(it->first, *it->second);
+        } else {
+          copy.erase(it->first);
+        }
+      }
+    }
+    frozen.push_back(std::move(copy));
+  }
+  return Status::Ok();
+}
 
 void Transaction::check_active() const {
   SQLITE_MT_CHECK(state_ == State::kActive, "transaction is not active");
@@ -66,39 +175,12 @@ Result<VersionedTable::ScanBatch> Transaction::scan(VersionedTable& table, const
       table.scan(range, snapshot(), max_rows, snapshot_.expiry_flag());
   if (committed.expired) return kSnapshotTooOld;
 
-  // The part of the range this batch covered: up to the last key examined
-  // (inclusive, encoded as the exclusive bound key + '\0') if rows remain.
-  KeyRange covered = range;
-  if (committed.more) covered.end = committed.resume_key + std::string(1, '\0');
-
+  const KeyRange covered = covered_part(range, committed);
   ScanEntry entry{&table, covered, {}};
   entry.visited.reserve(committed.rows.size());
   for (const auto& row : committed.rows) entry.visited.emplace_back(row.key, row.cts);
-
-  // Lay own writes in the covered part over the committed rows (both sorted).
-  std::vector<VersionedTable::Row> merged;
-  const StagedWrites* own = own_writes(&table);
-  auto c = committed.rows.begin();
-  StagedWrites::Map::const_iterator o, o_end;
-  if (own != nullptr) {
-    const StagedWrites::Map& writes = own->entries();
-    o = !covered.start.has_value() ? writes.begin()
-        : covered.start_inclusive  ? writes.lower_bound(*covered.start)
-                                   : writes.upper_bound(*covered.start);
-    o_end = covered.end.has_value() ? writes.lower_bound(*covered.end) : writes.end();
-  }
-  const bool has_own = own != nullptr;
-  while (c != committed.rows.end() || (has_own && o != o_end)) {
-    const bool take_committed =
-        !has_own || o == o_end || (c != committed.rows.end() && c->key < o->first);
-    if (take_committed) {
-      merged.push_back(*c++);
-      continue;
-    }
-    if (c != committed.rows.end() && c->key == o->first) ++c;  // overridden by own write
-    if (o->second.has_value()) merged.push_back(VersionedTable::Row{o->first, *o->second, kNoTimestamp});
-    ++o;
-  }
+  std::vector<VersionedTable::Row> merged =
+      overlay(std::move(committed.rows), covered, own_writes(&table));
 
   scans_.push_back(std::move(entry));
   committed.rows = std::move(merged);
@@ -213,7 +295,19 @@ std::unique_ptr<Transaction> TransactionManager::begin() {
   return std::unique_ptr<Transaction>(new Transaction(snapshots_.take()));
 }
 
-void TransactionManager::finish(Transaction& txn, Transaction::State state) {
+void TransactionManager::finish(Transaction& txn, Transaction::State state) noexcept {
+  // Open cursors outlive a commit (reading their snapshot and frozen copy)
+  // but not a rollback.
+  for (Cursor* cursor : txn.cursors_) {
+    if (cursor->state_ != Cursor::State::kAttached) continue;  // ended at commit (expired)
+    if (state == Transaction::State::kCommitted) {
+      cursor->txn_ = nullptr;
+      cursor->state_ = Cursor::State::kDetached;
+    } else {
+      cursor->end(Cursor::State::kAborted);
+    }
+  }
+  txn.cursors_.clear();
   txn.state_ = state;
   txn.reads_.clear();
   txn.scans_.clear();
@@ -238,8 +332,16 @@ Status TransactionManager::commit(Transaction& txn) {
   }
 
   const Timestamp snapshot = txn.snapshot();
+  // Open cursors: their unread ranges join the scan set, and each gets a
+  // copy of our writes in its range, used after commit (ADR-0001).
+  std::vector<StagedWrites> frozen;
   Status outcome = Status::Ok();
-  {
+  try {
+    outcome = txn.extend_open_cursors(frozen);
+  } catch (const std::bad_alloc&) {
+    outcome = kNoMemory;
+  }
+  if (outcome.ok()) {
     std::lock_guard<std::mutex> guard(commit_mutex_);
     // Validation and preparation allocate; running out of memory there is
     // harmless (nothing is installed yet). install_and_publish cannot throw.
@@ -247,6 +349,13 @@ Status TransactionManager::commit(Transaction& txn) {
       outcome = validate_and_install(txn, snapshot);
     } catch (const std::bad_alloc&) {
       outcome = kNoMemory;
+    }
+  }
+  if (outcome.ok()) {
+    for (std::size_t i = 0; i < frozen.size(); ++i) {
+      if (txn.cursors_[i]->state_ == Cursor::State::kAttached) {
+        txn.cursors_[i]->frozen_ = std::move(frozen[i]);
+      }
     }
   }
   // Freeing the read and write sets happens outside the critical section.
@@ -430,6 +539,61 @@ void TransactionManager::collect_pass(const std::vector<VersionedTable*>& tables
     }
     stats.old_version_bytes += table->old_version_bytes();
   }
+}
+
+// --- Cursor ------------------------------------------------------------------
+
+Cursor::~Cursor() { close(); }
+
+void Cursor::close() noexcept {
+  if (state_ == State::kAttached) txn_->detach_cursor(this);
+  end(State::kClosed);
+}
+
+void Cursor::end(State state) noexcept {
+  state_ = state;
+  txn_ = nullptr;
+  registration_.release();
+  frozen_.clear();  // cannot allocate (unlike assigning a new map)
+}
+
+void Cursor::advance(const VersionedTable::ScanBatch& batch) {
+  if (batch.more) {
+    remaining_ = remaining_.resume_after(batch.resume_key);
+    return;
+  }
+  if (state_ == State::kAttached) txn_->detach_cursor(this);
+  end(State::kExhausted);  // releases the registration
+}
+
+Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
+  switch (state_) {
+    case State::kExhausted:
+      return VersionedTable::ScanBatch();
+    case State::kClosed:
+      return kCursorClosed;
+    case State::kAborted:
+      return kCursorRolledBack;
+    case State::kExpired:
+      return kSnapshotTooOld;
+    case State::kAttached: {
+      Result<VersionedTable::ScanBatch> batch = txn_->scan(*table_, remaining_, max_rows);
+      if (batch.ok()) advance(batch.value());
+      return batch;
+    }
+    case State::kDetached:
+      break;
+  }
+  // After commit: the snapshot overlaid with the frozen copy of our writes.
+  VersionedTable::ScanBatch batch = table_->scan(remaining_, registration_.timestamp(), max_rows,
+                                                 registration_.expiry_flag());
+  if (batch.expired) {
+    end(State::kExpired);  // frees the frozen copy; later calls fail the same way
+    return kSnapshotTooOld;
+  }
+  batch.rows = overlay(std::move(batch.rows), covered_part(remaining_, batch), &frozen_);
+  advance(batch);
+  return batch;
 }
 
 }  // namespace sqlite_mt

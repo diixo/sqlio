@@ -41,6 +41,7 @@ class StagedWrites {
   const Map& entries() const { return writes_; }
   std::size_t size() const { return writes_.size(); }
   bool empty() const { return writes_.empty(); }
+  void clear() noexcept { writes_.clear(); }
   Map::const_iterator begin() const { return writes_.begin(); }
   Map::const_iterator end() const { return writes_.end(); }
 

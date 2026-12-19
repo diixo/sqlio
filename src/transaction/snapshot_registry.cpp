@@ -42,6 +42,11 @@ void Snapshot::release() noexcept {
   }
 }
 
+Result<Snapshot> Snapshot::share() const {
+  SQLITE_MT_CHECK(registry_ != nullptr, "sharing a snapshot that is not registered here");
+  return registry_->share(*this);
+}
+
 SnapshotRegistry::~SnapshotRegistry() {
   std::lock_guard<std::mutex> guard(mutex_);
   SQLITE_MT_CHECK(handles_ == 0, "snapshot registry destroyed while snapshots are active");

@@ -17,10 +17,12 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sqlite_mt {
 
+class Cursor;
 class TransactionManager;
 
 // One transaction (ADR-0001 "Execution"). It reads from its snapshot,
@@ -35,6 +37,9 @@ class Transaction {
  public:
   Transaction(const Transaction&) = delete;
   Transaction& operator=(const Transaction&) = delete;
+  // Destroying an active transaction rolls it back implicitly; its open
+  // cursors then fail with kMisuse.
+  ~Transaction();
 
   Timestamp snapshot() const noexcept { return snapshot_.timestamp(); }
   bool active() const noexcept { return state_ == State::kActive; }
@@ -98,7 +103,12 @@ class Transaction {
   Result<VersionedTable::ScanBatch> scan(VersionedTable& table, const KeyRange& range,
                                          std::size_t max_rows);
 
+  // Opens a cursor over `range` (ADR-0001 "Statements and cursors"); see
+  // Cursor. kSnapshotTooOld if the snapshot has expired.
+  Result<std::unique_ptr<Cursor>> open_cursor(VersionedTable& table, KeyRange range);
+
  private:
+  friend class Cursor;
   friend class TransactionManager;
   enum class State { kActive, kCommitted, kAborted };
 
@@ -136,9 +146,79 @@ class Transaction {
   std::map<VersionedTable*, StagedWrites> writes_;
   // Keys written by insert() (and not deleted since), per table.
   std::map<VersionedTable*, std::set<std::string, std::less<>>> inserts_;
+  // Open cursors still reading through this transaction (not exhausted,
+  // closed or destroyed).
+  std::vector<Cursor*> cursors_;
+  void detach_cursor(Cursor* cursor) noexcept;
+  // Commit of a validated transaction: every open cursor's unread range is
+  // read at the snapshot and recorded in the scan set (so step 2 validates
+  // it), and a copy of this transaction's writes in that range is made for
+  // each cursor, in the order of cursors_.
+  Status extend_open_cursors(std::vector<StagedWrites>& frozen);
   bool inserted(const VersionedTable* table, std::string_view key) const;
   Status insert_key(VersionedTable& table, std::string key, std::string value,
                     bool record_existing);
+};
+
+// An open range scan of a transaction: a statement or cursor (roadmap
+// M2-8b, ADR-0001 "Statements and cursors"). It holds its own registration
+// of the transaction's snapshot until it is exhausted or closed, so it may
+// keep reading after the transaction commits (Python's sqlite3 allows
+// conn.commit() before cur.fetchall()).
+//
+// While the transaction is active, next() reads through Transaction::scan:
+// own writes are overlaid and every batch is recorded for validation. When
+// a validated transaction (one with writes, or one that observed newer
+// state) commits, the cursor's unread range joins the scan set, so a
+// concurrent change to rows it has not read yet makes the commit conflict,
+// and the cursor keeps a frozen copy of the transaction's writes in that
+// range. After commit it reads its snapshot overlaid with that copy, which
+// is the state at the transaction's commit point, own writes included. A
+// cursor of a read-only transaction simply keeps reading its snapshot.
+//
+// If the transaction rolls back (explicitly, by a failed commit or by being
+// destroyed while active), next() fails with kMisuse; so it does after
+// close(). An expired snapshot gives kSnapshotTooOld; after commit the
+// cursor then ends and frees its frozen copy (the copy is not counted by
+// the GC memory limit, and lives until then). An expired cursor of a
+// transaction without writes does not fail that transaction's commit: it
+// is ended instead, since a read-only transaction still commits after
+// expiry. Used by one thread at
+// a time; while its transaction is active, by the transaction's thread. It
+// must not outlive its table or its TransactionManager; it may outlive its
+// transaction.
+class Cursor {
+ public:
+  Cursor(const Cursor&) = delete;
+  Cursor& operator=(const Cursor&) = delete;
+  ~Cursor();
+
+  // The next batch, as Transaction::scan describes. Once the range is
+  // exhausted the registration is released and further calls return an
+  // empty batch with `more` false.
+  Result<VersionedTable::ScanBatch> next(std::size_t max_rows);
+
+  bool exhausted() const noexcept { return state_ == State::kExhausted; }
+  // Releases the registration; harmless when repeated.
+  void close() noexcept;
+
+ private:
+  friend class Transaction;
+  friend class TransactionManager;
+  enum class State { kAttached, kDetached, kExhausted, kClosed, kAborted, kExpired };
+
+  Cursor(Transaction* txn, VersionedTable* table, KeyRange range, Snapshot registration)
+      : txn_(txn), table_(table), remaining_(std::move(range)),
+        registration_(std::move(registration)) {}
+  void advance(const VersionedTable::ScanBatch& batch);
+  void end(State state) noexcept;
+
+  State state_ = State::kAttached;
+  Transaction* txn_;  // while attached
+  VersionedTable* table_;
+  KeyRange remaining_;
+  Snapshot registration_;
+  StagedWrites frozen_;  // after commit: own writes in the unread range
 };
 
 // Begins and commits transactions (roadmap M2-3, ADR-0001). Thread-safe.
@@ -237,7 +317,7 @@ class TransactionManager {
                           std::size_t keys_per_batch = 256);
 
  private:
-  void finish(Transaction& txn, Transaction::State state);
+  void finish(Transaction& txn, Transaction::State state) noexcept;
   Status validate_and_install(Transaction& txn, Timestamp snapshot);
   static bool scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
   void install_and_publish(Transaction& txn) noexcept;

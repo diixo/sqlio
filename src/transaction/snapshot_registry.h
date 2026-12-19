@@ -55,6 +55,8 @@ class Snapshot {
     return group_ == nullptr ? nullptr : &group_->expired;
   }
   void release() noexcept;
+  // Another registration of the same snapshot (SnapshotRegistry::share).
+  Result<Snapshot> share() const;
 
  private:
   friend class SnapshotRegistry;
