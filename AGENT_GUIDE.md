@@ -64,4 +64,6 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request:
 
 - Use the `gh` CLI for pull requests, CI status and logs (`gh run watch`, `gh run view --log-failed`). Unauthenticated API calls are limited to 60 per hour, which polling CI exhausts quickly.
 - On CI failures, Linux and macOS jobs also report the first errors as annotations (`tools/ci-annotate.sh`).
+- If the CI workflow cancels in-progress runs on a new push (`concurrency: cancel-in-progress`), do not push to a branch, main included, while a run you need as evidence is still going: the push cancels it, and the commit it was checking then has no complete CI result.
+- Delete a branch, remote or local, only after its merge succeeded and you have checked it: push main, fetch, and confirm that `origin/main` contains the branch's commits (`git merge-base --is-ancestor <branch> origin/main`, or after a rebase, that `git diff <branch> origin/main` shows only the commits main gained). Run the delete as its own step, never chained after the merge or push, so a failed merge cannot delete the only remote copy.
 - The command safety hook also inspects commit messages passed on the command line; a message that mentions a destructive command is blocked. Write such messages to a file and commit with `git commit -F <file>`.
