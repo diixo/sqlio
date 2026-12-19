@@ -9,6 +9,7 @@ add_executable(sqlite_mt_unit_tests
   storage/ordered_table_test.cpp
   property/ordered_table_property_test.cpp
   vfs/memory_vfs_test.cpp
+  vfs/os_vfs_test.cpp
   support/interleaving_test.cpp
   core/test_points_test.cpp
   storage/versioned_table_test.cpp

@@ -61,10 +61,9 @@ class MemoryVfs final : public Vfs {
   Result<bool> exists(const std::string& path) override;  // not counted, no faults
   Status remove(const std::string& path) override;
   Status sync_directory(const std::string& path) override;
-  Result<std::unique_ptr<FileLock>> lock_exclusive(const std::string& path) override;
 
   // Simulates power loss and process death: unsynced contents and name
-  // changes survive according to `mode` (and `seed` for kRandom), all locks
+  // changes survive according to `mode` (and `seed` for kRandom), all file locks
   // are released, and every File handle opened before the crash fails with
   // kIoError from then on.
   void crash(CrashMode mode = CrashMode::kLoseUnsynced, std::uint64_t seed = 0);

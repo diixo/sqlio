@@ -14,8 +14,8 @@ namespace sqlite_mt {
 
 // Platform abstraction for files (docs/architecture.md §1, ADR-0002). All
 // persistence goes through these interfaces, so tests can replace the real
-// file system with MemoryVfs and inject crashes and I/O failures. The real
-// Windows and POSIX implementations arrive with M3.
+// file system with MemoryVfs and inject crashes and I/O failures; OsVfs
+// (vfs/os_vfs.h) is the real one for Windows and POSIX.
 //
 // Durability contract, which every implementation must honour and every
 // caller must assume:
@@ -34,6 +34,24 @@ namespace sqlite_mt {
 //
 // Errors: a missing file is kNotFound; other failures are kIoError,
 // kLimitExceeded, kNoMemory or kMisuse as documented per call.
+
+// Identifies a file itself, not a path to it: two handles of one file
+// (through any path, link or alias) have equal ids (architecture "Engine and
+// threads": one engine per file identity).
+struct FileId {
+  std::uint64_t device = 0;  // volume serial or st_dev
+  std::uint64_t high = 0;    // file id (Windows 128-bit id: high half)
+  std::uint64_t low = 0;     // file id (low half) or st_ino
+  friend bool operator==(const FileId& a, const FileId& b) noexcept {
+    return a.device == b.device && a.high == b.high && a.low == b.low;
+  }
+  friend bool operator!=(const FileId& a, const FileId& b) noexcept { return !(a == b); }
+  friend bool operator<(const FileId& a, const FileId& b) noexcept {
+    if (a.device != b.device) return a.device < b.device;
+    if (a.high != b.high) return a.high < b.high;
+    return a.low < b.low;
+  }
+};
 
 struct OpenOptions {
   bool create = false;     // create the file if it does not exist
@@ -59,14 +77,28 @@ class File {
 
   // Sets the size, cutting off or zero-filling the end.
   virtual Status truncate(std::uint64_t size) = 0;
+
+  // Takes SQLite's exclusive lock on this file (docs/file_format/spec.md
+  // §11; FR-DUR-06, FR-FMT-04): byte-range locks on SQLite's pending byte,
+  // reserved byte and shared range, so no other handle, in this process or
+  // another, can take it, and a SQLite process opening the file gets
+  // SQLITE_BUSY. Fails at once with kBusyTimeout if another handle holds
+  // any of those locks (waiting is the engine's job). Held until unlock(),
+  // the handle's destruction, or the death of the process. Taking it again
+  // while held does nothing.
+  virtual Status lock_exclusive() = 0;
+  virtual void unlock() noexcept = 0;
+
+  virtual Result<FileId> identity() = 0;
 };
 
-// Exclusive ownership of a path between processes (FR-DUR-06). Released
-// when the object is destroyed, or by the OS when the owning process dies.
-class FileLock {
- public:
-  virtual ~FileLock() = default;
-};
+// SQLite's lock bytes (spec §11): the pending byte at 1 GiB, the reserved
+// byte after it, and the shared range of 510 bytes after that. Pages never
+// start in this range: SQLite leaves the page that contains it unused.
+inline constexpr std::uint64_t kPendingByte = 0x40000000;
+inline constexpr std::uint64_t kReservedByte = kPendingByte + 1;
+inline constexpr std::uint64_t kSharedFirst = kPendingByte + 2;
+inline constexpr std::uint64_t kSharedSize = 510;
 
 class Vfs {
  public:
@@ -83,9 +115,6 @@ class Vfs {
   // `path` durable (on POSIX: fsync of that directory).
   virtual Status sync_directory(const std::string& path) = 0;
 
-  // Fails at once with kBusyTimeout if another owner holds the lock. Waiting
-  // up to the configured timeout is the engine's job (architecture §7).
-  virtual Result<std::unique_ptr<FileLock>> lock_exclusive(const std::string& path) = 0;
 };
 
 }  // namespace sqlite_mt

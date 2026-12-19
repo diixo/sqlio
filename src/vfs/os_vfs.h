@@ -1,0 +1,52 @@
+#ifndef SQLITE_MT_VFS_OS_VFS_H
+#define SQLITE_MT_VFS_OS_VFS_H
+
+#include "vfs/vfs.h"
+
+#include <memory>
+#include <string>
+
+namespace sqlite_mt {
+
+// The real file system (roadmap M3-5; docs/file_format/spec.md §11-12;
+// architecture §7). Paths are UTF-8. Thread-safe; a File may be used from
+// several threads for reads and writes at different offsets.
+//
+// Platform notes:
+// - Windows: CreateFileW without handle inheritance; positional ReadFile /
+//   WriteFile; sync is FlushFileBuffers; locks are LockFileEx on SQLite's
+//   lock bytes (per handle). sync_directory does nothing: NTFS journals
+//   name changes, and SQLite does not sync directories on Windows either.
+// - POSIX: open with O_CLOEXEC; pread / pwrite; sync is fcntl(F_FULLFSYNC)
+//   on macOS and fsync elsewhere; sync_directory fsyncs the directory.
+//   Locks are open-file-description locks (F_OFD_SETLK) where available
+//   (Linux), so they conflict with every other open of the file, also in
+//   this process, and with SQLite's fcntl locks. Without them (macOS) they
+//   are classic fcntl locks, which belong to the process: they still keep
+//   out other processes, but not other handles in this process, and closing
+//   any descriptor of the file drops them. The engine therefore opens each
+//   database file once per process (one engine per file identity).
+// - After fork(), a handle opened by the parent fails with kMisuse in the
+//   child, and its destructor does no I/O (FR-DUR-06).
+// - remove() of a file that has an open handle from this OsVfs is kMisuse.
+class OsVfs final : public Vfs {
+ public:
+  OsVfs();
+  ~OsVfs() override;
+  OsVfs(const OsVfs&) = delete;
+  OsVfs& operator=(const OsVfs&) = delete;
+
+  Result<std::unique_ptr<File>> open(const std::string& path, OpenOptions options) override;
+  Result<bool> exists(const std::string& path) override;
+  Status remove(const std::string& path) override;
+  Status sync_directory(const std::string& path) override;
+
+  struct State;  // shared with the File objects
+
+ private:
+  std::shared_ptr<State> state_;
+};
+
+}  // namespace sqlite_mt
+
+#endif  // SQLITE_MT_VFS_OS_VFS_H

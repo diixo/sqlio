@@ -16,7 +16,9 @@ add_library(sqlite_mt
   transaction/connection.cpp
   transaction/snapshot_registry.cpp
   transaction/transaction_manager.cpp
-  vfs/memory_vfs.cpp)
+  vfs/memory_vfs.cpp
+  vfs/os_vfs_posix.cpp
+  vfs/os_vfs_windows.cpp)
 add_library(sqlite_mt::sqlite_mt ALIAS sqlite_mt)
 
 # Public headers live in include/; internal headers under src/ are included

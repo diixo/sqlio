@@ -288,8 +288,8 @@ TEST(MemoryVfsFaultTest, SizeAndLockCanFail) {
   EXPECT_EQ(file->size().status().code(), StatusCode::kIoError);
   EXPECT_TRUE(file->size().ok());
   vfs.fail_operation(VfsOp::kLock, 1, Status(StatusCode::kIoError, "lock failed (injected)"));
-  EXPECT_EQ(vfs.lock_exclusive("db.lock").status().code(), StatusCode::kIoError);
-  EXPECT_TRUE(vfs.lock_exclusive("db.lock").ok());
+  EXPECT_EQ(file->lock_exclusive().code(), StatusCode::kIoError);
+  EXPECT_TRUE(file->lock_exclusive().ok());
 }
 
 TEST(MemoryVfsFaultDeathTest, TwoFaultsForTheSameOperationAbort) {
@@ -439,27 +439,47 @@ TEST(MemoryVfsCrashModeTest, RandomSometimesKeepsAnUnsyncedName) {
   EXPECT_TRUE(kept && lost);
 }
 
-// --- Exclusive ownership lock (FR-DUR-06) ------------------------------------------
+// --- Exclusive lock on a file (FR-DUR-06, spec §11) --------------------------------
 
-TEST(MemoryVfsLockTest, SecondOwnerIsRejectedUntilRelease) {
+TEST(MemoryVfsLockTest, SecondHandleIsRejectedUntilRelease) {
   MemoryVfs vfs;
-  Result<std::unique_ptr<FileLock>> first = vfs.lock_exclusive("db.lock");
-  ASSERT_TRUE(first.ok());
-  EXPECT_EQ(vfs.lock_exclusive("db.lock").status().code(), StatusCode::kBusyTimeout);
-  EXPECT_TRUE(vfs.lock_exclusive("other.lock").ok());
-  first.value().reset();  // release
-  EXPECT_TRUE(vfs.lock_exclusive("db.lock").ok());
+  auto first = open_or_die(vfs, "db");
+  auto second = open_or_die(vfs, "db");
+  auto other = open_or_die(vfs, "other");
+  ASSERT_TRUE(first->lock_exclusive().ok());
+  EXPECT_TRUE(first->lock_exclusive().ok());  // again: harmless
+  EXPECT_EQ(second->lock_exclusive().code(), StatusCode::kBusyTimeout);
+  EXPECT_TRUE(other->lock_exclusive().ok());
+  first->unlock();
+  EXPECT_TRUE(second->lock_exclusive().ok());
+  second.reset();  // destroying the handle releases it
+  EXPECT_TRUE(first->lock_exclusive().ok());
 }
 
-TEST(MemoryVfsLockTest, CrashReleasesLocksAndStaleLockCannotReleaseANewOwner) {
+TEST(MemoryVfsLockTest, CrashReleasesLocksAndStaleHandleCannotReleaseANewOwner) {
   MemoryVfs vfs;
-  std::unique_ptr<FileLock> stale = std::move(vfs.lock_exclusive("db.lock")).value();
+  auto stale = open_or_die(vfs, "db");
+  ASSERT_TRUE(stale->lock_exclusive().ok());
+  ASSERT_TRUE(stale->sync().ok());
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
   vfs.crash();  // the owning process died; the OS releases its locks
-  std::unique_ptr<FileLock> fresh = std::move(vfs.lock_exclusive("db.lock")).value();
+  auto fresh = open_or_die(vfs, "db");
+  ASSERT_TRUE(fresh->lock_exclusive().ok());
+  EXPECT_EQ(stale->lock_exclusive().code(), StatusCode::kIoError);  // stale handle
   stale.reset();  // must not release the new owner's lock
-  EXPECT_EQ(vfs.lock_exclusive("db.lock").status().code(), StatusCode::kBusyTimeout);
+  auto third = open_or_die(vfs, "db");
+  EXPECT_EQ(third->lock_exclusive().code(), StatusCode::kBusyTimeout);
   fresh.reset();
-  EXPECT_TRUE(vfs.lock_exclusive("db.lock").ok());
+  EXPECT_TRUE(third->lock_exclusive().ok());
+}
+
+TEST(MemoryVfsLockTest, IdentityFollowsTheFileNotTheHandle) {
+  MemoryVfs vfs;
+  auto a = open_or_die(vfs, "db");
+  auto b = open_or_die(vfs, "db");
+  auto c = open_or_die(vfs, "other");
+  EXPECT_EQ(a->identity().value(), b->identity().value());
+  EXPECT_NE(a->identity().value(), c->identity().value());
 }
 
 // --- Thread safety (run under TSan in CI) ------------------------------------------

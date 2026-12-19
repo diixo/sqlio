@@ -25,11 +25,12 @@ constexpr Status kStaleHandle(StatusCode::kIoError, "file handle invalidated by 
 constexpr Status kReadOnly(StatusCode::kMisuse, "file opened read-only");
 constexpr Status kFileOpen(StatusCode::kMisuse, "cannot remove an open file");
 constexpr Status kTooLarge(StatusCode::kLimitExceeded, "file offset or size out of range");
-constexpr Status kLocked(StatusCode::kBusyTimeout, "path is locked by another owner");
+constexpr Status kLocked(StatusCode::kBusyTimeout, "file is locked by another handle");
 constexpr Status kTorn(StatusCode::kIoError, "torn write (injected)");
 constexpr Status kOutOfMemory(StatusCode::kNoMemory, "out of memory in MemoryVfs");
 
 struct FileData {
+  std::uint64_t id = 0;  // identity, unique per created file
   std::vector<std::uint8_t> current;
   std::vector<std::uint8_t> durable;
   std::size_t open_handles = 0;
@@ -72,8 +73,9 @@ struct MemoryVfs::State {
   std::mutex mutex;
   Names names;          // current
   Names durable_names;  // as of the last sync_directory of each directory
-  std::map<std::string, std::uint64_t> locks;  // path -> lock token
+  std::map<std::uint64_t, std::uint64_t> locks;  // file id -> lock token
   std::uint64_t next_lock_token = 1;
+  std::uint64_t next_file_id = 1;
   std::uint64_t generation = 0;  // incremented by crash()
   std::array<std::uint64_t, kOpCount> counts{};
   std::array<std::vector<Fault>, kOpCount> faults;
@@ -117,8 +119,34 @@ class MemoryFile final : public File {
 
   ~MemoryFile() override {
     std::lock_guard<std::mutex> guard(state_->mutex);
+    release_lock();
     // After a crash the handle no longer counts as open.
     if (state_->generation == generation_ && data_->open_handles > 0) --data_->open_handles;
+  }
+
+  Status lock_exclusive() override {
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    const auto fault = state_->next(VfsOp::kLock);
+    if (state_->generation != generation_) return kStaleHandle;
+    if (fault) return fault->status;
+    if (lock_token_ != 0) return Status::Ok();  // already held
+    if (state_->locks.count(data_->id) > 0) return kLocked;
+    lock_token_ = state_->next_lock_token++;
+    state_->locks.emplace(data_->id, lock_token_);
+    return Status::Ok();
+  }
+
+  void unlock() noexcept override {
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    release_lock();
+  }
+
+  Result<FileId> identity() override {
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    if (state_->generation != generation_) return kStaleHandle;
+    FileId id;
+    id.low = data_->id;
+    return id;
   }
 
   Result<std::size_t> read_at(std::uint64_t offset, std::uint8_t* buffer,
@@ -199,29 +227,20 @@ class MemoryFile final : public File {
   }
 
  private:
+  // Called with the mutex held. Releases only if this handle still owns the
+  // lock: after a crash the file may be locked by a new handle.
+  void release_lock() noexcept {
+    if (lock_token_ == 0) return;
+    const auto it = state_->locks.find(data_->id);
+    if (it != state_->locks.end() && it->second == lock_token_) state_->locks.erase(it);
+    lock_token_ = 0;
+  }
+
   std::shared_ptr<State> state_;
   std::shared_ptr<FileData> data_;
   bool read_only_;
   std::uint64_t generation_;
-};
-
-class MemoryFileLock final : public FileLock {
- public:
-  MemoryFileLock(std::shared_ptr<State> state, std::string path, std::uint64_t token)
-      : state_(std::move(state)), path_(std::move(path)), token_(token) {}
-
-  ~MemoryFileLock() override {
-    std::lock_guard<std::mutex> guard(state_->mutex);
-    // Release only if this lock still owns the path: after a crash the path
-    // may belong to a new owner with a different token.
-    const auto it = state_->locks.find(path_);
-    if (it != state_->locks.end() && it->second == token_) state_->locks.erase(it);
-  }
-
- private:
-  std::shared_ptr<State> state_;
-  std::string path_;
-  std::uint64_t token_;
+  std::uint64_t lock_token_ = 0;  // 0: not locked
 };
 
 }  // namespace
@@ -236,7 +255,9 @@ Result<std::unique_ptr<File>> MemoryVfs::open(const std::string& path, OpenOptio
     auto it = state_->names.find(path);
     if (it == state_->names.end()) {
       if (!options.create) return kNotFound;
-      it = state_->names.emplace(path, std::make_shared<FileData>()).first;
+      auto data = std::make_shared<FileData>();
+      data->id = state_->next_file_id++;
+      it = state_->names.emplace(path, std::move(data)).first;
     }
     auto file = std::make_unique<MemoryFile>(state_, it->second, options.read_only,
                                              state_->generation);
@@ -274,15 +295,6 @@ Status MemoryVfs::sync_directory(const std::string& path) {
     if (directory_of(entry.first) == directory) state_->durable_names.insert(entry);
   }
   return Status::Ok();
-}
-
-Result<std::unique_ptr<FileLock>> MemoryVfs::lock_exclusive(const std::string& path) {
-  std::lock_guard<std::mutex> guard(state_->mutex);
-  if (auto fault = state_->next(VfsOp::kLock)) return fault->status;
-  if (state_->locks.count(path) > 0) return kLocked;
-  const std::uint64_t token = state_->next_lock_token++;
-  state_->locks.emplace(path, token);
-  return std::unique_ptr<FileLock>(std::make_unique<MemoryFileLock>(state_, path, token));
 }
 
 void MemoryVfs::crash(CrashMode mode, std::uint64_t seed) {
