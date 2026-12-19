@@ -1,6 +1,7 @@
 #ifndef SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
 #define SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
 
+#include "core/metrics.h"
 #include "core/result.h"
 #include "core/status.h"
 #include "storage/staged_writes.h"
@@ -135,12 +136,19 @@ class Transaction {
     std::vector<std::pair<std::string, Timestamp>> visited;
   };
 
-  explicit Transaction(Snapshot snapshot) : snapshot_(std::move(snapshot)) {}
+  Transaction(Snapshot snapshot, Metrics* metrics)
+      : snapshot_(std::move(snapshot)), metrics_(metrics) {}
+  Status too_old() const;  // counts and returns kSnapshotTooOld
+  // scan() without counting an expiry (for the commit-time extension, whose
+  // failure is counted as the commit's outcome).
+  Result<VersionedTable::ScanBatch> scan_uncounted(VersionedTable& table, const KeyRange& range,
+                                                   std::size_t max_rows);
   const StagedWrites* own_writes(const VersionedTable* table) const;
   bool has_writes() const;
   void check_active() const;
 
   Snapshot snapshot_;
+  Metrics* metrics_;
   State state_ = State::kActive;
   Timestamp commit_ts_ = kNoTimestamp;
   Timestamp serialized_at_ = kNoTimestamp;
@@ -215,9 +223,10 @@ class Cursor {
   friend class TransactionManager;
   enum class State { kAttached, kDetached, kExhausted, kClosed, kAborted, kExpired };
 
-  Cursor(Transaction* txn, VersionedTable* table, KeyRange range, Snapshot registration)
+  Cursor(Transaction* txn, VersionedTable* table, KeyRange range, Snapshot registration,
+         Metrics* metrics)
       : txn_(txn), table_(table), remaining_(std::move(range)),
-        registration_(std::move(registration)) {}
+        registration_(std::move(registration)), metrics_(metrics) {}
   void advance(const VersionedTable::ScanBatch& batch);
   void end(State state) noexcept;
 
@@ -227,6 +236,7 @@ class Cursor {
   KeyRange remaining_;
   Snapshot registration_;
   StagedWrites frozen_;  // after commit: own writes in the unread range
+  Metrics* metrics_;
 };
 
 // Begins and commits transactions (roadmap M2-3, ADR-0001). Thread-safe.
@@ -313,6 +323,13 @@ class TransactionManager {
 
   Timestamp visible_ts() const { return snapshots_.visible_ts(); }
   SnapshotRegistry& snapshots() { return snapshots_; }
+  // Counters of this manager's transactions, garbage collection and the
+  // connections using it (NFR-OBS-01).
+  Metrics& metrics() noexcept { return metrics_; }
+  const Metrics& metrics() const noexcept { return metrics_; }
+  // How many commits the oldest active snapshot is behind visible_ts (0
+  // without snapshots): the age the long-reader lag limit applies to.
+  Timestamp oldest_snapshot_lag() const;
 
   // One garbage collection run over `tables`: expire snapshots over the
   // lag limit, reclaim at the horizon min(active snapshots, visible_ts),
@@ -332,6 +349,7 @@ class TransactionManager {
   void collect_pass(const std::vector<VersionedTable*>& tables, std::size_t keys_per_batch,
                     GcStats& stats);
 
+  Metrics metrics_;  // before snapshots_: transactions may count until the end
   SnapshotRegistry snapshots_;
   std::mutex commit_mutex_;
   Timestamp commit_counter_ = kNoTimestamp;  // guarded by commit_mutex_

@@ -135,4 +135,4 @@ On open, the engine takes an exclusive OS lock on a lock file next to the databa
 
 ## 8. Observability
 
-Counters from M2: transactions begun/committed/aborted by reason, validation time, commit critical-section hold time, read/scan set sizes, version chain lengths, oldest active snapshot age. Exposed through the C ABI as a key/value snapshot and later through Python.
+Counters from M2 (`core/metrics.h`, owned by the `TransactionManager`; roadmap M2-11): transactions begun, read-write and read-only commits, rollbacks, failed commits by reason (`CONFLICT`, `CONSTRAINT`, `NO_MEMORY`, `SNAPSHOT_TOO_OLD`), reads failed with `SNAPSHOT_TOO_OLD`, autocommit retries, interrupts, busy timeouts, GC runs, versions reclaimed, registrations expired, total commit critical-section hold time (which contains validation), and read- and scan-set entries validated; the oldest active snapshot's age (in commits) is a gauge, `oldest_snapshot_lag()`, and GC reports the bytes held by old versions. Version chain length distributions and timing histograms come with the benchmarks (M7). Exposed through the C ABI as a key/value snapshot by name and later through Python.

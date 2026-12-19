@@ -4,6 +4,7 @@ add_library(sqlite_mt
   core/crc32c.cpp
   core/latch.cpp
   core/limits.cpp
+  core/metrics.cpp
   core/status.cpp
   core/test_points.cpp
   core/version.cpp

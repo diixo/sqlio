@@ -126,6 +126,7 @@ Status Connection::rollback() {
 
 void Connection::after_failure(const Status& status) {
   if (status.code() != StatusCode::kInterrupted) return;
+  manager_.metrics().add(Counter::kInterrupts);
   interrupted_.store(false, std::memory_order_relaxed);
   if (txn_ != nullptr) {
     manager_.rollback(*txn_);
@@ -163,8 +164,11 @@ Status Connection::execute_autocommit(const Body& body) {
 
     // Retry: first let the conflicting commit become visible, so the new
     // snapshot sees it, then back off. Both count against the timeout.
-    if (!manager_.snapshots().wait_visible(txn->conflict_timestamp(), deadline)) return kTimedOut;
-    if (deadline - std::chrono::steady_clock::now() <= pause) return kTimedOut;
+    if (!manager_.snapshots().wait_visible(txn->conflict_timestamp(), deadline) ||
+        deadline - std::chrono::steady_clock::now() <= pause) {
+      manager_.metrics().add(Counter::kBusyTimeouts);
+      return kTimedOut;
+    }
     std::this_thread::sleep_for(pause);
     pause = std::min(pause * 2, options_.max_backoff);
     const Status interrupted = context.check_interrupt();
@@ -172,6 +176,7 @@ Status Connection::execute_autocommit(const Body& body) {
       after_failure(interrupted);
       return interrupted;
     }
+    manager_.metrics().add(Counter::kAutocommitRetries);
   }
 }
 

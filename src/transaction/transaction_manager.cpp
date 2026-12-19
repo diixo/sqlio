@@ -4,6 +4,8 @@
 #include "core/test_points.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <new>
 #include <optional>
 #include <thread>
@@ -76,7 +78,8 @@ std::vector<VersionedTable::Row> overlay(std::vector<VersionedTable::Row> commit
 // --- Transaction ------------------------------------------------------------
 
 Transaction::~Transaction() {
-  for (Cursor* cursor : cursors_) cursor->end(Cursor::State::kAborted);  // implicit rollback
+  if (state_ == State::kActive) metrics_->add(Counter::kRollbacks);  // implicit rollback
+  for (Cursor* cursor : cursors_) cursor->end(Cursor::State::kAborted);
 }
 
 void Transaction::detach_cursor(Cursor* cursor) noexcept {
@@ -91,9 +94,12 @@ void Transaction::detach_cursor(Cursor* cursor) noexcept {
 Result<std::unique_ptr<Cursor>> Transaction::open_cursor(VersionedTable& table, KeyRange range) {
   check_active();
   Result<Snapshot> registration = snapshot_.share();
-  if (!registration.ok()) return registration.status();
+  if (!registration.ok()) {
+    if (registration.status().code() == StatusCode::kSnapshotTooOld) return too_old();
+    return registration.status();
+  }
   std::unique_ptr<Cursor> cursor(
-      new Cursor(this, &table, std::move(range), std::move(registration).value()));
+      new Cursor(this, &table, std::move(range), std::move(registration).value(), metrics_));
   cursors_.push_back(cursor.get());  // if this throws, ~Cursor finds nothing to detach
   return Result<std::unique_ptr<Cursor>>(std::move(cursor));
 }
@@ -107,7 +113,8 @@ Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
     KeyRange range = cursor->remaining_;
     bool expired = false;
     for (;;) {
-      const Result<VersionedTable::ScanBatch> batch = scan(*cursor->table_, range, kExtensionBatchRows);
+      const Result<VersionedTable::ScanBatch> batch =
+          scan_uncounted(*cursor->table_, range, kExtensionBatchRows);
       if (!batch.ok()) {
         // Without writes the transaction still commits after expiry (its
         // reads either succeeded or failed); only the cursor ends.
@@ -139,6 +146,11 @@ Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
   return Status::Ok();
 }
 
+Status Transaction::too_old() const {
+  metrics_->add(Counter::kReadsTooOld);
+  return kSnapshotTooOld;
+}
+
 void Transaction::check_active() const {
   SQLITE_MT_CHECK(state_ == State::kActive, "transaction is not active");
 }
@@ -156,7 +168,7 @@ Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
   const auto staged = writes_.find(&table);
   Lookup lookup = staged == writes_.end() ? table.get(key, snapshot(), expired)
                                           : table.get(key, snapshot(), staged->second, expired);
-  if (lookup.expired) return kSnapshotTooOld;
+  if (lookup.expired) return too_old();
   if (!lookup.from_own_writes) {
     reads_.push_back(ReadEntry{&table, std::string(key), lookup.found, lookup.cts});
   }
@@ -170,6 +182,14 @@ const StagedWrites* Transaction::own_writes(const VersionedTable* table) const {
 
 Result<VersionedTable::ScanBatch> Transaction::scan(VersionedTable& table, const KeyRange& range,
                                                     std::size_t max_rows) {
+  Result<VersionedTable::ScanBatch> batch = scan_uncounted(table, range, max_rows);
+  if (!batch.ok()) return too_old();  // the only failure
+  return batch;
+}
+
+Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& table,
+                                                              const KeyRange& range,
+                                                              std::size_t max_rows) {
   check_active();
   VersionedTable::ScanBatch committed =
       table.scan(range, snapshot(), max_rows, snapshot_.expiry_flag());
@@ -226,7 +246,7 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   if (staged != nullptr && staged->has_value()) return kKeyExists;  // our own live row
 
   const Lookup at_snapshot = table.get(key, snapshot(), snapshot_.expiry_flag());
-  if (at_snapshot.expired) return kSnapshotTooOld;
+  if (at_snapshot.expired) return too_old();
   if (at_snapshot.found) {
     if (staged != nullptr) {  // we deleted a committed row: a replacement
       put(table, std::move(key), std::move(value));
@@ -292,7 +312,9 @@ Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid,
 
 std::unique_ptr<Transaction> TransactionManager::begin() {
   // The snapshot is visible_ts, taken and registered atomically.
-  return std::unique_ptr<Transaction>(new Transaction(snapshots_.take()));
+  std::unique_ptr<Transaction> txn(new Transaction(snapshots_.take(), &metrics_));
+  metrics_.add(Counter::kTransactionsBegun);
+  return txn;
 }
 
 void TransactionManager::finish(Transaction& txn, Transaction::State state) noexcept {
@@ -320,6 +342,7 @@ void TransactionManager::rollback(Transaction& txn) {
   if (txn.state_ == Transaction::State::kAborted) return;  // e.g. after a failed commit
   SQLITE_MT_CHECK(txn.state_ == Transaction::State::kActive, "rollback after commit");
   finish(txn, Transaction::State::kAborted);
+  metrics_.add(Counter::kRollbacks);
 }
 
 Status TransactionManager::commit(Transaction& txn) {
@@ -327,6 +350,7 @@ Status TransactionManager::commit(Transaction& txn) {
   if (!txn.has_writes() && !txn.observed_beyond_snapshot_) {
     txn.serialized_at_ = txn.snapshot();
     finish(txn, Transaction::State::kCommitted);  // serialized at its snapshot
+    metrics_.add(Counter::kReadOnlyCommits);
     SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");
     return Status::Ok();
   }
@@ -343,6 +367,7 @@ Status TransactionManager::commit(Transaction& txn) {
   }
   if (outcome.ok()) {
     std::lock_guard<std::mutex> guard(commit_mutex_);
+    const auto entered = std::chrono::steady_clock::now();
     // Validation and preparation allocate; running out of memory there is
     // harmless (nothing is installed yet). install_and_publish cannot throw.
     try {
@@ -350,6 +375,10 @@ Status TransactionManager::commit(Transaction& txn) {
     } catch (const std::bad_alloc&) {
       outcome = kNoMemory;
     }
+    metrics_.add(Counter::kCommitCriticalSectionNanos,
+                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - entered)
+                                                .count()));
   }
   if (outcome.ok()) {
     for (std::size_t i = 0; i < frozen.size(); ++i) {
@@ -360,6 +389,17 @@ Status TransactionManager::commit(Transaction& txn) {
   }
   // Freeing the read and write sets happens outside the critical section.
   finish(txn, outcome.ok() ? Transaction::State::kCommitted : Transaction::State::kAborted);
+  switch (outcome.code()) {
+    case StatusCode::kOk:
+      metrics_.add(txn.commit_ts_ != kNoTimestamp ? Counter::kReadWriteCommits
+                                                  : Counter::kReadOnlyCommits);
+      break;
+    case StatusCode::kConflict: metrics_.add(Counter::kConflicts); break;
+    case StatusCode::kConstraint: metrics_.add(Counter::kConstraintFailures); break;
+    case StatusCode::kSnapshotTooOld: metrics_.add(Counter::kCommitsTooOld); break;
+    case StatusCode::kNoMemory: metrics_.add(Counter::kCommitsOutOfMemory); break;
+    default: break;
+  }
   SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");  // published if ok
   return outcome;
 }
@@ -382,6 +422,9 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
       other_failure = true;
     }
   };
+
+  metrics_.add(Counter::kReadSetEntriesValidated, txn.reads_.size());
+  metrics_.add(Counter::kScanSetEntriesValidated, txn.scans_.size());
 
   // Step 1: every read of shared state is still current.
   for (const Transaction::ReadEntry& read : txn.reads_) {
@@ -485,6 +528,12 @@ void TransactionManager::install_and_publish(Transaction& txn) noexcept {
 
 // --- Garbage collection --------------------------------------------------------
 
+Timestamp TransactionManager::oldest_snapshot_lag() const {
+  const std::optional<Timestamp> oldest = snapshots_.oldest();
+  const Timestamp visible = snapshots_.visible_ts();
+  return oldest.has_value() && *oldest < visible ? visible - *oldest : 0;
+}
+
 GcStats TransactionManager::collect_garbage(const std::vector<VersionedTable*>& tables,
                                             const GcLimits& limits, std::size_t keys_per_batch) {
   GcStats stats;
@@ -510,6 +559,9 @@ GcStats TransactionManager::collect_garbage(const std::vector<VersionedTable*>& 
     stats.registrations_expired += snapshots_.expire(*oldest);
     collect_pass(tables, keys_per_batch, stats);
   }
+  metrics_.add(Counter::kGcRuns);
+  metrics_.add(Counter::kVersionsReclaimed, stats.versions_freed);
+  metrics_.add(Counter::kRegistrationsExpired, stats.registrations_expired);
   return stats;
 }
 
@@ -576,6 +628,7 @@ Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
     case State::kAborted:
       return kCursorRolledBack;
     case State::kExpired:
+      metrics_->add(Counter::kReadsTooOld);
       return kSnapshotTooOld;
     case State::kAttached: {
       Result<VersionedTable::ScanBatch> batch = txn_->scan(*table_, remaining_, max_rows);
@@ -590,6 +643,7 @@ Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
                                                  registration_.expiry_flag());
   if (batch.expired) {
     end(State::kExpired);  // frees the frozen copy; later calls fail the same way
+    metrics_->add(Counter::kReadsTooOld);
     return kSnapshotTooOld;
   }
   batch.rows = overlay(std::move(batch.rows), covered_part(remaining_, batch), &frozen_);
