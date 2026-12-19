@@ -8,6 +8,7 @@
 #include <sqlite3.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -68,7 +69,7 @@ class OracleDb {
   }
   OracleDb(const OracleDb&) = delete;
   OracleDb& operator=(const OracleDb&) = delete;
-  ~OracleDb() { sqlite3_close(db_); }
+  ~OracleDb() { sqlite3_close_v2(db_); }
 
   void exec(const std::string& sql) {
     char* error = nullptr;
@@ -79,25 +80,32 @@ class OracleDb {
     }
   }
 
-  // Every row of the result as text (NULL becomes "NULL").
+  // Every row of the result of one statement, as text (NULL becomes
+  // "NULL"). `sql` must be exactly one statement (use exec() for several).
   std::vector<std::vector<std::string>> query(const std::string& sql) {
-    sqlite3_stmt* statement = nullptr;
-    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+    sqlite3_stmt* raw = nullptr;
+    const char* tail = nullptr;
+    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &raw, &tail) != SQLITE_OK) {
       throw std::runtime_error("prepare(" + sql + "): " + sqlite3_errmsg(db_));
+    }
+    const Statement statement(raw);  // finalized however this function ends
+    if (raw == nullptr) throw std::runtime_error("query(" + sql + "): no statement");
+    for (const char* rest = tail; rest != nullptr && *rest != '\0'; ++rest) {
+      if (std::isspace(static_cast<unsigned char>(*rest)) == 0 && *rest != ';') {
+        throw std::runtime_error("query(" + sql + "): more than one statement");
+      }
     }
     std::vector<std::vector<std::string>> rows;
     int step;
-    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+    while ((step = sqlite3_step(raw)) == SQLITE_ROW) {
       std::vector<std::string> row;
-      for (int i = 0; i < sqlite3_column_count(statement); ++i) {
-        const unsigned char* text = sqlite3_column_text(statement, i);
+      for (int i = 0; i < sqlite3_column_count(raw); ++i) {
+        const unsigned char* text = sqlite3_column_text(raw, i);
         row.emplace_back(text != nullptr ? reinterpret_cast<const char*>(text) : "NULL");
       }
       rows.push_back(std::move(row));
     }
-    const std::string message = sqlite3_errmsg(db_);
-    sqlite3_finalize(statement);
-    if (step != SQLITE_DONE) throw std::runtime_error("step(" + sql + "): " + message);
+    if (step != SQLITE_DONE) throw std::runtime_error("step(" + sql + "): " + sqlite3_errmsg(db_));
     return rows;
   }
 
@@ -112,8 +120,25 @@ class OracleDb {
   }
 
  private:
+  struct Statement {
+    explicit Statement(sqlite3_stmt* s) noexcept : statement(s) {}
+    Statement(const Statement&) = delete;
+    Statement& operator=(const Statement&) = delete;
+    ~Statement() { sqlite3_finalize(statement); }  // harmless on nullptr
+    sqlite3_stmt* statement;
+  };
   sqlite3* db_ = nullptr;
 };
+
+// Overwrites bytes of a file in place (to build corrupt files in tests).
+inline void overwrite_file(const std::string& path, std::size_t offset,
+                           const std::vector<unsigned char>& bytes) {
+  std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+  if (!file) throw std::runtime_error("cannot open " + path);
+  file.seekp(static_cast<std::streamoff>(offset));
+  file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  if (!file) throw std::runtime_error("cannot write " + path);
+}
 
 // The bytes of a file, for checking headers and pages directly.
 inline std::vector<unsigned char> read_file(const std::string& path) {

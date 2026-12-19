@@ -82,6 +82,41 @@ TEST(SqliteOracleTest, ErrorsCarrySqlitesMessage) {
   }
 }
 
+// The oracle's integrity check must reject a damaged file: M3 relies on it
+// to judge the files sqlite-mt writes.
+TEST(SqliteOracleTest, IntegrityCheckReportsADamagedFile) {
+  TempDir dir;
+  const std::string path = dir.file("damaged.db");
+  {
+    OracleDb db(path);
+    db.exec("PRAGMA page_size=4096; CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);"
+            "CREATE INDEX t_b ON t(b);"
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)"
+            " INSERT INTO t SELECT i, printf('row %05d', i) FROM n;");
+    ASSERT_EQ(db.integrity_check(), "ok");
+  }
+  ASSERT_GE(test_support::read_file(path).size(), 4u * 4096);
+  // Swap the index's entries for garbage keys in the middle of a later page.
+  test_support::overwrite_file(path, 3 * 4096 + 2048, std::vector<unsigned char>(64, 0x5A));
+  OracleDb db(path);
+  std::string result;
+  try {
+    result = db.integrity_check();
+  } catch (const std::runtime_error& error) {
+    result = error.what();  // "database disk image is malformed" also counts
+  }
+  EXPECT_NE(result, "ok");
+  EXPECT_FALSE(result.empty());
+}
+
+TEST(SqliteOracleTest, QueryTakesExactlyOneStatement) {
+  TempDir dir;
+  OracleDb db(dir.file("one.db"));
+  EXPECT_THROW((void)db.query("SELECT 1; SELECT 2"), std::runtime_error);
+  EXPECT_THROW((void)db.query("  -- nothing"), std::runtime_error);
+  EXPECT_EQ(db.query("SELECT 1;  "), (std::vector<std::vector<std::string>>{{"1"}}));
+}
+
 TEST(SqliteOracleTest, TempDirIsRemoved) {
   std::filesystem::path path;
   {
