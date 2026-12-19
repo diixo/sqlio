@@ -68,7 +68,7 @@ A database created by sqlite-mt is always read-write for sqlite-mt and a valid d
 
 - A record is a header followed by the column values. The header starts with its own size (varint, including itself), then one serial type (varint) per column.
 - **Serial types:** 0 NULL; 1, 2, 3, 4, 5, 6 signed big-endian integers of 1, 2, 3, 4, 6 and 8 bytes; 7 an IEEE 754 double, big-endian; 8 the integer 0 and 9 the integer 1 (schema format 4 only); 10, 11 reserved → `CORRUPT`; N ≥ 12 even a BLOB of (N − 12)/2 bytes; N ≥ 13 odd a text of (N − 13)/2 bytes in the database encoding.
-- **Writing:** an integer uses the smallest serial type that holds it (with 8 and 9 for 0 and 1 in format 4 files, as SQLite writes them); a real is stored as type 7.
+- **Writing:** an integer uses the smallest serial type that holds it (with 8 and 9 for 0 and 1 in format 4 files, as SQLite writes them); a real is stored as type 7, except NaN, which SQLite stores as NULL, and so does sqlite-mt. Reading type 7 with NaN bits gives NULL, as in SQLite.
 - **Reading:** SQLite may store a REAL value without a fractional part as an integer when the column has REAL affinity (an optimisation it documents); the value is still a REAL. Converting it back is part of affinity handling in M4; M3 returns the stored serial type.
 - A record with fewer values than the table has columns is valid: the missing trailing columns take their default (`ALTER TABLE ADD COLUMN`); M4 handles defaults.
 - **Varints** are SQLite's: 1 to 9 bytes, big-endian groups of 7 bits with the high bit as a continuation flag, and the ninth byte contributes all 8 bits. This differs from the LEB128 varints in `core/bytes.h`; M3-4 adds SQLite's as a separate codec.

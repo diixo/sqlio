@@ -10,6 +10,7 @@ add_library(sqlite_mt
   core/version.cpp
   storage/ordered_table.cpp
   storage/rowid.cpp
+  format/sqlite_codec.cpp
   scheduler/thread_pool.cpp
   storage/versioned_table.cpp
   transaction/connection.cpp

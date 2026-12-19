@@ -16,3 +16,4 @@ function(sqlite_mt_add_fuzzer name source)
 endfunction()
 
 sqlite_mt_add_fuzzer(byte_reader_fuzz byte_reader_fuzz.cpp)
+sqlite_mt_add_fuzzer(sqlite_record_fuzz sqlite_record_fuzz.cpp)
