@@ -1,6 +1,6 @@
 # ADR-0002: Storage progression — in-memory ordered store first, paged MVCC B+Tree with redo-only WAL next
 
-**Status:** Accepted (2026-12-18, project owner, M0 review). The M3 parts must be re-confirmed, with a file format spec, before persistence coding starts. **Requirements:** FR-TX-02, FR-DUR-01…07. **Spec:** §6.
+**Status:** Accepted (2026-12-18, project owner, M0 review). The M3 parts must be re-confirmed, with a file format spec, before persistence coding starts. The on-disk format is now SQLite format 3 with SQLite's WAL format ([ADR-0007](0007-sqlite-format-3-compatibility.md), 2026-12-19); the storage design below (latest version on disk, old versions in memory, redo-only WAL with page images) is unchanged and fits that format. **Requirements:** FR-TX-02, FR-DUR-01…07. **Spec:** §6.
 
 ## Context
 
@@ -24,7 +24,7 @@ The specification asks for a simple correct ordered key-value engine first, then
 - **M1:** an in-memory ordered key-value map per table (`std::map` behind a short reader/writer latch), plus a trivially simple reference model used by property tests. No persistence.
 - **M2:** add version chains per key in memory (newest first, each with its commit timestamp or tombstone), as ADR-0001 needs.
 - **M3:** option 2 — the B+Tree pages on disk hold the latest committed version; old versions needed by active snapshots stay in an in-memory version store. Redo-only WAL with no-steal. Torn pages are handled with full-page images in the WAL for the first change of each page after a checkpoint. Page size 4 KiB, to be confirmed by measurement before the format is frozen.
-- **Before M3 coding:** write `docs/file_format/spec.md` (header, byte order, page types, checksums, WAL framing, commit records, checkpoint protocol, version policy) and get owner approval (spec §13).
+- **Before M3 coding:** write `docs/file_format/spec.md` and get owner approval (spec §13). Since ADR-0007 it describes the supported subset of SQLite format 3 and SQLite's WAL format as implemented (header, page types, cells and records, overflow, freelist, WAL frames and checksums, commit frames, checkpoint, hot-journal rollback, locking), not an own format.
 
 ## Consequences
 

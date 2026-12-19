@@ -24,7 +24,7 @@ These come straight from the specification. Changing any of them needs an ADR an
 | CON-05 | Must not use stock SQLite as the runtime storage or transaction engine. SQLite may be linked into separate test and import tools as a reference. | §1, §7 |
 | CON-06 | Default mode is serializable for committed transactions, not just snapshot isolation. | §5.3 |
 | CON-07 | Default released mode is durable. Relaxed durability only as an explicit, separately labelled mode. | §6.2 |
-| CON-08 | Own, versioned, platform-neutral file format. Never open a SQLite file for writing as if it were ours. | §1.1, §6.1 |
+| CON-08 | The database file is SQLite format 3 and the journal is SQLite's WAL format ([ADR-0007](adr/0007-sqlite-format-3-compatibility.md), owner decision 2026-12-19, replacing "own format"). A file using anything outside the supported subset is opened read-only, never written. | §1.1, §6.1 |
 | CON-09 | No C++ exceptions or STL types cross the C ABI. | §8.1 |
 | CON-10 | Never claim production readiness, full SQL compatibility, thread safety or a speedup before the matching gate passes with evidence. | §2, §11 |
 | CON-11 | Work in milestones; do not start the next one until the previous gate passes or the owner records a waiver. | §12 |
@@ -59,6 +59,17 @@ These come straight from the specification. Changing any of them needs an ADR an
 | FR-DUR-06 | Only one process can open a database for writing; a second process is rejected. Stale ownership is recovered after a crash. `fork()` invalidates inherited handles. | M3 |
 | FR-DUR-07 | The same closed, checkpointed file is readable on all supported OS/CPU combinations. | M3, M9 |
 | FR-DUR-08 | Shared multi-process access to one database. | M8 |
+
+### File format compatibility with SQLite 3 ([ADR-0007](adr/0007-sqlite-format-3-compatibility.md))
+
+| ID | Requirement | Milestone |
+|---|---|---|
+| FR-FMT-01 | Databases created by SQLite 3 open in sqlite-mt and read back identically. | M3 (storage), M4 (tables via schema) |
+| FR-FMT-02 | Files written by sqlite-mt are valid SQLite 3 databases: they pass SQLite's `PRAGMA integrity_check` and read back identically in SQLite. | M3, M4 |
+| FR-FMT-03 | The WAL is in SQLite's format, so after a crash SQLite and sqlite-mt recover the same committed state; a hot rollback journal left by SQLite is rolled back on open. | M3 |
+| FR-FMT-04 | While sqlite-mt has a file open it holds SQLite's file locks, so a SQLite process gets `SQLITE_BUSY` instead of opening it. Simultaneous access with SQLite processes: M8. | M3 |
+| FR-FMT-05 | A file with content outside the supported subset (listed in the compatibility matrix) opens read-only; writes fail with `UNSUPPORTED`. | M3, M4 |
+| FR-FMT-06 | Bytes on disk follow SQLite exactly: record serial types, number encoding, collation order of index keys (BINARY, NOCASE, RTRIM). | M3, M4 |
 
 ### SQL (§7)
 
@@ -110,4 +121,4 @@ Each item has a proposed resolution; the owner confirms or changes it in the M0 
 
 ## 6. Out of scope until a later gate
 
-Full SQLite C ABI, SQLite on-disk compatibility, complete SQLite grammar, distributed or networked storage, lock-free requirements, GPU acceleration, FTS5/R*Tree, multi-process write access before M8, intra-query parallelism before M7.
+Full SQLite C ABI, the SQLite 2 file format, simultaneous access with SQLite processes to one file before M8, writing files that use features outside the supported subset, complete SQLite grammar, distributed or networked storage, lock-free requirements, GPU acceleration, FTS5/R*Tree, multi-process write access before M8, intra-query parallelism before M7.

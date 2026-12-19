@@ -53,17 +53,38 @@ Goal: prove the central requirement before persistence: disjoint writers execute
 
 **Gate M2:** concurrent disjoint writes proven (M2-6); conflict, phantom and write-skew tests and the history checker pass; TSan clean.
 
+## M3 — Durable storage in SQLite format 3
+
+Goal: committed transactions survive crashes, on files that SQLite 3 can open and that SQLite 3 created ([ADR-0007](adr/0007-sqlite-format-3-compatibility.md)). Refined from the M3 row below on 2026-12-19, approved by the owner.
+
+| ID | Task | Depends on | Accept | Requirements |
+|---|---|---|---|---|
+| M3-1 | Stable table ids instead of addresses in the commit lock order and validation (candidate: the SQLite root page number) | M2 | Commit order of tables no longer depends on addresses; existing concurrency and history tests pass | FR-TX-02, INV-02 |
+| M3-2 | `docs/file_format/spec.md`: the supported subset of SQLite format 3 and SQLite's WAL format, with references to the sqlite.org documents; **owner approval before any persistence code** | ADR-0007 | Owner approves the spec; unsupported content and the read-only rule are listed | CON-08, FR-FMT-01…06 |
+| M3-3 | Test oracle: a pinned SQLite 3 amalgamation (public domain), test-only, fetched with a verified hash; helpers that create and inspect databases in tests | M3-2 | A test creates a database with SQLite and reads its header back; `dependencies.md` lists it as tests only | FR-FMT-01, FR-FMT-02, NFR-DEP-01 |
+| M3-4 | SQLite codecs: big-endian integers, SQLite varints, record format and serial types; fuzz targets | M3-2, M3-3 | Byte-for-byte agreement with records SQLite writes; every boundary case; fuzzing in CI | FR-FMT-06, FR-DUR-05 |
+| M3-5 | Real VFS for Windows and POSIX: positional I/O, sync, SQLite's locking protocol, file identity, non-inheritable handles, `fork` detection | M1-7 | A SQLite process gets `SQLITE_BUSY` on a file we hold; a second sqlite-mt process is rejected; fault injection still available | FR-FMT-04, FR-DUR-06 |
+| M3-6 | Pager: header validation, page size, bounded page cache, freelist; detection of unsupported content (encoding, auto-vacuum, reserved bytes, ...) that makes a file read-only | M3-4, M3-5 | Files from SQLite open; corrupt headers fail with `CORRUPT`; unsupported content opens read-only | FR-FMT-05, FR-DUR-05 |
+| M3-7 | Reading table and index B-trees, including overflow pages | M3-6 | Content of databases created by SQLite (several page sizes, overflow records, indexes) reads back identically | FR-FMT-01 |
+| M3-8 | Writing B-trees: insert, delete, page split and merge, freelist, overflow chains | M3-7 | Files written by sqlite-mt pass SQLite's `PRAGMA integrity_check` and read back identically in SQLite; property tests against the reference model | FR-FMT-02, FR-FMT-06 |
+| M3-9 | WAL in SQLite's format: frames, salts, checksums, commit frames, group commit inside the commit critical section; acknowledge a commit only after sync | M3-8 | WAL files are accepted by SQLite; a commit is acknowledged only after its frames are durable | FR-DUR-01, FR-FMT-03 |
+| M3-10 | Recovery: WAL replay on open, SQLite hot-journal rollback, crash and fault-injection tests | M3-9 | After a crash at any injected point, sqlite-mt and SQLite recover the same committed state; no partial or lost acknowledged commits | FR-DUR-02, FR-DUR-03, FR-FMT-03 |
+| M3-11 | Checkpoint and WAL restart, keeping what open snapshots need | M3-10 | Checkpoint under concurrent readers and writers; WAL restarts with new salts; the file reads correctly in SQLite after a checkpoint | FR-DUR-04 |
+| M3-12 | Integration: tables backed by B-trees (latest version on disk, older versions in memory), commits through the WAL, rowid counters from `max(rowid)` and `sqlite_sequence`, restart tests | M3-1, M3-11 | M2 concurrency and history tests pass on durable tables; data survives restart; the autocommit wait for visibility is tested through `Connection` | FR-TX-02, FR-DUR-01…04, FR-FMT-01…03 |
+
+**Gate M3:** crash and fault injection pass with no partial or lost acknowledged commits; a second process and SQLite processes are rejected while the file is open; files round-trip with SQLite (`PRAGMA integrity_check`), and SQLite recovers our WAL after a crash.
+
 ## M3–M9 (refined later)
 
 | Milestone | First tasks | Gate (spec §12) |
 |---|---|---|
-| M3 Durable storage | Stable table ids (transactions order tables by address today; WAL records and the ADR-0001 lock order need a stable order); file format spec + owner approval; real VFS (Windows, POSIX); page codec; B+Tree; WAL framing and group commit; recovery; checkpoint; process lock | Crash/fault injection passes; no partial commits or lost acknowledged commits; second process rejected |
-| M4 SQL MVP | Catalog; lexer/parser/AST; binder with affinity; planner; iterator executor; C ABI; differential test tool | Differential tests for the supported subset; transactional SQL concurrency tests |
+| M3 Durable storage | Stable table ids (transactions order tables by address today; WAL records and the ADR-0001 lock order need a stable order); spec of the supported SQLite format 3 subset and WAL format + owner approval (ADR-0007); real VFS (Windows, POSIX) with SQLite's locking protocol; page and record codec (SQLite format 3); table and index B-trees; WAL in SQLite's format with group commit; recovery, including SQLite hot-journal rollback; checkpoint; pinned SQLite as a test oracle | Crash/fault injection passes; no partial commits or lost acknowledged commits; second process and SQLite processes rejected; files round-trip with SQLite (`PRAGMA integrity_check`), and SQLite recovers our WAL after a crash |
+| M4 SQL MVP | Catalog read from `sqlite_schema` (schema of existing SQLite files); lexer/parser/AST; binder with affinity; planner; iterator executor; C ABI; differential test tool | Differential tests for the supported subset; transactional SQL concurrency tests |
 | M5 Python driver | Limited-API module; DB-API layer; GIL tests; wheels in CI (scikit-build-core and cibuildwheel, published to GitHub Releases, ADR-0006); CLI | Python concurrency and lifetime tests; clean installs |
 | M6 Django | SQL expansion; indexes, constraints, savepoints, ALTER strategy; backend; migrate and ORM suites | Django suite passes for 5.2 LTS, single process |
 | M7 Scaling | Benchmarks vs SQLite WAL; latch sharding; group-commit tuning; parallel operators | Fair benchmarks published; no correctness regression |
 | M8 Multi-process | Shared-memory or file-based coordination design (ADR), cross-process WAL and visibility | Multi-process histories, crash/restart, multi-worker Django |
-| M9 Release candidate | Import/export from SQLite, backup, integrity check, hardening, release artifacts | Published support matrix, reproducible builds, owner approval |
+| M9 Release candidate | Backup, integrity check, hardening, release artifacts (no import/export tool: SQLite files are used directly, ADR-0007) | Published support matrix, reproducible builds, owner approval |
 
 ## Main risks
 
@@ -101,6 +122,7 @@ Every requirement maps to tasks above; [`progress.md`](progress.md) adds the tes
 | FR-DUR-06 | M1-7, M3 |
 | FR-DUR-01…04, 07 | M3 |
 | FR-DUR-08 | M8 |
+| FR-FMT-01…06 | M3 (storage, WAL, locks, recovery), M4 (tables through the schema); ADR-0007 |
 | FR-SQL-*, FR-API-* | M4 (FR-SQL-03: M6) |
 | FR-PY-* | M5 |
 | FR-DJ-01 | M6 |

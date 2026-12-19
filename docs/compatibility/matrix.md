@@ -29,8 +29,9 @@
 |---|---|---|---|
 | Concurrent writers | One writer at a time | Many; conflicts detected at commit | Product goal |
 | Commit of an explicit transaction | Fails only on I/O, constraints, busy | May also fail with a conflict error; the caller retries. A lost uniqueness race is a constraint error | ADR-0001 |
-| Rowid allocation | `max+1`, may reuse; `AUTOINCREMENT` never reuses, gaps only in some failure cases | Never reused (persisted counter), gaps after rollback; explicit rowids advance the counter | Requirements §5 item 3 |
-| File format | SQLite format 3 | Own format; logical import/export tool | CON-08 |
+| Rowid allocation | `max+1`, may reuse; `AUTOINCREMENT` never reuses, gaps only in some failure cases | Per-table counter outside validation, so concurrent inserts do not conflict; gaps after rollback; explicit rowids advance the counter. After the file is opened the counter starts at `max(rowid)+1` (`sqlite_sequence` for `AUTOINCREMENT`), as in SQLite, because the format has no place for it | Requirements §5 item 3, ADR-0007 |
+| File format | SQLite format 3 | SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written; our files open in SQLite. Content outside the supported subset (see below as it grows: triggers, `WITHOUT ROWID`, virtual tables, expression and partial indexes, UTF-16, auto-vacuum, reserved bytes) opens read-only. Not yet implemented (M3) | CON-08, ADR-0007 |
+| Same file used by SQLite and sqlite-mt | Many SQLite processes share a file | One engine at a time: while sqlite-mt has it open, SQLite gets `SQLITE_BUSY`; shared access decided in M8 | ADR-0007 |
 | Multi-process write access | Supported | Second process rejected until M8 | Spec §5.5 |
 
 Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its snapshot after `commit()` (ADR-0001).

@@ -19,7 +19,7 @@ Committed data (integrity and durability), the host process (memory safety, avai
 | # | Threat | Mitigation | Verified by |
 |---|---|---|---|
 | T1 | Crafted DB/WAL file causes out-of-bounds read/write, huge allocation or infinite loop | Bounded `ByteReader`; every length/offset checked (INV-10); allocation limits; cycle detection in page chains; checksums | Unit tests, fuzzing (M1 codec, M3 pages/WAL), ASan |
-| T2 | Corrupt or incompatible file is "repaired" destructively | Magic and version checks; `CORRUPT` / `INCOMPATIBLE_FORMAT` errors; no automatic conversion (CON-08) | Fault-injection tests (M3) |
+| T2 | Corrupt or incompatible file is "repaired" destructively, or a SQLite file with unsupported content is damaged by our writes | Magic and version checks; `CORRUPT` / `INCOMPATIBLE_FORMAT` errors; no automatic conversion; unsupported content opens read-only (CON-08, ADR-0007) | Fault-injection tests and SQLite round trips with `PRAGMA integrity_check` (M3) |
 | T3 | Hostile SQL exhausts memory or CPU (deep nesting, huge literals, cartesian joins) | Limits on SQL length, nesting depth, bind count, blob size, result buffering; interrupt flag (NFR-SEC-02) | Parser fuzzing (M4), limit tests |
 | T4 | SQL injection through string building in our own layers (Python driver, Django backend) | Real value binding everywhere; Django placeholders translated without touching literals (spec §9) | Python and Django tests (M5–M6) |
 | T5 | Another process (or local user) holds the lock file, blocking the database | Open fails with `BUSY_TIMEOUT` after the configured timeout, never waits forever; lock file created with the same permissions as the database | Process-lock tests (M3) |
