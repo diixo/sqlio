@@ -15,6 +15,17 @@ bool is_expired(const std::atomic<bool>* expired) noexcept {
 
 }  // namespace
 
+namespace {
+std::atomic<TableId> next_auto_table_id{kFirstAutoTableId};
+}  // namespace
+
+VersionedTable::VersionedTable()
+    : id_(next_auto_table_id.fetch_add(1, std::memory_order_relaxed)) {}
+
+VersionedTable::VersionedTable(TableId id) : id_(id) {
+  SQLITE_MT_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
+}
+
 std::size_t VersionedTable::cost(const Version& version) noexcept {
   return sizeof(Version) + (version.value.has_value() ? version.value->size() : 0);
 }

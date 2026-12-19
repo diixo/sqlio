@@ -216,8 +216,114 @@ TEST(TransactionAnomalyTest, ACommitBecomesVisibleOnlyAfterEveryTableIsInstalled
   EXPECT_EQ(read_committed(manager, second, "b"), "new");
 }
 
+// Commit order is by table id, never by address (roadmap M3-1): tables
+// whose addresses run the other way are still validated and installed in
+// ascending id order.
+TEST(TableOrderTest, TablesAreOrderedByIdNotByAddress) {
+  TransactionManager manager;
+  VersionedTable tables[3] = {VersionedTable(30), VersionedTable(10), VersionedTable(20)};
+  ASSERT_LT(&tables[0], &tables[1]);  // addresses ascend, ids do not
+  auto txn = manager.begin();
+  for (VersionedTable& table : tables) txn->put(table, "k", "v");
+  const std::vector<const VersionedTable*> order = txn->written_tables();
+  ASSERT_EQ(order.size(), 3u);
+  EXPECT_EQ(order[0]->id(), 10u);
+  EXPECT_EQ(order[1]->id(), 20u);
+  EXPECT_EQ(order[2]->id(), 30u);
+
+  // At each install, look at which tables already hold the new version:
+  // that is the real install order, whatever container produced it.
+  std::vector<std::vector<TableId>> installed_before;
+  test_points::ScopedHandler record("storage.versioned_table.install.before_latch", [&] {
+    std::vector<TableId> done;
+    for (const VersionedTable& table : tables) {
+      if (table.version_count("k") == 1) done.push_back(table.id());
+    }
+    installed_before.push_back(done);
+  });
+  ASSERT_TRUE(manager.commit(*txn).ok());
+  if (test_points::enabled()) {
+    ASSERT_EQ(installed_before.size(), 3u);
+    EXPECT_EQ(installed_before[0], (std::vector<TableId>{}));
+    EXPECT_EQ(installed_before[1], (std::vector<TableId>{10}));
+    EXPECT_EQ(installed_before[2], (std::vector<TableId>{10, 20}));
+  }
+}
+
+TEST(TableOrderTest, AutomaticIdsAreUniqueAndAbovePageNumbers) {
+  VersionedTable a;
+  VersionedTable b;
+  EXPECT_NE(a.id(), b.id());
+  EXPECT_GE(a.id(), kFirstAutoTableId);
+  EXPECT_GE(b.id(), kFirstAutoTableId);
+  EXPECT_EQ(VersionedTable(7).id(), 7u);
+}
+
+using TableOrderDeathTest = ::testing::Test;
+
+// Ids must be unique among the tables one transaction uses: two tables with
+// the same id would otherwise share one write set.
+TEST_F(TableOrderDeathTest, TwoTablesWithTheSameIdInOneTransactionAbort) {
+  EXPECT_DEATH(
+      {
+        TransactionManager manager;
+        VersionedTable first(5);
+        VersionedTable second(5);
+        auto txn = manager.begin();
+        txn->put(first, "a", "1");
+        txn->put(second, "b", "2");
+      },
+      "two tables with the same id in one transaction");
+}
+
+// Any operation registers its table, so the order of calls does not matter:
+// a table read or scanned first, then another with its id written, aborts
+// at the statement (not later, inside commit).
+TEST_F(TableOrderDeathTest, ACollisionIsFoundWhicheverTableComesFirst) {
+  EXPECT_DEATH(
+      {
+        TransactionManager manager;
+        VersionedTable first(5);
+        VersionedTable second(5);
+        auto txn = manager.begin();
+        (void)txn->get(second, "k");
+        (void)txn->insert(first, "k", "v");
+      },
+      "two tables with the same id in one transaction");
+  EXPECT_DEATH(
+      {
+        TransactionManager manager;
+        VersionedTable first(5);
+        VersionedTable second(5);
+        auto txn = manager.begin();
+        (void)txn->scan(second, KeyRange::all(), 10);
+        txn->put(first, "k", "v");
+      },
+      "two tables with the same id in one transaction");
+}
+
+TEST_F(TableOrderDeathTest, ExplicitIdsMustBeBelowTheAutomaticRange) {
+  EXPECT_DEATH({ VersionedTable table(0); }, "explicit table id out of range");
+  EXPECT_DEATH({ VersionedTable table(kFirstAutoTableId); }, "explicit table id out of range");
+}
+
+// A table only read, sharing its id with a written one, does not borrow the
+// written table's own writes or insert flags.
+TEST_F(TableOrderDeathTest, ReadingATableWhoseIdIsTakenAborts) {
+  EXPECT_DEATH(
+      {
+        TransactionManager manager;
+        VersionedTable first(5);
+        VersionedTable second(5);
+        auto txn = manager.begin();
+        txn->put(first, "a", "1");
+        (void)txn->get(second, "a");
+      },
+      "two tables with the same id in one transaction");
+}
+
 // Validation covers every table a transaction wrote, not only the first one
-// it checks. Tables are ordered by address, so the conflict is placed on each
+// it checks. Tables are ordered by id, so the conflict is placed on each
 // table in turn.
 TEST(TransactionAnomalyTest, AConflictOnAnyWrittenTableIsDetected) {
   for (const int changed : {0, 1}) {

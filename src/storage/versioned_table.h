@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -36,6 +37,14 @@ struct Lookup {
 
 enum class VersionState { kAbsent, kTombstone, kLive };
 
+// Identifies a table for ordering commits (ADR-0001 lock order); planned
+// for WAL records too. Durable tables (M3-12) are to use an id derived from
+// the SQLite root page, which must stay unique within a transaction (see
+// the M3-12 roadmap row); tables made without one get a process-wide unique
+// id at or above kFirstAutoTableId, above every page number.
+using TableId = std::uint64_t;
+inline constexpr TableId kFirstAutoTableId = TableId{1} << 32;
+
 // The newest accepted version of a key, used by commit validation.
 struct VersionInfo {
   VersionState state = VersionState::kAbsent;
@@ -61,6 +70,15 @@ struct VersionInfo {
 // read returns `expired` and no data, never wrong rows.
 class VersionedTable {
  public:
+  VersionedTable();                    // a unique automatic id
+  // `id` must be in [1, kFirstAutoTableId) and unique among the tables one
+  // transaction uses.
+  explicit VersionedTable(TableId id);
+  VersionedTable(const VersionedTable&) = delete;
+  VersionedTable& operator=(const VersionedTable&) = delete;
+
+  TableId id() const noexcept { return id_; }
+
   struct Row {
     std::string key;
     std::string value;
@@ -164,6 +182,7 @@ class VersionedTable {
   static const Version* visible(const Chain& chain, Timestamp snapshot);
   static std::size_t cost(const Version& version) noexcept;
 
+  const TableId id_;
   mutable SharedLatch latch_;
   std::map<std::string, Chain, std::less<>> rows_;
   std::size_t old_version_bytes_ = 0;  // guarded by latch_

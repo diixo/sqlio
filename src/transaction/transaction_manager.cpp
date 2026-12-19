@@ -93,6 +93,7 @@ void Transaction::detach_cursor(Cursor* cursor) noexcept {
 
 Result<std::unique_ptr<Cursor>> Transaction::open_cursor(VersionedTable& table, KeyRange range) {
   check_active();
+  use_table(table);
   Result<Snapshot> registration = snapshot_.share();
   if (!registration.ok()) {
     if (registration.status().code() == StatusCode::kSnapshotTooOld) return too_old();
@@ -164,10 +165,11 @@ bool Transaction::has_writes() const {
 
 Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
   check_active();
+  use_table(table);
   const std::atomic<bool>* expired = snapshot_.expiry_flag();
-  const auto staged = writes_.find(&table);
-  Lookup lookup = staged == writes_.end() ? table.get(key, snapshot(), expired)
-                                          : table.get(key, snapshot(), staged->second, expired);
+  const StagedWrites* staged = own_writes(&table);
+  Lookup lookup = staged == nullptr ? table.get(key, snapshot(), expired)
+                                    : table.get(key, snapshot(), *staged, expired);
   if (lookup.expired) return too_old();
   if (!lookup.from_own_writes) {
     reads_.push_back(ReadEntry{&table, std::string(key), lookup.found, lookup.cts});
@@ -177,7 +179,36 @@ Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
 
 const StagedWrites* Transaction::own_writes(const VersionedTable* table) const {
   const auto it = writes_.find(const_cast<VersionedTable*>(table));
-  return it == writes_.end() ? nullptr : &it->second;
+  if (it == writes_.end()) return nullptr;
+  SQLITE_MT_CHECK(it->first == table, "two tables with the same id in one transaction");
+  return &it->second;
+}
+
+void Transaction::use_table(const VersionedTable& table) {
+  const auto it = tables_.emplace(table.id(), &table).first;  // may throw: no change
+  SQLITE_MT_CHECK(it->second == &table, "two tables with the same id in one transaction");
+}
+
+StagedWrites& Transaction::writes_for(VersionedTable& table) {
+  auto it = writes_.find(&table);
+  if (it == writes_.end()) it = writes_.emplace(&table, StagedWrites()).first;
+  SQLITE_MT_CHECK(it->first == &table, "two tables with the same id in one transaction");
+  return it->second;
+}
+
+std::set<std::string, std::less<>>& Transaction::inserts_for(VersionedTable& table) {
+  auto it = inserts_.find(&table);
+  if (it == inserts_.end()) it = inserts_.emplace(&table, std::set<std::string, std::less<>>()).first;
+  SQLITE_MT_CHECK(it->first == &table, "two tables with the same id in one transaction");
+  return it->second;
+}
+
+std::vector<const VersionedTable*> Transaction::written_tables() const {
+  std::vector<const VersionedTable*> tables;
+  for (const auto& entry : writes_) {
+    if (!entry.second.empty()) tables.push_back(entry.first);
+  }
+  return tables;
 }
 
 Result<VersionedTable::ScanBatch> Transaction::scan(VersionedTable& table, const KeyRange& range,
@@ -191,6 +222,7 @@ Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& ta
                                                               const KeyRange& range,
                                                               std::size_t max_rows) {
   check_active();
+  use_table(table);
   VersionedTable::ScanBatch committed =
       table.scan(range, snapshot(), max_rows, snapshot_.expiry_flag());
   if (committed.expired) return kSnapshotTooOld;
@@ -209,29 +241,31 @@ Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& ta
 
 void Transaction::put(VersionedTable& table, std::string key, std::string value) {
   check_active();
-  writes_[&table].put(std::move(key), std::move(value));
+  use_table(table);
+  writes_for(table).put(std::move(key), std::move(value));
   // No lock is held here: concurrent writers may all stand at this point.
   SQLITE_MT_TEST_POINT("transaction.transaction.put.staged");
 }
 
 void Transaction::erase(VersionedTable& table, std::string key) {
   check_active();
+  use_table(table);
   // Find the insert flag first, clear it only once the (allocating) erase
   // is staged, so a failed statement changes nothing.
   std::set<std::string, std::less<>>* inserted_keys = nullptr;
   std::set<std::string, std::less<>>::iterator flag;
   const auto inserts = inserts_.find(&table);
-  if (inserts != inserts_.end()) {
+  if (inserts != inserts_.end() && inserts->first == &table) {
     flag = inserts->second.find(key);
     if (flag != inserts->second.end()) inserted_keys = &inserts->second;
   }
-  writes_[&table].erase(std::move(key));
+  writes_for(table).erase(std::move(key));
   if (inserted_keys != nullptr) inserted_keys->erase(flag);
 }
 
 bool Transaction::inserted(const VersionedTable* table, std::string_view key) const {
   const auto it = inserts_.find(const_cast<VersionedTable*>(table));
-  return it != inserts_.end() && it->second.find(key) != it->second.end();
+  return it != inserts_.end() && it->first == table && it->second.find(key) != it->second.end();
 }
 
 Status Transaction::insert(VersionedTable& table, std::string key, std::string value) {
@@ -241,6 +275,7 @@ Status Transaction::insert(VersionedTable& table, std::string key, std::string v
 
 Status Transaction::insert_key(VersionedTable& table, std::string key, std::string value,
                                bool record_existing) {
+  use_table(table);
   const StagedWrites* own = own_writes(&table);
   const std::optional<std::string>* staged = own == nullptr ? nullptr : own->find(key);
   if (staged != nullptr && staged->has_value()) return kKeyExists;  // our own live row
@@ -271,10 +306,10 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   // Bookkeeping with the strong guarantee: undo on std::bad_alloc.
   reads_.push_back(ReadEntry{&table, key, false, at_snapshot.cts});  // absent-key read
   try {
-    std::set<std::string, std::less<>>& inserted_keys = inserts_[&table];
+    std::set<std::string, std::less<>>& inserted_keys = inserts_for(table);
     const bool added = inserted_keys.insert(key).second;
     try {
-      writes_[&table].put(key, std::move(value));
+      writes_for(table).put(key, std::move(value));
     } catch (...) {
       if (added) inserted_keys.erase(key);
       throw;
@@ -335,6 +370,7 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) noex
   txn.scans_.clear();
   txn.writes_.clear();
   txn.inserts_.clear();
+  txn.tables_.clear();
   txn.snapshot_.release();
 }
 

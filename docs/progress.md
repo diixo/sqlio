@@ -4,7 +4,11 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 ## Current milestone: M3 — Durable storage
 
-Not started. The roadmap row for M3 is refined into tasks first (roadmap "M3–M9 (refined later)").
+In progress. Tasks M3-1 to M3-12 in the roadmap (refined 2026-12-19); the on-disk format is SQLite format 3 ([ADR-0007](adr/0007-sqlite-format-3-compatibility.md)).
+
+| Task | Status | Evidence |
+|---|---|---|
+| M3-1 Stable table ids | In review | Local (MSVC Debug and Release): 357 tests pass, 6 new. `VersionedTable` has a `TableId`: explicit (in [1, 2^32), for durable tables in M3-12) or a process-wide unique automatic id from 2^32 up. Transactions order written tables by id (`TableOrder`), so validation and installation no longer depend on addresses; every operation registers its table in a per-transaction id map, and two different tables with one id in a transaction abort at the first operation that brings them together. Tests: install order observed during commit is ascending id although addresses run the other way; automatic ids unique and above page numbers; collisions found whichever table comes first; explicit ids range-checked. Mutation checks (each applied and built): ordering by address (caught by the observed install order), no collision check, unchecked explicit ids; all caught. Review: no address ordering left; findings addressed (install order observed instead of container order, uniform collision check, explicit id range, M3-12 must keep ids unique although SQLite reuses freed root pages at once, recorded in the roadmap; ADR-0001 says what an id is). |
 
 ## M2 — Concurrent transactions in memory (closed)
 

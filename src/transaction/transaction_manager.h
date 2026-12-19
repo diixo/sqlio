@@ -26,6 +26,15 @@ namespace sqlite_mt {
 class Cursor;
 class TransactionManager;
 
+// Orders the tables of a transaction by id, never by address, so that
+// validation, installation and (from M3) WAL records follow the same order
+// in every run and every process.
+struct TableOrder {
+  bool operator()(const VersionedTable* a, const VersionedTable* b) const noexcept {
+    return a->id() < b->id();
+  }
+};
+
 // One transaction (ADR-0001 "Execution"). It reads from its snapshot,
 // records what it read, and stages writes privately; nothing shared changes
 // until TransactionManager::commit. Used by one thread at a time; reading or
@@ -115,6 +124,10 @@ class Transaction {
   // Cursor. kSnapshotTooOld if the snapshot has expired.
   Result<std::unique_ptr<Cursor>> open_cursor(VersionedTable& table, KeyRange range);
 
+  // The tables this transaction has written, in the order commit validates
+  // and installs them (ascending table id); for tests and diagnostics.
+  std::vector<const VersionedTable*> written_tables() const;
+
  private:
   friend class Cursor;
   friend class TransactionManager;
@@ -159,9 +172,16 @@ class Transaction {
   bool observed_beyond_snapshot_ = false;
   std::vector<ReadEntry> reads_;
   std::vector<ScanEntry> scans_;
-  std::map<VersionedTable*, StagedWrites> writes_;
+  std::map<VersionedTable*, StagedWrites, TableOrder> writes_;
   // Keys written by insert() (and not deleted since), per table.
-  std::map<VersionedTable*, std::set<std::string, std::less<>>> inserts_;
+  std::map<VersionedTable*, std::set<std::string, std::less<>>, TableOrder> inserts_;
+  // Every table the transaction used, by id; each operation registers its
+  // table first and aborts if another table with the same id is there.
+  std::map<TableId, const VersionedTable*> tables_;
+  void use_table(const VersionedTable& table);
+  // The entries for `table`, created if needed (use_table already ran).
+  StagedWrites& writes_for(VersionedTable& table);
+  std::set<std::string, std::less<>>& inserts_for(VersionedTable& table);
   // Open cursors still reading through this transaction (not exhausted,
   // closed or destroyed).
   std::vector<Cursor*> cursors_;

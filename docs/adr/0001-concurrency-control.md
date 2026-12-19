@@ -81,7 +81,7 @@ So committed read-write transactions are equivalent to running serially in CTS o
 - Each table has a short-lived reader/writer latch around its ordered map: shared for point reads, scans during execution and validation in steps 1–3; exclusive only for installation in step 5 and for garbage collection.
 - Latch hold scope is bounded: a scan holds the shared latch for at most one batch of rows (a configurable small number, one leaf page from M3), copies the rows out, releases the latch and re-seeks by the last key for the next batch. Latches are never held across user callbacks, API returns or between statements.
 - The latch is writer-preferring (a project-owned latch built from `std::mutex` and `std::condition_variable`), because `std::shared_mutex` fairness is unspecified and reader-preferring implementations could starve installation while the commit mutex is held.
-- Lock order: commit mutex → table latches in ascending table id. A thread holding a table latch never requests the commit mutex.
+- Lock order: commit mutex → table latches in ascending table id. A table id is unique among the tables of one transaction (M3-1: automatic ids at or above 2^32; durable tables get ids from their SQLite root page in M3-12, kept unique in a transaction); nothing is ordered by address. A thread holding a table latch never requests the commit mutex.
 
 ### Garbage collection (FR-TX-08)
 
