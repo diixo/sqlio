@@ -1,3 +1,8 @@
+
+<p align="center">
+  <img src="docs/assets/sqlite-mt-logo.svg" alt="sqlite-mt logo" width="360">
+</p>
+
 # sqlite-mt
 
 An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. The name stands for SQLite-like, multithreaded ("mt").
