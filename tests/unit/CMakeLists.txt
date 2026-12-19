@@ -26,6 +26,7 @@ add_executable(sqlite_mt_unit_tests
   transaction/metrics_test.cpp
   oracle/sqlite_oracle_test.cpp
   format/sqlite_codec_test.cpp
+  storage/pager_test.cpp
   property/history_checker_test.cpp)
 
 target_link_libraries(sqlite_mt_unit_tests PRIVATE

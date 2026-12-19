@@ -9,7 +9,9 @@ add_library(sqlite_mt
   core/test_points.cpp
   core/version.cpp
   storage/ordered_table.cpp
+  storage/pager.cpp
   storage/rowid.cpp
+  format/database_header.cpp
   format/sqlite_codec.cpp
   scheduler/thread_pool.cpp
   storage/versioned_table.cpp

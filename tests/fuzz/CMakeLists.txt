@@ -17,3 +17,4 @@ endfunction()
 
 sqlite_mt_add_fuzzer(byte_reader_fuzz byte_reader_fuzz.cpp)
 sqlite_mt_add_fuzzer(sqlite_record_fuzz sqlite_record_fuzz.cpp)
+sqlite_mt_add_fuzzer(pager_fuzz pager_fuzz.cpp)

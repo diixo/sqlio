@@ -104,7 +104,7 @@ Each item below makes the file read-only (with the feature named in the error). 
 
 ## 9. Rejected files
 
-Open fails, and the file is left untouched, when: the magic is wrong; the page size is invalid; the read version is above 2; the payload fractions differ; the file size is not a multiple of the page size (except a trailing partial page SQLite ignores); page 1 is not a table B-tree page; a structure read during open is out of bounds; or a WAL or rollback journal exists that is not valid according to section 10 and cannot be ignored safely by SQLite's rules. Errors found later, during use, return `CORRUPT` for that operation and do not repair anything (FR-DUR-05).
+Open fails, and the file is left untouched, when: the magic is wrong; the page size is invalid; the read version is above 2; the payload fractions differ; the header's page count is valid but larger than the file holds (SQLite's `lockBtree` rule; the file's size in pages is rounded up and a partial last page reads zero-filled, as SQLite's `pagerPagecount` does); page 1 is not a table B-tree page; a structure read during open is out of bounds; or a WAL or rollback journal exists that is not valid according to section 10 and cannot be ignored safely by SQLite's rules. Errors found later, during use, return `CORRUPT` for that operation and do not repair anything (FR-DUR-05).
 
 ## 10. Journals and recovery
 
