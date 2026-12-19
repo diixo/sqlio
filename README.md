@@ -1,6 +1,6 @@
 
 <p align="center">
-  <img src="docs/assets/sqlite-mt-logo.svg" alt="sqlite-mt logo" width="360">
+  <img src="docs/assets/sqlite-mt-logo.svg" alt="sqlite-mt logo" width="480">
 </p>
 
 # sqlite-mt
