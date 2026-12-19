@@ -130,7 +130,7 @@ Open fails, and the file is left untouched, when: the magic is wrong; the page s
 - A second sqlite-mt process is refused the same way (FR-DUR-06). Within one process, one engine per file identity (architecture §"Engine and threads"), so the database file is opened once and POSIX locks are never lost by closing another descriptor of it.
 - If sqlite-mt cannot take the exclusive lock within the open timeout, open fails with `BUSY_TIMEOUT`.
 - A database opened read-only (for example a read-only file, or one that is read-only for sqlite-mt under §8) is held with a shared lock instead: SQLite readers may use it at the same time, writers are kept out.
-- Limits of the protection, all on the SQLite side or the OS: a SQLite connection opened with the URI parameters `nolock=1` or `immutable=1`, or through the `unix-none` or `unix-dotfile` VFS, takes no locks and is not kept out. On platforms without open file description locks (macOS), locks belong to the process, so if the application itself opens and closes the same database with SQLite in the same process, the OS drops sqlite-mt's lock; sqlite-mt keeps its own handles from doing so (M3-5).
+- Limits of the protection, all on the SQLite side or the OS: a SQLite connection opened with the URI parameters `nolock=1` or `immutable=1`, or through the `unix-none` or `unix-dotfile` VFS, takes no locks and is not kept out. On platforms without open file description locks (older macOS, other BSDs; Linux and current macOS have them), locks belong to the process, so if the application itself opens and closes the same database with SQLite in the same process, the OS drops sqlite-mt's lock; sqlite-mt keeps its own handles from doing so (M3-5).
 
 ## 12. Durability
 

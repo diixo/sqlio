@@ -19,9 +19,10 @@ namespace sqlite_mt {
 //   name changes, and SQLite does not sync directories on Windows either.
 // - POSIX: open with O_CLOEXEC; pread / pwrite; sync is fcntl(F_FULLFSYNC)
 //   on macOS and fsync elsewhere; sync_directory fsyncs the directory.
-//   Locks are open-file-description locks (F_OFD_SETLK) where available
-//   (Linux), so they conflict with every other open of the file, also in
-//   this process, and with SQLite's fcntl locks. Without them (macOS) they
+//   Locks are open-file-description locks (F_OFD_SETLK) where the system
+//   has them (Linux; current macOS SDKs, as the CI macOS runner shows), so
+//   they conflict with every other open of the file, also in this process,
+//   and with SQLite's fcntl locks. Without them (older macOS, other BSDs) they
 //   are classic fcntl locks, which belong to the process and are dropped
 //   when any descriptor of the file in the process is closed. On every
 //   platform OsVfs therefore records which of its handles holds each file's

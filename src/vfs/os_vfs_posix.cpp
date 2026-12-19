@@ -50,7 +50,7 @@ constexpr Status kTooLarge(StatusCode::kLimitExceeded, "file offset out of range
 constexpr int kSetLock = F_OFD_SETLK;  // per open file description
 constexpr bool kPerProcessLocks = false;
 #else
-constexpr int kSetLock = F_SETLK;  // per process (macOS)
+constexpr int kSetLock = F_SETLK;  // per process (systems without OFD locks)
 constexpr bool kPerProcessLocks = true;
 #endif
 
