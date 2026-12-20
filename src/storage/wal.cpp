@@ -14,6 +14,7 @@ namespace {
 constexpr Status kWalVersion(StatusCode::kIncompatibleFormat, "WAL format version not supported");
 constexpr Status kWalPageSize(StatusCode::kCorrupt, "the WAL's page size differs from the database's");
 constexpr Status kReadOnlyWal(StatusCode::kMisuse, "the WAL was opened read-only");
+constexpr Status kSyncThrew(StatusCode::kIoError, "the WAL sync threw");
 constexpr Status kUnknownState(StatusCode::kIoError,
                                "an earlier WAL write or sync failed: reopen the database to recover");
 constexpr Status kBadPage(StatusCode::kMisuse, "a WAL commit needs whole pages of the WAL's page size");
@@ -223,9 +224,16 @@ Status Wal::sync() {
   const std::uint64_t target = frames_;  // everything appended so far
   const bool directory = !directory_synced_;
   lock.unlock();
-  SQLITE_MT_TEST_POINT("storage.wal.sync.leading");
-  Status status = file_->sync();
-  if (status.ok() && directory) status = vfs_.sync_directory(path_);
+  Status status = Status::Ok();
+  try {
+    SQLITE_MT_TEST_POINT("storage.wal.sync.leading");
+    status = file_->sync();
+    if (status.ok() && directory) status = vfs_.sync_directory(path_);
+  } catch (...) {
+    // Whether anything reached the disk is unknown: as a failed sync. The
+    // leader must not leave `syncing_` set, or every later sync would wait.
+    status = kSyncThrew;
+  }
   lock.lock();
   syncing_ = false;
   sync_done_.notify_all();

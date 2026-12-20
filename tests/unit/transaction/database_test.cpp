@@ -63,15 +63,21 @@ class ControlledLog final : public CommitLog {
     if (!changed.wait_for(guard, std::chrono::seconds(30), [&] { return !hold_sync; })) {
       ADD_FAILURE() << "the test never released the sync";
     }
+    if (throw_sync) throw std::bad_alloc();
     return fail_sync ? Status(StatusCode::kIoError, "injected") : Status::Ok();
   }
-  bool checkpoint_due() override { return false; }
-  Status checkpoint() override { return Status::Ok(); }
+  bool checkpoint_due() override { return throw_checkpoint; }
+  Status checkpoint() override {
+    if (throw_checkpoint) throw std::bad_alloc();
+    return Status::Ok();
+  }
 
   std::atomic<int> appends{0};
   bool fail_append = false;
   bool throw_append = false;
   bool fail_sync = false;
+  bool throw_sync = false;
+  bool throw_checkpoint = false;
   std::mutex mutex;
   std::condition_variable changed;
   bool hold_sync = false;
@@ -176,6 +182,68 @@ TEST(CommitLogTest, AnExceptionFromTheAppendLeavesTheOutcomeUnknown) {
   w->put(table, "k", "v");
   EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
   EXPECT_TRUE(manager.failed());
+}
+
+// An exception from the sync leaves the outcome unknown, as a failed sync.
+TEST(CommitLogTest, AnExceptionFromTheSyncLeavesTheOutcomeUnknown) {
+  ControlledLog log;
+  log.throw_sync = true;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  auto w = manager.begin();
+  w->put(table, "k", "v");
+  EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+  EXPECT_FALSE(w->active());
+  EXPECT_TRUE(manager.failed());
+}
+
+// A checkpoint after a durable, published commit cannot fail it: one that
+// throws leaves the commit committed (and the transaction finished).
+TEST(CommitLogTest, AnExceptionFromTheCheckpointDoesNotUndoACommit) {
+  ControlledLog log;
+  log.throw_checkpoint = true;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  auto w = manager.begin();
+  w->put(table, "k", "v");
+  EXPECT_TRUE(manager.commit(*w).ok());
+  EXPECT_FALSE(w->active());
+  EXPECT_EQ(w->commit_timestamp(), 1u);
+  EXPECT_FALSE(manager.failed());
+  auto r = manager.begin();
+  EXPECT_TRUE(r->get(table, "k").value().found);
+}
+
+// close_log() waits for a commit that is accepted but not yet durable, and
+// later commits with writes fail with MISUSE (read-only ones still commit).
+TEST(CommitLogTest, ClosingTheLogWaitsForCommitsInFlight) {
+  ControlledLog log;
+  log.hold_sync = true;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "v");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  log.wait_for_sync();
+  std::atomic<bool> closed{false};
+  std::thread closer([&] {
+    manager.close_log();
+    closed = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_FALSE(closed.load()) << "closed while a commit still used the log";
+  log.release();
+  committer.join();
+  closer.join();
+  EXPECT_TRUE(closed.load());
+  auto late = manager.begin();
+  late->put(table, "k2", "v");
+  EXPECT_EQ(manager.commit(*late).code(), StatusCode::kMisuse);
+  auto reader = manager.begin();
+  EXPECT_TRUE(reader->get(table, "k").value().found);
+  EXPECT_TRUE(manager.commit(*reader).ok());
 }
 
 // A lost insert race is reported (CONSTRAINT at commit) only once the
@@ -623,6 +691,82 @@ TEST(DatabaseTest, AHalfWrittenBaseIsDroppedUnderNoReader) {
   EXPECT_EQ(rows_read, 1u);
   db->manager().rollback(*reader_txn);
   EXPECT_EQ(rows_of(*db, "t"), 1);
+}
+
+// close() during a commit that is accepted but not yet synced waits for it
+// (the commit syncs through the pager close() destroys); it then survives.
+TEST(DatabaseTest, CloseWaitsForACommitInFlight) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  std::atomic<bool> closed{false};
+  std::unique_ptr<std::thread> closer;
+  {
+    test_points::ScopedHandler close_now("transaction.transaction_manager.make_durable.before_sync", [&] {
+      closer = std::make_unique<std::thread>([&] {
+        EXPECT_TRUE(db->close().ok());
+        closed = true;
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      EXPECT_FALSE(closed.load()) << "closed under a commit in flight";
+    });
+    auto w = db->manager().begin();
+    w->put(*t, key(1), record("in flight"));
+    EXPECT_TRUE(db->manager().commit(*w).ok());
+  }
+  ASSERT_NE(closer, nullptr);
+  closer->join();
+  EXPECT_TRUE(closed.load());
+  db.reset();
+  vfs.crash(CrashMode::kLoseUnsynced);
+  auto reopened = open_db(vfs, "/db/test.db");
+  EXPECT_EQ(rows_of(*reopened, "t"), 1);
+}
+
+// table() that passed its closed check before close() ran finds the
+// database closed (MISUSE) instead of a destroyed pager.
+TEST(DatabaseTest, OpeningATableRacingCloseFindsItClosed) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  test_points::ScopedHandler close_now("transaction.database.table.checked", [&] { EXPECT_TRUE(db->close().ok()); });
+  EXPECT_EQ(db->table("t").status().code(), StatusCode::kMisuse);
+}
+
+// A WAL sync that throws fails the WAL like a failed sync: that commit's
+// outcome is unknown, and the next commit fails at once instead of waiting
+// for a sync that never ends.
+TEST(DatabaseTest, AWalSyncThatThrowsFailsTheWal) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  {
+    test_points::ScopedHandler throwing("storage.wal.sync.leading", [] { throw std::bad_alloc(); });
+    auto w = db->manager().begin();
+    w->put(*t, key(1), record("x"));
+    EXPECT_EQ(db->manager().commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+  }
+  EXPECT_TRUE(db->manager().failed());
+  auto done = std::make_shared<std::atomic<bool>>(false);
+  Pager* pager = &db->pager();
+  std::thread next([pager, done] {
+    EXPECT_EQ(pager->sync().code(), StatusCode::kIoError);  // not stuck behind the throw
+    done->store(true);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!done->load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  if (done->load()) {
+    next.join();
+  } else {
+    ADD_FAILURE() << "a sync waits for the one that threw";
+    next.detach();
+    db.release();  // the stuck thread still uses it
+  }
 }
 
 // Group commit: while one sync runs, the commits appended meanwhile wait

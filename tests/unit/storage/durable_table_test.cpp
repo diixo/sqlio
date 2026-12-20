@@ -386,6 +386,24 @@ TEST(DurableTableTest, TheRowidCounterStartsAfterTheLargestRowid) {
   EXPECT_EQ(rowid.value(), 301);
 }
 
+// sqlite_sequence is written by the commits of AUTOINCREMENT tables, under
+// their latches, without versions of its own: it is not opened as a table
+// (its readers would race those writes and see values before they commit).
+TEST(DurableTableTest, SqliteSequenceIsNotOpenedAsATable) {
+  TempDir dir;
+  const std::string path = dir.file("seq.db");
+  {
+    OracleDb db(path);
+    db.exec("CREATE TABLE s(a INTEGER PRIMARY KEY AUTOINCREMENT, b TEXT); INSERT INTO s(b) VALUES ('x');");
+  }
+  OsVfs vfs;
+  Storage s = test_support::open_or_throw(vfs, path);
+  EXPECT_EQ(open_durable_table(*s.pager, "sqlite_sequence").status().code(), StatusCode::kUnsupported);
+  EXPECT_EQ(open_durable_table(*s.pager, "SQLITE_Sequence").status().code(), StatusCode::kUnsupported);
+  EXPECT_TRUE(open_durable_table(*s.pager, "s").ok());
+  require_ok(close_storage(vfs, s, path), "close");
+}
+
 // An AUTOINCREMENT table never reuses a rowid, even of rows deleted at the
 // end: the counter starts after sqlite_sequence's value, and commits keep
 // sqlite_sequence up to date, as SQLite does.

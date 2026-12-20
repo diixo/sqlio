@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -382,6 +383,11 @@ class TransactionManager {
   bool failed() const noexcept { return failed_.load(std::memory_order_acquire); }
   void mark_failed() noexcept { failed_.store(true, std::memory_order_release); }
 
+  // Before the commit log goes away (Database::close): commits that are
+  // past the critical section but not yet durable finish first, and every
+  // later commit with writes fails with MISUSE. Returns once none uses the log.
+  void close_log();
+
   // With a commit log: waits until the commit `cts` is published (durable),
   // so that nothing a crash could take back is reported (INV-08): before a
   // CONSTRAINT that a not yet durable commit caused, and before an
@@ -406,6 +412,11 @@ class TransactionManager {
   SnapshotRegistry snapshots_;
   std::mutex commit_mutex_;
   Timestamp commit_counter_ = kNoTimestamp;  // guarded by commit_mutex_
+  // Guarded by commit_mutex_: commits accepted but not yet through
+  // make_durable_and_publish, and whether close_log() stopped new ones.
+  std::size_t log_users_ = 0;
+  bool log_closed_ = false;
+  std::condition_variable log_idle_;
 };
 
 }  // namespace sqlite_mt

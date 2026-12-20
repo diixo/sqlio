@@ -28,6 +28,7 @@ constexpr Status kOutcomeUnknown(StatusCode::kCommitOutcomeUnknown,
 constexpr Status kExpiredCommit(StatusCode::kSnapshotTooOld,
                                 "snapshot expired by the long-reader limit; "
                                 "transaction rolled back");
+constexpr Status kLogClosed(StatusCode::kMisuse, "the database is closed");
 constexpr Status kCursorClosed(StatusCode::kMisuse, "cursor is closed");
 constexpr Status kCursorRolledBack(StatusCode::kMisuse, "cursor's transaction was rolled back");
 constexpr std::size_t kExtensionBatchRows = 256;
@@ -426,13 +427,29 @@ Status TransactionManager::commit(Transaction& txn) {
     } catch (const std::bad_alloc&) {
       outcome = kNoMemory;
     }
+    // Accepted with a timestamp: it uses the log until durable.
+    if (outcome.ok() && log_ != nullptr && txn.commit_ts_ != kNoTimestamp) ++log_users_;
     metrics_.add(Counter::kCommitCriticalSectionNanos,
                  static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now() - entered)
                                                 .count()));
   }
   // With a commit log: durable, then published, then acknowledged.
-  if (outcome.ok() && log_ != nullptr) outcome = make_durable_and_publish(txn);
+  if (outcome.ok() && log_ != nullptr) {
+    const bool uses_log = txn.commit_ts_ != kNoTimestamp;
+    // Exceptions included: a commit with a timestamp never leaves the log
+    // used (close_log would wait forever).
+    struct Release {
+      TransactionManager* manager;
+      bool active;
+      ~Release() {
+        if (!active) return;
+        std::lock_guard<std::mutex> guard(manager->commit_mutex_);
+        if (--manager->log_users_ == 0) manager->log_idle_.notify_all();
+      }
+    } release{this, uses_log};
+    outcome = make_durable_and_publish(txn);
+  }
   // A lost insert race is reported once the winning commit is durable.
   if (outcome.code() == StatusCode::kConstraint && log_ != nullptr && txn.conflict_ts_ != kNoTimestamp) {
     const Result<bool> published = wait_published(txn.conflict_ts_);
@@ -465,6 +482,7 @@ Status TransactionManager::commit(Transaction& txn) {
 // Called with commit_mutex_ held.
 Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snapshot) {
   if (log_ != nullptr && failed()) return kLogFailed;  // failed while this commit waited for the mutex
+  if (log_closed_ && txn.has_writes()) return kLogClosed;
   // GC reclaims only under the commit mutex, so if the snapshot has not
   // expired by now, everything step 3 compares with is still there.
   if (txn.has_writes() && txn.snapshot_.expired()) return kExpiredCommit;
@@ -615,7 +633,13 @@ Status TransactionManager::make_durable_and_publish(Transaction& txn) {
     const Result<bool> published = wait_published(txn.serialized_at_);
     return published.ok() ? Status::Ok() : published.status();
   }
-  const Status synced = log_->sync();
+  SQLITE_MT_TEST_POINT("transaction.transaction_manager.make_durable.before_sync");
+  Status synced = Status::Ok();
+  try {
+    synced = log_->sync();
+  } catch (...) {
+    synced = kOutcomeUnknown;  // durable or not: unknown, as for a failed sync
+  }
   if (!synced.ok()) {
     failed_.store(true, std::memory_order_release);
     return kOutcomeUnknown;
@@ -623,9 +647,14 @@ Status TransactionManager::make_durable_and_publish(Transaction& txn) {
   // Everything appended before this commit is durable too: publishing up
   // to its timestamp makes no non-durable commit visible.
   snapshots_.publish_at_least(txn.commit_ts_);
-  if (log_->checkpoint_due()) {
-    // Checked again inside: several committers may have found it due.
-    (void)run_exclusive([this] { return log_->checkpoint_due() ? log_->checkpoint() : Status::Ok(); });
+  // The commit is durable and visible: nothing from here may fail it (a
+  // checkpoint that fails, or throws, is tried again later).
+  try {
+    if (log_->checkpoint_due()) {
+      // Checked again inside: several committers may have found it due.
+      (void)run_exclusive([this] { return log_->checkpoint_due() ? log_->checkpoint() : Status::Ok(); });
+    }
+  } catch (...) {
   }
   return Status::Ok();
 }
@@ -644,6 +673,12 @@ Result<bool> TransactionManager::wait_published(Timestamp cts, std::chrono::stea
 Status TransactionManager::run_exclusive(const std::function<Status()>& fn) {
   std::lock_guard<std::mutex> guard(commit_mutex_);
   return fn();
+}
+
+void TransactionManager::close_log() {
+  std::unique_lock<std::mutex> lock(commit_mutex_);
+  log_closed_ = true;
+  log_idle_.wait(lock, [this] { return log_users_ == 0; });
 }
 
 // Re-scans `scan.covered` at the newest accepted state and compares the live

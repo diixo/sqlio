@@ -18,6 +18,8 @@ constexpr Status kNoSuchTable(StatusCode::kNotFound, "no such table");
 constexpr Status kIndexedTable(StatusCode::kUnsupported,
                                "a table with indexes is not yet written transactionally (M6)");
 constexpr Status kNoSequenceTable(StatusCode::kUnsupported, "an AUTOINCREMENT table without sqlite_sequence");
+constexpr Status kSequenceTable(StatusCode::kUnsupported,
+                                "sqlite_sequence is kept by sqlite-mt, not opened as a table");
 constexpr Status kNotARowidKey(StatusCode::kMisuse, "a durable table's keys are encoded row ids");
 constexpr Status kReadOnlyTable(StatusCode::kUnsupported, "the table is read-only for sqlite-mt");
 constexpr Status kPendingCommit(StatusCode::kMisuse, "an earlier commit's changes are not durable yet");
@@ -73,6 +75,8 @@ Result<std::unique_ptr<BtreeTableBase>> BtreeTableBase::open(Pager& pager, const
     if (e.type == "table" && same_name(e.name, "sqlite_sequence")) sequence = &e;
   }
   if (table == nullptr) return kNoSuchTable;
+  // Commits of AUTOINCREMENT tables write it under their own latches.
+  if (table == sequence) return kSequenceTable;
   const Result<TableDefinition> definition = table_definition(pager, table->name);
   if (definition.ok() && !definition.value().indexes.empty()) return kIndexedTable;
 

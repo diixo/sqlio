@@ -66,8 +66,10 @@ class Database {
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
 
   // Checkpoints (TRUNCATE) and deletes the WAL, as SQLite closes a WAL
-  // database (close_storage). No commit may be running, and no
-  // transaction, cursor or table may be used afterwards.
+  // database (close_storage). Commits already accepted finish first (they
+  // become durable); a commit that starts later fails with MISUSE, and so
+  // do table(), create_table() and checkpoint() racing the close. No
+  // transaction, cursor or table may be used once close() returned.
   Status close();
 
  private:

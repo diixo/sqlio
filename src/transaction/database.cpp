@@ -1,5 +1,6 @@
 #include "transaction/database.h"
 
+#include "core/test_points.h"
 #include "storage/btree_write.h"
 #include "storage/durable_table.h"
 #include "storage/wal.h"
@@ -48,6 +49,7 @@ Database::~Database() { (void)close(); }
 
 Result<VersionedTable*> Database::table(const std::string& name) {
   if (closed_) return kClosed;
+  SQLITE_MT_TEST_POINT("transaction.database.table.checked");
   std::lock_guard<std::mutex> guard(tables_mutex_);
   const std::string key = upper(name);
   const auto it = tables_.find(key);
@@ -55,6 +57,7 @@ Result<VersionedTable*> Database::table(const std::string& name) {
   // Read the schema between commits (page 1 may be changing in one).
   std::unique_ptr<VersionedTable> opened;
   const Status status = manager_->run_exclusive([&]() -> Status {
+    if (closed_) return kClosed;  // close() sets it before it takes the mutex
     Result<std::unique_ptr<VersionedTable>> table = open_durable_table(*storage_.pager, name);
     if (!table.ok()) return table.status();
     opened = std::move(table).value();
@@ -70,6 +73,7 @@ Status Database::create_table(const std::string& name, const std::string& sql) {
   if (closed_) return kClosed;
   if (log_ == nullptr) return Status(StatusCode::kUnsupported, "the database is read-only");
   return manager_->run_exclusive([&]() -> Status {
+    if (closed_) return kClosed;
     if (manager_->failed()) return Status(StatusCode::kIoError, "an earlier commit's outcome is unknown");
     const Result<PageNumber> root = btree::create_table_in_schema(*storage_.pager, name, sql);
     if (!root.ok()) {
@@ -97,6 +101,7 @@ Result<CheckpointResult> Database::checkpoint(CheckpointMode mode) {
   if (closed_) return kClosed;
   Result<CheckpointResult> result = Status(StatusCode::kMisuse, "no checkpoint ran");
   const Status status = manager_->run_exclusive([&]() -> Status {
+    if (closed_) return kClosed;
     result = storage_.pager->checkpoint(mode);
     return result.status();
   });
@@ -105,8 +110,9 @@ Result<CheckpointResult> Database::checkpoint(CheckpointMode mode) {
 }
 
 Status Database::close() {
-  if (closed_) return Status::Ok();
-  closed_ = true;
+  if (closed_.exchange(true)) return Status::Ok();
+  // Commits already accepted still sync through the pager: let them finish.
+  manager_->close_log();
   Status status = Status::Ok();
   // Between commits: the tables' bases and the pager are released last.
   status = manager_->run_exclusive([&] { return close_storage(*vfs_, storage_, path_); });
