@@ -29,6 +29,7 @@ add_executable(sqlite_mt_unit_tests
   format/sqlite_codec_test.cpp
   format/compare_test.cpp
   sql/number_test.cpp
+  sql/value_test.cpp
   format/wal_format_test.cpp
   storage/pager_test.cpp
   storage/wal_test.cpp

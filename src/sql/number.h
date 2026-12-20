@@ -38,7 +38,7 @@ struct RealParse {
   bool special = false;      // bit 4: infinity
   bool whole = false;        // the whole text is a number (SQLite's result > 0)
 };
-RealParse text_to_real(std::string_view text) noexcept;
+RealParse text_to_real(std::string_view text);
 
 // --- Text to INTEGER (sqlite3Atoi64) ------------------------------------------------
 
@@ -75,7 +75,7 @@ FpDecode fp_decode(double r, int i_round, int mx_round) noexcept;
 // --- REAL to text ("%!.17g") --------------------------------------------------------
 
 // A REAL as SQLite renders it in text (vdbeMemRenderNum with 17 digits):
-// "0.1", "0.33333333333333331", "1.0e+20", "100.0", "Inf", "-Inf". NaN is
+// "0.1", "0.33333333333333332" (SQLite's digits for 1/3), "1.0e+20", "100.0", "Inf", "-Inf". NaN is
 // never a stored value (it becomes NULL) and renders as "NaN".
 std::string real_to_text(double r);
 

@@ -265,7 +265,7 @@ double decimal_to_double(std::uint64_t d, std::int64_t p) noexcept {
   return r;
 }
 
-RealParse text_to_real(std::string_view text) noexcept {
+RealParse text_to_real(std::string_view text) {
   // SQLite reads a NUL-terminated string: the text ends at its first NUL.
   std::string buffer(text.substr(0, text.find('\0')));
   const unsigned char* z = reinterpret_cast<const unsigned char*>(buffer.c_str());
