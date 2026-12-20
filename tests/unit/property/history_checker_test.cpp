@@ -225,6 +225,7 @@ struct Stats {
   int statement_constraints = 0;
   int rolled_back = 0;
   int nonempty_scans = 0;
+  int failed_commits = 0;  // aborted otherwise (MISUSE from a base write)
 
   void add(const std::vector<TxnRecord>& records) {
     for (const TxnRecord& record : records) {
@@ -247,6 +248,7 @@ struct Stats {
         case End::kAborted:
           if (record.commit_code == StatusCode::kConflict) ++conflicts;
           if (record.commit_code == StatusCode::kConstraint) ++commit_constraints;
+          if (record.commit_code == StatusCode::kMisuse) ++failed_commits;
           break;
         case End::kRolledBack:
           ++rolled_back;
@@ -262,7 +264,8 @@ struct Stats {
            std::to_string(conflicts) + ", CONSTRAINT at commit " +
            std::to_string(commit_constraints) + ", CONSTRAINT at statement " +
            std::to_string(statement_constraints) + ", rolled back " + std::to_string(rolled_back) +
-           ", non-empty scans " + std::to_string(nonempty_scans);
+           ", non-empty scans " + std::to_string(nonempty_scans) + ", failed commits " +
+           std::to_string(failed_commits);
   }
 };
 
@@ -329,7 +332,12 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats, bool durable = fal
 }
 
 // One history with real threads: three threads, three transactions each,
-// released together so that their transactions overlap.
+// released together so that their transactions overlap. Meanwhile another
+// thread collects garbage all along (with durable tables: chains handed
+// back to the bases under readers), and with durable tables one checkpoints
+// all along and some commits fail after writing a base (a value that is not
+// a record, staged last and not recorded: the commit aborts with MISUSE and
+// drops its pages while the others read).
 std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false) {
   World world(durable);
   TransactionManager& manager = *world.manager;
@@ -338,6 +346,17 @@ std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false)
   std::vector<std::vector<TxnRecord>> per_thread(kThreads);
   std::vector<std::thread> threads;
   std::atomic<int> ready{0};
+  std::atomic<int> running{kThreads};
+  threads.emplace_back([&] {  // garbage collection, then checkpoints, all along
+    std::uint64_t round = 0;
+    while (running.load() > 0) {
+      manager.collect_garbage(std::vector<VersionedTable*>(world.tables.begin(), world.tables.end()));
+      if (durable) {
+        (void)world.db->checkpoint(++round % 2 == 0 ? CheckpointMode::kTruncate : CheckpointMode::kPassive);
+      }
+      std::this_thread::yield();
+    }
+  });
   for (int t = 0; t < kThreads; ++t) {
     threads.emplace_back([&, t] {
       std::mt19937_64 rng(seed * 31 + static_cast<std::uint64_t>(t));
@@ -351,9 +370,16 @@ std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false)
         record.snapshot = txn->snapshot();
         const std::size_t ops = 1 + rng() % 5;
         for (std::size_t k = 0; k < ops; ++k) runner.step(*txn, record, false, kNoTimestamp);
-        finish(manager, *txn, record, /*commit=*/rng() % 8 != 0, nullptr);
+        const bool commit = rng() % 8 != 0;
+        if (commit && durable && rng() % 6 == 0) {
+          // Staged last: the base write fails after the others' (key order:
+          // "e" is the largest key, the table with the larger id goes last).
+          txn->put(*world.tables[kTables - 1], world.key("e"), "not a record");
+        }
+        finish(manager, *txn, record, commit, nullptr);
         per_thread[static_cast<std::size_t>(t)].push_back(std::move(record));
       }
+      --running;
     });
   }
   for (std::thread& thread : threads) thread.join();
@@ -437,6 +463,7 @@ TEST(HistoryCheckTest, DurableThreadedHistoriesAreSerializableInCommitOrder) {
   std::cout << "[ outcomes, durable ] " << stats.str() << "\n";
   EXPECT_GT(stats.committed_read_write, 0) << stats.str();
   EXPECT_GT(stats.conflicts, 0) << stats.str();
+  EXPECT_GT(stats.failed_commits, 0) << stats.str();
 }
 
 // --- The checker itself must reject what is not serializable ---------------------------

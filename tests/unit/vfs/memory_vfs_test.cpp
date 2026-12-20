@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -192,6 +194,61 @@ TEST(MemoryVfsCrashTest, HandlesFromBeforeACrashAreInvalid) {
   EXPECT_EQ(file->read_at(0, buffer.data(), 1).status().code(), StatusCode::kIoError);
   EXPECT_EQ(file->sync().code(), StatusCode::kIoError);
   EXPECT_EQ(file->size().status().code(), StatusCode::kIoError);
+}
+
+// Crashes while other threads write, read, sync, lock and reopen: every
+// operation either works, finds its handle stale (IO_ERROR), or finds the
+// lock taken (BUSY_TIMEOUT); nothing else, no torn state. (TSan in CI.)
+TEST(MemoryVfsCrashTest, CrashesDuringConcurrentIoLeaveOnlyStaleHandles) {
+  MemoryVfs vfs;
+  { open_or_die(vfs, "db"); }
+  ASSERT_TRUE(vfs.sync_directory("db").ok());
+  std::atomic<bool> stop{false};
+  std::atomic<int> unexpected{0};
+  std::atomic<int> operations{0};
+  const auto allowed = [&](const Status& s) {
+    if (!s.ok() && s.code() != StatusCode::kIoError && s.code() != StatusCode::kBusyTimeout) ++unexpected;
+  };
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&, t] {
+      const Bytes data(64, static_cast<std::uint8_t>(t + 1));
+      Bytes buffer(64);
+      std::unique_ptr<File> file;
+      for (std::uint64_t i = 0; !stop.load(); ++i) {
+        if (file == nullptr) {
+          Result<std::unique_ptr<File>> opened = vfs.open("db", OpenOptions{true, false});
+          allowed(opened.status());
+          if (!opened.ok()) continue;
+          file = std::move(opened).value();
+        }
+        Status status = Status::Ok();
+        switch (i % 5) {
+          case 0: status = file->write_at(64 * static_cast<std::uint64_t>(t), view_of(data)); break;
+          case 1: status = file->read_at(0, buffer.data(), buffer.size()).status(); break;
+          case 2: status = file->sync(); break;
+          case 3:
+            status = file->lock_exclusive();
+            if (status.ok()) file->unlock();
+            break;
+          default: status = file->size().status(); break;
+        }
+        allowed(status);
+        ++operations;
+        if (status.code() == StatusCode::kIoError) file.reset();  // stale after a crash: reopen
+      }
+    });
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  for (std::uint64_t seed = 1; seed <= 100; ++seed) {
+    const int before = operations.load();  // let the threads work between crashes
+    while (operations.load() < before + 20 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    vfs.crash(CrashMode::kRandom, seed);
+  }
+  stop = true;
+  for (std::thread& thread : threads) thread.join();
+  EXPECT_EQ(unexpected.load(), 0);
+  EXPECT_GT(operations.load(), 0);
 }
 
 // --- Fault injection -------------------------------------------------------------
