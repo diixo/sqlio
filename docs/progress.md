@@ -4,7 +4,11 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 ## Current milestone: M4 — SQL MVP
 
-Not started. Its tasks are to be refined from the M4 row of the roadmap and approved by the owner, as M3's were.
+In progress. Tasks M4-1 to M4-12 in the roadmap (refined 2026-12-20, approved by the owner).
+
+| Task | Status | Evidence |
+|---|---|---|
+| M4-1 SQL subset spec and ADR-0010 | In review on branch `m4/1-sql-spec` | Documents only. `docs/sql/spec.md`: the M4 subset (tokens; CREATE TABLE and DROP TABLE with the rowid-alias PRIMARY KEY forms, AUTOINCREMENT and the stored text; INSERT, single-table SELECT, UPDATE, DELETE, transactions; statement atomicity; value semantics: storage classes, affinity, conversion on store, comparison and IN, arithmetic and integer conversions, CAST, the 17-digit rendering of REAL; the ten functions; errors and limits; differences by design: new rowids, lower limits, statement-level rollback on TOOBIG/FULL/NOMEM, the snapshot at BEGIN, commit conflicts). ADR-0010: the C ABI's form (own `sqlite_mt_` prefix, SQLite-shaped functions, SQLite's numeric result codes, primary vs extended codes as in SQLite, UTF-8 only, one thread per connection at a time, the M4 function list). ADR-0008's code table completed (ERROR, MISMATCH, FULL, CONSTRAINT_ROWID, the limit classes). Roadmap: the M4 breakdown; ADR-0009: testfixture, threadtest3 and speedtest1 moved to M6-M7. Review: two rounds against SQLite 3.55.0's source found 7 factual errors and then 19 smaller ones (REAL rendering, abs, nullif, IN, CONSTRAINT_ROWID, IS TRUE, atomicity and interrupts, rowid allocation, CAST AS NUMERIC, errcode masking, writes to sqlite_ tables, ...), all corrected; the source stays the authority and the differential tests of M4-2 and M4-11 check every rule. Accepted by the owner on 2026-12-20. |
 
 ## M3 — Durable storage in SQLite format 3 (closed)
 

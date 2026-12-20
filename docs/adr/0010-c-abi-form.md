@@ -1,6 +1,6 @@
 # ADR-0010: The form of the C ABI — its own `sqlite_mt_` prefix, SQLite-shaped functions and SQLite's result codes
 
-**Status:** Proposed (M4-1), for the owner's approval; the prefix and the SQLite-shaped functions were agreed with the M4 breakdown on 2026-12-20. **Requirements:** FR-API-01, FR-API-02, CON-04, CON-09, NFR-SEC-03. **Builds on:** [ADR-0008](0008-sqlite-api-equivalents-and-exclusive-transactions.md) (which SQLite API families get equivalents, and the result-code table).
+**Status:** Accepted (2026-12-20, project owner; M4-1). **Requirements:** FR-API-01, FR-API-02, CON-04, CON-09, NFR-SEC-03. **Builds on:** [ADR-0008](0008-sqlite-api-equivalents-and-exclusive-transactions.md) (which SQLite API families get equivalents, and the result-code table).
 
 ## Context
 
