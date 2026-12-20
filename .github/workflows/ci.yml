@@ -44,6 +44,10 @@ jobs:
           - { name: "macOS AppleClang", os: macos-15, preset: macos-clang }
           - { name: "Linux ASan+UBSan", os: ubuntu-24.04, preset: asan, sanitizer: true }
           - { name: "Linux TSan", os: ubuntu-24.04, preset: tsan, sanitizer: true }
+          # The conformance toolset (ADR-0009): SQLite's corpus of database files
+          # (all of it: it takes seconds) and the failure sweeps.
+          - { name: "Conformance (Windows MSVC)", os: windows-2022, preset: msvc-conformance }
+          - { name: "Conformance (Linux ASan+UBSan)", os: ubuntu-24.04, preset: asan-conformance, sanitizer: true }
     env:
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1

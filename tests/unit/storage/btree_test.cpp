@@ -82,6 +82,30 @@ std::string text_of(const Value& v) {
 
 // Multi-level trees with overflow records, every page size: every row reads
 // back as SQLite reads it, in rowid order, and find_row finds each one.
+// A UTF-16 database stores its schema in UTF-16: the names and SQL read back
+// as UTF-8, as SQLite reads them (found by the conformance corpus, M3-15).
+TEST(BtreeReadTest, TheSchemaOfAUtf16DatabaseReadsAsUtf8) {
+  TempDir dir;
+  const std::string name = "t\xC3\xA4\xE2\x82\xAC\xF0\x9F\x98\x80";  // tä€ and U+1F600 (a surrogate pair)
+  for (const char* encoding : {"UTF-16le", "UTF-16be"}) {
+    SCOPED_TRACE(encoding);
+    const std::string path = dir.file(std::string(encoding) + ".db");
+    {
+      OracleDb db(path);
+      db.exec(std::string("PRAGMA encoding = '") + encoding + "'; CREATE TABLE \"" + name + "\"(a, b); INSERT INTO \"" +
+              name + "\" VALUES (1, 2)");
+    }
+    Opened opened(path);
+    EXPECT_EQ(opened.pager->header().text_encoding, std::string(encoding) == "UTF-16le" ? 2u : 3u);
+    const Result<std::vector<SchemaEntry>> schema = read_schema(*opened.pager);
+    ASSERT_TRUE(schema.ok()) << schema.status().to_string();
+    ASSERT_EQ(schema.value().size(), 1u);
+    EXPECT_EQ(schema.value()[0].type, "table");
+    EXPECT_EQ(schema.value()[0].name, name);
+    EXPECT_EQ(schema.value()[0].table_name, name);
+    EXPECT_EQ(schema.value()[0].sql, "CREATE TABLE \"" + name + "\"(a, b)");
+  }
+}
 TEST(BtreeReadTest, TablesReadBackAsSqliteReadsThem) {
   TempDir dir;
   for (const std::uint32_t page_size : {512u, 1024u, 4096u, 65536u}) {

@@ -7,11 +7,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <new>
 
 namespace sqlite_mt {
 namespace {
 
 constexpr Status kClosed(StatusCode::kMisuse, "the database is closed");
+constexpr Status kCloseNoMemory(StatusCode::kNoMemory, "out of memory while closing: the WAL is kept for the next open");
 
 std::string upper(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -111,11 +113,21 @@ Result<CheckpointResult> Database::checkpoint(CheckpointMode mode) {
 
 Status Database::close() {
   if (closed_.exchange(true)) return Status::Ok();
-  // Commits already accepted still sync through the pager: let them finish.
-  manager_->close_log();
+  // open() failed after taking the storage (out of memory making the
+  // manager): no commit can have run, close the storage alone.
+  // Running out of memory (the checkpoint copies the WAL index) leaves the
+  // WAL in place for the next open to recover: NO_MEMORY, never a throw
+  // (the destructor closes too).
   Status status = Status::Ok();
-  // Between commits: the tables' bases and the pager are released last.
-  status = manager_->run_exclusive([&] { return close_storage(*vfs_, storage_, path_); });
+  try {
+    if (manager_ == nullptr) return close_storage(*vfs_, storage_, path_);
+    // Commits already accepted still sync through the pager: let them finish.
+    manager_->close_log();
+    // Between commits: the tables' bases and the pager are released last.
+    status = manager_->run_exclusive([&] { return close_storage(*vfs_, storage_, path_); });
+  } catch (const std::bad_alloc&) {
+    status = kCloseNoMemory;
+  }
   std::lock_guard<std::mutex> guard(tables_mutex_);
   tables_.clear();
   return status;

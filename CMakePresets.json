@@ -113,6 +113,22 @@
         "SQLITE_MT_BUILD_TESTS": "OFF",
         "SQLITE_MT_BUILD_FUZZERS": "ON"
       }
+    },
+    {
+      "name": "msvc-conformance",
+      "displayName": "Windows MSVC, Release, with the conformance toolset (ADR-0009)",
+      "inherits": "msvc-release",
+      "cacheVariables": {
+        "SQLITE_MT_CONFORMANCE": "ON"
+      }
+    },
+    {
+      "name": "asan-conformance",
+      "displayName": "Clang ASan+UBSan, with the conformance toolset (ADR-0009)",
+      "inherits": "asan",
+      "cacheVariables": {
+        "SQLITE_MT_CONFORMANCE": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -151,6 +167,14 @@
     {
       "name": "msvc-fuzz",
       "configurePreset": "msvc-fuzz"
+    },
+    {
+      "name": "msvc-conformance",
+      "configurePreset": "msvc-conformance"
+    },
+    {
+      "name": "asan-conformance",
+      "configurePreset": "asan-conformance"
     }
   ],
   "testPresets": [
@@ -222,6 +246,36 @@
       },
       "execution": {
         "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "msvc-conformance",
+      "configurePreset": "msvc-conformance",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "conformance"
+        }
+      }
+    },
+    {
+      "name": "asan-conformance",
+      "configurePreset": "asan-conformance",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "conformance"
+        }
       }
     }
   ]

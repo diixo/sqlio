@@ -7,6 +7,8 @@
 
 #include "support/sqlite_oracle.h"
 
+#include <sqlite3.h>
+
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -33,6 +35,57 @@ Bytes bytes_of(const std::string& s) { return Bytes(s.begin(), s.end()); }
 
 // --- Varints -----------------------------------------------------------------------
 
+// UTF-16 text (read-only databases, spec §8) converts to UTF-8 as SQLite's
+// sqlite3VdbeMemTranslate does in its default build: an odd last byte is
+// dropped, a surrogate takes the next code unit without checking it, a
+// surrogate at the end stays as it is. Checked against SQLite itself: the
+// bytes as text of a UTF-16 database, read back as UTF-8.
+std::string sqlite_utf8_of(const std::string& utf16, bool big_endian) {
+  sqlite3* db = nullptr;
+  if (sqlite3_open(":memory:", &db) != SQLITE_OK) throw std::runtime_error("open");
+  const std::string pragma = std::string("PRAGMA encoding = '") + (big_endian ? "UTF-16be" : "UTF-16le") + "'";
+  sqlite3_exec(db, pragma.c_str(), nullptr, nullptr, nullptr);
+  sqlite3_stmt* stmt = nullptr;
+  // CAST of a blob to TEXT takes its bytes as text in the database encoding.
+  if (sqlite3_prepare_v2(db, "SELECT CAST(? AS TEXT)", -1, &stmt, nullptr) != SQLITE_OK) throw std::runtime_error("prepare");
+  sqlite3_bind_blob(stmt, 1, utf16.data(), static_cast<int>(utf16.size()), SQLITE_TRANSIENT);
+  std::string out;
+  if (sqlite3_step(stmt) == SQLITE_ROW) {
+    const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+    out.assign(text != nullptr ? text : "", static_cast<std::size_t>(sqlite3_column_bytes(stmt, 0)));
+  }
+  sqlite3_finalize(stmt);
+  sqlite3_close(db);
+  return out;
+}
+
+TEST(SqliteTextTest, Utf16ConvertsToUtf8AsSqliteConvertsIt) {
+  const std::vector<std::vector<int>> cases = {
+      {},
+      {'a', 'b'},
+      {0x00E4, 0x20AC},    // two- and three-byte UTF-8
+      {0xD83D, 0xDE00},    // a surrogate pair: U+1F600
+      {0xD83D},            // a high surrogate at the end
+      {0xDE00, 'x'},       // a low surrogate first: combined anyway
+      {0xD800, 'y', 'z'},  // a high surrogate and a non-surrogate
+      {'q', 0x0000, 'r'},  // an embedded NUL
+      {0xFFFF, 0x0080},
+  };
+  for (const bool big_endian : {false, true}) {
+    for (const auto& units : cases) {
+      std::string bytes;
+      for (const int u : units) {
+        const char hi = static_cast<char>((u >> 8) & 0xFF);
+        const char lo = static_cast<char>(u & 0xFF);
+        bytes += big_endian ? std::string{hi, lo} : std::string{lo, hi};
+      }
+      for (const std::string& input : {bytes, bytes + "A"}) {  // and with an odd last byte
+        SCOPED_TRACE(std::string(big_endian ? "UTF-16be" : "UTF-16le") + ", " + std::to_string(input.size()) + " bytes");
+        EXPECT_EQ(utf16_to_utf8(input, big_endian), sqlite_utf8_of(input, big_endian));
+      }
+    }
+  }
+}
 TEST(SqliteVarintTest, KnownEncodings) {
   EXPECT_EQ(varint_bytes(0), (Bytes{0x00}));
   EXPECT_EQ(varint_bytes(127), (Bytes{0x7F}));

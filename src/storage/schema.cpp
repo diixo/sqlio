@@ -212,8 +212,15 @@ Writability classify_index(const SchemaEntry& entry,
 Result<std::vector<SchemaEntry>> read_schema(Pager& pager) {
   std::vector<SchemaEntry> schema;
   if (pager.is_new()) return schema;
+  // A UTF-16 database stores its schema text in UTF-16; SQLite reads it as
+  // UTF-8 (read-only files, spec §8).
+  const std::uint32_t encoding = pager.header().text_encoding;
+  const auto text = [encoding](const Value& v) {
+    if (encoding != 2 && encoding != 3) return v.bytes;
+    return sqlite_format::utf16_to_utf8(v.bytes, encoding == 3);
+  };
   const Status scanned = btree::scan_table(
-      pager, 1, [&schema](std::int64_t, const std::string& payload) -> Status {
+      pager, 1, [&schema, &text](std::int64_t, const std::string& payload) -> Status {
         const Result<std::vector<Value>> record = sqlite_format::decode_record(
             reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
         if (!record.ok()) return record.status();
@@ -224,11 +231,11 @@ Result<std::vector<SchemaEntry>> read_schema(Pager& pager) {
           return kBadSchemaRow;
         }
         SchemaEntry entry;
-        entry.type = v[0].bytes;
-        entry.name = v[1].bytes;
-        entry.table_name = v[2].bytes;
+        entry.type = text(v[0]);
+        entry.name = text(v[1]);
+        entry.table_name = text(v[2]);
         entry.root_page = v[3].integer;
-        entry.sql = v[4].bytes;
+        entry.sql = text(v[4]);
         schema.push_back(std::move(entry));
         return Status::Ok();
       });

@@ -66,7 +66,7 @@ Option C. A conformance toolset in `tests/conformance/`, separate from the unit 
 
 **Running.**
 - Everything has the CTest label `conformance`, with a `conformance` preset. It runs locally on Windows (MSVC, ASan available) and on Linux.
-- CI runs a short sample on every push and the full set nightly.
+- CI runs a short sample on every push and the full set nightly. (M3-15: the corpus and the sweeps take seconds, so CI runs all of them on every push, on Windows MSVC and Linux ASan+UBSan; the sample variable stays for slower suites.)
 - The concurrency layer needs TSan, which MSVC lacks, so its full runs are on Linux (CI or WSL).
 - Every run prints its seeds and the pinned SQLite version.
 

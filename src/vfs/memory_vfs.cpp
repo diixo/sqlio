@@ -287,13 +287,16 @@ Status MemoryVfs::sync_directory(const std::string& path) {
   std::lock_guard<std::mutex> guard(state_->mutex);
   if (auto fault = state_->next(VfsOp::kSyncDirectory)) return fault->status;
   const std::string directory = directory_of(path);
-  // Within this directory, the durable names become the current names.
-  for (auto it = state_->durable_names.begin(); it != state_->durable_names.end();) {
-    it = directory_of(it->first) == directory ? state_->durable_names.erase(it) : std::next(it);
+  // Within this directory, the durable names become the current names. Built
+  // aside and swapped in: running out of memory changes nothing.
+  State::Names durable;
+  for (const auto& entry : state_->durable_names) {
+    if (directory_of(entry.first) != directory) durable.insert(entry);
   }
   for (const auto& entry : state_->names) {
-    if (directory_of(entry.first) == directory) state_->durable_names.insert(entry);
+    if (directory_of(entry.first) == directory) durable.insert(entry);
   }
+  state_->durable_names.swap(durable);
   return Status::Ok();
 }
 

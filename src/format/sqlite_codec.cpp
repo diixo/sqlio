@@ -221,5 +221,42 @@ Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t s
   return values;
 }
 
+std::string utf16_to_utf8(std::string_view utf16, bool big_endian) {
+  const auto unit_at = [&](std::size_t i) -> std::uint32_t {
+    const auto b0 = static_cast<unsigned char>(utf16[i]);
+    const auto b1 = static_cast<unsigned char>(utf16[i + 1]);
+    return big_endian ? (std::uint32_t{b0} << 8) | b1 : (std::uint32_t{b1} << 8) | b0;
+  };
+  const std::size_t end = utf16.size() & ~std::size_t{1};  // an odd last byte is dropped
+  std::string out;
+  out.reserve(end * 2);
+  for (std::size_t i = 0; i < end;) {
+    std::uint32_t c = unit_at(i);
+    i += 2;
+    if (c >= 0xD800 && c < 0xE000 && i < end) {
+      // As SQLite without SQLITE_REPLACE_INVALID_UTF: the next unit is taken
+      // as the low half, whatever it is.
+      const std::uint32_t c2 = unit_at(i);
+      i += 2;
+      c = (c2 & 0x03FF) + ((c & 0x003F) << 10) + (((c & 0x03C0) + 0x0040) << 10);
+    }
+    if (c < 0x80) {
+      out += static_cast<char>(c);
+    } else if (c < 0x800) {
+      out += static_cast<char>(0xC0 + ((c >> 6) & 0x1F));
+      out += static_cast<char>(0x80 + (c & 0x3F));
+    } else if (c < 0x10000) {
+      out += static_cast<char>(0xE0 + ((c >> 12) & 0x0F));
+      out += static_cast<char>(0x80 + ((c >> 6) & 0x3F));
+      out += static_cast<char>(0x80 + (c & 0x3F));
+    } else {
+      out += static_cast<char>(0xF0 + ((c >> 18) & 0x07));
+      out += static_cast<char>(0x80 + ((c >> 12) & 0x3F));
+      out += static_cast<char>(0x80 + ((c >> 6) & 0x3F));
+      out += static_cast<char>(0x80 + (c & 0x3F));
+    }
+  }
+  return out;
+}
 }  // namespace sqlite_format
 }  // namespace sqlite_mt

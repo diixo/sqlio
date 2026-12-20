@@ -20,6 +20,7 @@ option(SQLITE_MT_BUILD_TESTS "Build the sqlite-mt tests" ${sqlite_mt_is_top_leve
 option(SQLITE_MT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(SQLITE_MT_BUILD_FUZZERS "Build libFuzzer targets (Clang or MSVC)" OFF)
 option(SQLITE_MT_TEST_POINTS "Compile test sync points into the engine" ${SQLITE_MT_BUILD_TESTS})
+option(SQLITE_MT_CONFORMANCE "Build the conformance toolset (ADR-0009): fetches SQLite's source tree" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(ProjectOptions)
@@ -46,6 +47,9 @@ if(SQLITE_MT_BUILD_TESTS)
   enable_testing()
   include(Dependencies)
   add_subdirectory(tests/unit)
+  if(SQLITE_MT_CONFORMANCE)
+    add_subdirectory(tests/conformance)
+  endif()
 endif()
 
 if(SQLITE_MT_BUILD_FUZZERS)

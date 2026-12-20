@@ -262,7 +262,8 @@ void VersionedTable::abandon_base() noexcept {
 void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noexcept {
   SQLITE_MT_CHECK(cts != kNoTimestamp, "install needs a commit timestamp");
   SQLITE_MT_TEST_POINT("storage.versioned_table.install.before_latch");
-  StagedWrites::Map entries = std::move(writes).release();
+  // Not moved as a whole: that may allocate (MSVC), and nothing here may fail.
+  StagedWrites::Map& entries = writes.entries_to_move();
   std::unique_lock<SharedLatch> guard(latch_);
   // Check every key first, so that a violated precondition aborts before
   // anything is installed.

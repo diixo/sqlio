@@ -40,7 +40,7 @@ A database created by sqlite-mt is always read-write for sqlite-mt and a valid d
 | 44 | 4 | Schema format number | 1–4 | 4 for new files; existing files keep theirs (formats 1–3 are a subset of 4 for writing rowid tables and plain indexes; descending indexes need 4) |
 | 48 | 4 | Default page cache size | Ignored | Kept |
 | 52 | 4 | Largest root page (auto-vacuum) | 0; non-zero → read-only | 0 |
-| 56 | 4 | Text encoding (1 UTF-8, 2 UTF-16le, 3 UTF-16be) | 1; 2 or 3 → read-only | 1 |
+| 56 | 4 | Text encoding (1 UTF-8, 2 UTF-16le, 3 UTF-16be) | 1; 2 or 3 → read-only (the schema's text is read as UTF-8, converted as SQLite converts it) | 1 |
 | 60 | 4 | User version | Any | Kept (written by `PRAGMA user_version`, M4) |
 | 64 | 4 | Incremental vacuum mode | 0; non-zero → read-only | 0 |
 | 68 | 4 | Application id | Any | Kept |

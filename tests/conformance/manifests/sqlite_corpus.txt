@@ -1,0 +1,6 @@
+# Differences from SQLite 3.55.0 on its corpus of database files (ADR-0009,
+# roadmap M3-15), each with its reason. One line per image:
+#   <image id> <category> # <reason>
+# Categories: we-refuse, we-fail-table, rows-differ (see
+# tests/conformance/differential.h). An entry whose image now gives another
+# outcome fails the test, so fixed differences leave the manifest.

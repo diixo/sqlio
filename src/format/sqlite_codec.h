@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -91,6 +92,13 @@ constexpr std::uint64_t kMaxRecordHeader = 98307;
 // not end exactly at the header size, or the values do not end exactly at
 // `size`.
 Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t size);
+
+// Text of a UTF-16 database (header byte 56 = 2 little-endian, 3 big-endian)
+// as UTF-8, converted exactly as SQLite's default build converts it
+// (sqlite3VdbeMemTranslate): an odd last byte is dropped, a surrogate code
+// unit is combined with the next one whatever it is, and a surrogate at the
+// end is written as it is. Never fails.
+std::string utf16_to_utf8(std::string_view utf16, bool big_endian);
 
 }  // namespace sqlite_format
 }  // namespace sqlite_mt

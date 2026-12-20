@@ -1,0 +1,278 @@
+// SQLite-style failure sweeps (ADR-0009 layer 3, roadmap M3-15):
+// - out of memory at the N-th allocation, for every N, of an open, a commit
+//   and a close, and of a recovery after a crash: whatever fails, the
+//   database afterwards holds either the old state or the new one, SQLite's
+//   integrity_check accepts it, and nothing crashes;
+// - stacked failures: an I/O error at every read, write, sync and truncate
+//   of a recovery, then another crash, then a clean recovery that keeps
+//   every acknowledged commit.
+//
+// Allocations are counted by replacing the global operator new in this test
+// binary; a sweep arms the counter on its own thread only.
+
+#include "format/sqlite_codec.h"
+#include "storage/rowid.h"
+#include "support/sqlite_oracle.h"
+#include "support/storage_test_util.h"
+#include "transaction/database.h"
+#include "vfs/memory_vfs.h"
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <new>
+#include <string>
+
+namespace {
+
+thread_local std::uint64_t allocations = 0;
+thread_local std::uint64_t fail_at = 0;  // 0: never
+
+void* allocate(std::size_t size) {
+  if (fail_at != 0 && ++allocations == fail_at) throw std::bad_alloc();
+  void* p = std::malloc(size == 0 ? 1 : size);
+  if (p == nullptr) throw std::bad_alloc();
+  return p;
+}
+
+}  // namespace
+
+void* operator new(std::size_t size) { return allocate(size); }
+void* operator new[](std::size_t size) { return allocate(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  try {
+    return allocate(size);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+  try {
+    return allocate(size);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+
+namespace sqlite_mt {
+namespace {
+
+using sqlite_format::Value;
+using test_support::OracleDb;
+using test_support::TempDir;
+
+// Fails the n-th allocation on this thread while alive (n counts from 1).
+class AllocationFailure {
+ public:
+  explicit AllocationFailure(std::uint64_t n) {
+    allocations = 0;
+    fail_at = n;
+  }
+  ~AllocationFailure() { fail_at = 0; }
+  AllocationFailure(const AllocationFailure&) = delete;
+  AllocationFailure& operator=(const AllocationFailure&) = delete;
+  bool reached() const { return allocations >= fail_at; }
+};
+
+const char* const kPath = "/db/test.db";  // where test_support::copy_out looks
+
+std::string record(const std::string& b) { return sqlite_format::encode_record({Value::null(), Value::of_text(b)}); }
+
+StorageOptions created() {
+  StorageOptions o;
+  o.create = true;
+  o.new_page_size = 1024;
+  return o;
+}
+
+std::unique_ptr<Database> open_or_throw(MemoryVfs& vfs, StorageOptions options = StorageOptions()) {
+  Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, options);
+  if (!db.ok()) throw std::runtime_error("open: " + db.status().to_string());
+  return std::move(db).value();
+}
+
+// Commits rows [first, last] of t, one commit per `per_commit` rows.
+Status commit_rows(Database& db, std::int64_t first, std::int64_t last, std::int64_t per_commit) {
+  Result<VersionedTable*> t = db.table("t");
+  if (!t.ok()) return t.status();
+  for (std::int64_t start = first; start <= last; start += per_commit) {
+    auto txn = db.manager().begin();
+    for (std::int64_t i = start; i <= std::min(last, start + per_commit - 1); ++i) {
+      txn->put(*t.value(), encode_rowid(i), record("row " + std::to_string(i)));
+    }
+    const Status committed = db.manager().commit(*txn);
+    if (!committed.ok()) return committed;
+  }
+  return Status::Ok();
+}
+
+long long count_rows(Database& db) {
+  Result<VersionedTable*> t = db.table("t");
+  if (!t.ok()) throw std::runtime_error("table: " + t.status().to_string());
+  auto txn = db.manager().begin();
+  long long rows = 0;
+  KeyRange range = KeyRange::all();
+  for (;;) {
+    const Result<VersionedTable::ScanBatch> batch = txn->scan(*t.value(), range, 500);
+    if (!batch.ok()) throw std::runtime_error("scan: " + batch.status().to_string());
+    rows += static_cast<long long>(batch.value().rows.size());
+    if (!batch.value().more) break;
+    range = range.resume_after(batch.value().resume_key);
+  }
+  db.manager().rollback(*txn);
+  return rows;
+}
+
+// A database with rows 1..base_rows of t, closed (self-contained file).
+void make_base(MemoryVfs& vfs, std::int64_t base_rows) {
+  auto db = open_or_throw(vfs, created());
+  test_support::require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  test_support::require_ok(commit_rows(*db, 1, base_rows, 5), "commit");
+  test_support::require_ok(db->close(), "close");
+}
+
+// After a failure and a crash: our engine reopens the database, counts its
+// rows and closes it; SQLite then checks the closed file.
+long long recover_and_check(MemoryVfs& vfs, const TempDir& dir, const std::string& what) {
+  vfs.crash(CrashMode::kLoseUnsynced);
+  long long rows = -1;
+  {
+    auto db = open_or_throw(vfs);
+    rows = count_rows(*db);
+    test_support::require_ok(db->close(), "close after recovery");
+  }
+  const std::string copy = dir.file("check.db");
+  test_support::copy_out(vfs, copy);
+  OracleDb sqlite(copy);
+  EXPECT_EQ(sqlite.integrity_check(), "ok") << what;
+  EXPECT_EQ(sqlite.query("SELECT count(*) FROM t").at(0).at(0), std::to_string(rows)) << what;
+  return rows;
+}
+
+// Out of memory at every allocation of opening the database, committing ten
+// more rows in two commits and closing: each outcome leaves 10, 15 or 20
+// rows (whole commits), 20 if every step reported success; SQLite accepts
+// the file.
+TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfACommit) {
+  TempDir dir;
+  std::uint64_t n = 1;
+  int failed = 0;
+  for (;; ++n) {
+    SCOPED_TRACE("allocation " + std::to_string(n));
+    MemoryVfs vfs;
+    make_base(vfs, 10);
+    bool all_ok = false;
+    bool reached = false;
+    {
+      AllocationFailure failure(n);
+      try {
+        Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, StorageOptions());
+        if (db.ok()) {
+          const Status committed = commit_rows(*db.value(), 11, 20, 5);
+          const Status closed = db.value()->close();
+          all_ok = committed.ok() && closed.ok();
+        }
+      } catch (const std::bad_alloc&) {
+      }
+      reached = failure.reached();
+    }
+    if (!reached) {
+      EXPECT_TRUE(all_ok) << "nothing failed, yet the steps did not all succeed";
+      break;
+    }
+    ++failed;
+    const long long rows = recover_and_check(vfs, dir, "allocation " + std::to_string(n));
+    EXPECT_TRUE(rows == 10 || rows == 15 || rows == 20) << rows << " rows";
+    if (all_ok) EXPECT_EQ(rows, 20) << "every step succeeded";
+    if (::testing::Test::HasFailure()) break;
+  }
+  std::cout << "[ sweep ] " << failed << " allocations failed one at a time (open, two commits, close)\n";
+  EXPECT_GT(failed, 50);
+}
+
+// Out of memory at every allocation of a recovery (a WAL with commits after
+// a crash): the recovery fails or succeeds, and the next one keeps every
+// acknowledged commit.
+TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfARecovery) {
+  TempDir dir;
+  int failed = 0;
+  for (std::uint64_t n = 1;; ++n) {
+    SCOPED_TRACE("allocation " + std::to_string(n));
+    MemoryVfs vfs;
+    make_base(vfs, 10);
+    {
+      auto db = open_or_throw(vfs);
+      test_support::require_ok(commit_rows(*db, 11, 30, 4), "commit");  // acknowledged: durable
+      vfs.crash(CrashMode::kLoseUnsynced);  // the WAL is left for recovery
+    }
+    bool reached = false;
+    {
+      AllocationFailure failure(n);
+      try {
+        Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, StorageOptions());
+        if (db.ok()) (void)count_rows(*db.value());
+      } catch (const std::exception&) {  // std::bad_alloc, or a helper's error from it
+      }
+      reached = failure.reached();
+    }
+    if (!reached) break;
+    ++failed;
+    EXPECT_EQ(recover_and_check(vfs, dir, "allocation " + std::to_string(n)), 30);
+    if (::testing::Test::HasFailure()) break;
+  }
+  std::cout << "[ sweep ] " << failed << " allocations failed one at a time (recovery)\n";
+  EXPECT_GT(failed, 20);
+}
+
+// Stacked failures, as SQLite tests them: an I/O error at the k-th read,
+// write, sync or truncate of a recovery, then a crash keeping a random
+// part of what was not synced, then a clean recovery: every acknowledged
+// commit is there.
+TEST(FailureSweepTest, AnIoErrorDuringRecoveryThenACrashLosesNothing) {
+  TempDir dir;
+  int failed = 0;
+  for (const VfsOp op : {VfsOp::kRead, VfsOp::kWrite, VfsOp::kSync, VfsOp::kTruncate}) {
+    for (std::uint64_t k = 1;; ++k) {
+      SCOPED_TRACE("operation " + std::to_string(static_cast<int>(op)) + " #" + std::to_string(k));
+      MemoryVfs vfs;
+      make_base(vfs, 10);
+      {
+        auto db = open_or_throw(vfs);
+        test_support::require_ok(commit_rows(*db, 11, 30, 4), "commit");
+        vfs.crash(CrashMode::kLoseUnsynced);
+      }
+      const std::uint64_t before = vfs.operation_count(op);
+      vfs.fail_operation(op, k, Status(StatusCode::kIoError, "injected"));
+      {
+        Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, StorageOptions());
+        if (db.ok()) {
+          try {
+            (void)count_rows(*db.value());
+          } catch (const std::exception&) {  // the injected error, reported as an exception by the helper
+          }
+          (void)db.value()->close();
+        }
+      }
+      const bool reached = vfs.operation_count(op) - before >= k;
+      vfs.crash(CrashMode::kRandom, k);
+      if (!reached) break;  // the recovery and close need fewer such operations
+      ++failed;
+      EXPECT_EQ(recover_and_check(vfs, dir, "I/O error then crash"), 30);
+      if (::testing::Test::HasFailure()) return;
+    }
+  }
+  std::cout << "[ sweep ] " << failed << " I/O errors during recovery, each followed by a crash\n";
+  EXPECT_GT(failed, 10);
+}
+
+}  // namespace
+}  // namespace sqlite_mt
