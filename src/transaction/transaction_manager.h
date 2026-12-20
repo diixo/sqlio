@@ -81,6 +81,13 @@ class Transaction {
   // autocommit statements"). kNoTimestamp otherwise.
   Timestamp conflict_timestamp() const noexcept { return conflict_ts_; }
 
+  // Bounds the waits for a commit to become durable that this transaction's
+  // operations and its commit do (an insert finding a key from a commit not
+  // yet durable, a lost insert race, a validated read-only commit): at the
+  // deadline they fail with BUSY_TIMEOUT. Connection sets it from its
+  // statement timeout; no deadline by default.
+  void set_wait_deadline(std::chrono::steady_clock::time_point deadline) noexcept { wait_deadline_ = deadline; }
+
   // Reads `key` at the snapshot, or from this transaction's own writes
   // (FR-TX-07). Reads of shared state are recorded for commit validation.
   // kSnapshotTooOld once the snapshot has expired (the transaction stays
@@ -172,6 +179,10 @@ class Transaction {
   Timestamp commit_ts_ = kNoTimestamp;
   Timestamp serialized_at_ = kNoTimestamp;
   Timestamp conflict_ts_ = kNoTimestamp;
+  std::chrono::steady_clock::time_point wait_deadline_ = std::chrono::steady_clock::time_point::max();
+  // wait_published up to wait_deadline_: OK once published, BUSY_TIMEOUT at
+  // the deadline, IO_ERROR if the log failed.
+  Status wait_durable(Timestamp cts) const;
   // Set when the transaction learned something newer than its snapshot
   // (a failed insert on a key committed after it); then even a read-only
   // commit must validate its reads.

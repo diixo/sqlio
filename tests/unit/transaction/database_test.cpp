@@ -289,9 +289,14 @@ TEST(CommitLogTest, ALogFailureStopsFurtherCommits) {
     EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
     EXPECT_TRUE(manager.failed());
     EXPECT_EQ(manager.visible_ts(), kNoTimestamp);  // never published
+    EXPECT_EQ(w->commit_timestamp(), kNoTimestamp);  // not reported as committed
+    EXPECT_EQ(w->serialization_timestamp(), kNoTimestamp);
     auto next = manager.begin();
     next->put(table, "j", "v");
     EXPECT_EQ(manager.commit(*next).code(), StatusCode::kIoError);
+    // Each begun transaction ends in one counter: both failed commits count.
+    EXPECT_EQ(manager.metrics().get(Counter::kCommitsFailed), 2u);
+    EXPECT_EQ(manager.metrics().get(Counter::kReadWriteCommits), 0u);
   }
 }
 
@@ -300,6 +305,7 @@ TEST(CommitLogTest, ALogFailureStopsFurtherCommits) {
 // snapshot then sees it, so the retry succeeds (without the wait it would
 // conflict again and fail).
 TEST(CommitLogTest, AnAutocommitRetryWaitsForTheConflictingCommit) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
   ControlledLog log;
   TransactionManager manager(&log);
   VersionedTable table;
@@ -314,9 +320,11 @@ TEST(CommitLogTest, AnAutocommitRetryWaitsForTheConflictingCommit) {
   options.max_autocommit_retries = 1;
   options.timeout = std::chrono::seconds(30);
   Connection connection(manager, options);
-  std::thread releaser([&] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    log.release();
+  // Released when the first attempt has conflicted (the held commit cannot
+  // finish before): the retry must wait for it, whatever the timing.
+  std::atomic<bool> released{false};
+  test_points::ScopedHandler release_after_conflict("transaction.transaction_manager.commit.finished", [&] {
+    if (!released.exchange(true)) log.release();
   });
   int attempts = 0;
   const Status status = connection.execute([&](StatementContext& ctx) -> Status {
@@ -326,11 +334,52 @@ TEST(CommitLogTest, AnAutocommitRetryWaitsForTheConflictingCommit) {
     return ctx.put(table, "k", found.value().found ? "after theirs" : "before theirs");
   });
   committer.join();
-  releaser.join();
   EXPECT_TRUE(status.ok()) << status.to_string();
   EXPECT_EQ(attempts, 2);
   auto r = manager.begin();
   EXPECT_EQ(r->get(table, "k").value().value, "after theirs");
+}
+
+// The statement timeout bounds the wait for a commit to become durable: an
+// insert of a key from a commit whose sync hangs gets BUSY_TIMEOUT, in an
+// autocommit statement and in an explicit transaction.
+TEST(CommitLogTest, TheStatementTimeoutBoundsWaitsForDurability) {
+  ControlledLog log;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  log.hold_sync = true;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "theirs");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  log.wait_for_sync();
+  ConnectionOptions options;
+  options.timeout = std::chrono::milliseconds(50);
+  Connection connection(manager, options);
+  const auto insert_k = [&](StatementContext& ctx) { return ctx.insert(table, "k", "mine"); };
+  const auto started = std::chrono::steady_clock::now();
+  EXPECT_EQ(connection.execute(insert_k).code(), StatusCode::kBusyTimeout);
+  ASSERT_TRUE(connection.begin().ok());
+  EXPECT_EQ(connection.execute(insert_k).code(), StatusCode::kBusyTimeout);
+  EXPECT_TRUE(connection.rollback().ok());
+  // At COMMIT: a lost insert race with a commit not yet durable.
+  ASSERT_TRUE(connection.begin().ok());
+  EXPECT_TRUE(connection.execute([&](StatementContext& ctx) { return ctx.insert(table, "j", "mine"); }).ok());
+  std::thread winner([&] {
+    auto w = manager.begin();
+    w->put(table, "j", "theirs");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  {
+    std::unique_lock<std::mutex> guard(log.mutex);
+    EXPECT_TRUE(log.changed.wait_for(guard, std::chrono::seconds(30), [&] { return log.syncs_started >= 2; }));
+  }
+  EXPECT_EQ(connection.commit().code(), StatusCode::kBusyTimeout);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
+  log.release();
+  committer.join();
+  winner.join();
 }
 
 // The wait ends with IO_ERROR when the log fails, not with a timeout.

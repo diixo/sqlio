@@ -22,6 +22,7 @@ const char* counter_name(Counter counter) noexcept {
     case Counter::kCommitCriticalSectionNanos: return "commit_critical_section_nanos";
     case Counter::kReadSetEntriesValidated: return "read_set_entries_validated";
     case Counter::kScanSetEntriesValidated: return "scan_set_entries_validated";
+    case Counter::kCommitsFailed: return "commits_failed";
     case Counter::kCount: break;
   }
   return "unknown";

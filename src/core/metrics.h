@@ -14,7 +14,7 @@ namespace sqlite_mt {
 //
 // Every transaction begun ends as exactly one of: a read-write or read-only
 // commit, a rollback, or a failed commit (conflicts, constraint failures,
-// commits out of memory, commits too old).
+// commits out of memory, commits too old, other failed commits).
 enum class Counter : std::size_t {
   kTransactionsBegun,
   kReadWriteCommits,       // committed with a CTS
@@ -38,6 +38,8 @@ enum class Counter : std::size_t {
   kCommitCriticalSectionNanos,  // total time the commit mutex was held by commits
   kReadSetEntriesValidated,     // point reads checked at commit (step 1)
   kScanSetEntriesValidated,     // scan batches re-scanned at commit (step 2)
+  kCommitsFailed,          // commits failed otherwise: IO_ERROR, COMMIT_OUTCOME_UNKNOWN,
+                           // BUSY_TIMEOUT, MISUSE, CORRUPT, ...
   kCount
 };
 

@@ -110,6 +110,7 @@ Status Connection::commit() {
   const Entry entry(*this);
   if (!entry) return kConcurrentUse;
   if (txn_ == nullptr) return kNoTransaction;
+  txn_->set_wait_deadline(deadline_after(options_.timeout));
   const Status status = manager_.commit(*txn_);  // rolled back if it failed
   txn_.reset();
   return status;
@@ -140,6 +141,7 @@ Status Connection::execute(const Body& body) {
   interrupted_.store(false, std::memory_order_relaxed);  // only running statements
   if (txn_ == nullptr) return execute_autocommit(body);
 
+  txn_->set_wait_deadline(deadline_after(options_.timeout));  // per statement
   StatementContext context(*txn_, interrupted_, 1);
   const Status status = body(context);
   if (!status.ok()) after_failure(status);
@@ -151,6 +153,7 @@ Status Connection::execute_autocommit(const Body& body) {
   std::chrono::microseconds pause = options_.backoff;
   for (int attempt = 1;; ++attempt) {
     std::unique_ptr<Transaction> txn = manager_.begin();
+    txn->set_wait_deadline(deadline);  // its waits count against the timeout too
     StatementContext context(*txn, interrupted_, attempt);
     Status status = body(context);  // on exception, ~Transaction releases it
     if (!status.ok()) {

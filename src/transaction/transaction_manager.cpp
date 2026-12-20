@@ -28,6 +28,8 @@ constexpr Status kOutcomeUnknown(StatusCode::kCommitOutcomeUnknown,
 constexpr Status kExpiredCommit(StatusCode::kSnapshotTooOld,
                                 "snapshot expired by the long-reader limit; "
                                 "transaction rolled back");
+constexpr Status kWaitTimedOut(StatusCode::kBusyTimeout,
+                              "statement timeout reached while waiting for a commit to become durable");
 constexpr Status kLogClosed(StatusCode::kMisuse, "the database is closed");
 constexpr Status kCursorClosed(StatusCode::kMisuse, "cursor is closed");
 constexpr Status kCursorRolledBack(StatusCode::kMisuse, "cursor's transaction was rolled back");
@@ -307,8 +309,8 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   if (newest.state == VersionState::kLive) {
     // The key may come from a commit that is accepted but not yet durable:
     // report it only once it is (a crash could take it back).
-    const Result<bool> published = manager_->wait_published(newest.cts);
-    if (!published.ok()) return published.status();
+    const Status durable = wait_durable(newest.cts);
+    if (!durable.ok()) return durable;
     if (record_existing) {
       reads_.push_back(ReadEntry{&table, std::move(key), true, newest.cts});
       observed_beyond_snapshot_ = true;
@@ -379,6 +381,11 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) noex
   }
   txn.cursors_.clear();
   txn.state_ = state;
+  if (state != Transaction::State::kCommitted) {
+    // Also after COMMIT_OUTCOME_UNKNOWN: the caller is not told it committed.
+    txn.commit_ts_ = kNoTimestamp;
+    txn.serialized_at_ = kNoTimestamp;
+  }
   txn.reads_.clear();
   txn.scans_.clear();
   txn.writes_.clear();
@@ -452,8 +459,8 @@ Status TransactionManager::commit(Transaction& txn) {
   }
   // A lost insert race is reported once the winning commit is durable.
   if (outcome.code() == StatusCode::kConstraint && log_ != nullptr && txn.conflict_ts_ != kNoTimestamp) {
-    const Result<bool> published = wait_published(txn.conflict_ts_);
-    if (!published.ok()) outcome = published.status();
+    const Status durable = txn.wait_durable(txn.conflict_ts_);
+    if (!durable.ok()) outcome = durable;
   }
   if (outcome.ok()) {
     for (std::size_t i = 0; i < frozen.size(); ++i) {
@@ -473,7 +480,7 @@ Status TransactionManager::commit(Transaction& txn) {
     case StatusCode::kConstraint: metrics_.add(Counter::kConstraintFailures); break;
     case StatusCode::kSnapshotTooOld: metrics_.add(Counter::kCommitsTooOld); break;
     case StatusCode::kNoMemory: metrics_.add(Counter::kCommitsOutOfMemory); break;
-    default: break;
+    default: metrics_.add(Counter::kCommitsFailed); break;
   }
   SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");  // published if ok
   return outcome;
@@ -630,8 +637,7 @@ Status TransactionManager::make_durable_and_publish(Transaction& txn) {
     // accepted commit, which may not be durable yet: it waits until that is
     // published (or the log fails), so it never reports state a crash could
     // take back.
-    const Result<bool> published = wait_published(txn.serialized_at_);
-    return published.ok() ? Status::Ok() : published.status();
+    return txn.wait_durable(txn.serialized_at_);
   }
   SQLITE_MT_TEST_POINT("transaction.transaction_manager.make_durable.before_sync");
   Status synced = Status::Ok();
@@ -657,6 +663,12 @@ Status TransactionManager::make_durable_and_publish(Transaction& txn) {
   } catch (...) {
   }
   return Status::Ok();
+}
+
+Status Transaction::wait_durable(Timestamp cts) const {
+  const Result<bool> published = manager_->wait_published(cts, wait_deadline_);
+  if (!published.ok()) return published.status();
+  return published.value() ? Status::Ok() : kWaitTimedOut;
 }
 
 Result<bool> TransactionManager::wait_published(Timestamp cts, std::chrono::steady_clock::time_point deadline) {
