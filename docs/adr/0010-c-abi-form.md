@@ -22,7 +22,7 @@ Option C.
 
 - Every public symbol starts with `sqlite_mt_`; every macro with `SQLITE_MT_`. One public C header, `include/sqlite_mt/sqlite_mt.h`, valid C99 and C++17, with `extern "C"`. The C++ RAII facade (FR-API-02) is a separate header-only layer, `include/sqlite_mt/sqlite_mt.hpp`, over the C functions only.
 - Functions take SQLite's name after the prefix and SQLite's parameters where the behaviour is the same (`sqlite_mt_open_v2(filename, &db, flags, vfs_name)`; `vfs_name` must be NULL in M4). Where ADR-0008 changes the behaviour (conflicts, `txn_state`, exclusive transactions) the name stays and the header documents the difference.
-- The functions of M4 are exactly ADR-0008's M4 list, plus what statements need: `open_v2`, `close`, `close_v2`, `prepare_v2` (with the tail), `bind_*` (null, int64, double, text, blob, zeroblob is not in M4), `bind_parameter_count`, `clear_bindings`, `step`, `reset`, `finalize`, `column_count`, `column_type`, `column_name`, `column_int64`, `column_double`, `column_text`, `column_blob`, `column_bytes`, `changes64`, `total_changes64`, `last_insert_rowid`, `get_autocommit`, `txn_state`, `db_readonly`, `stmt_readonly`, `busy_timeout`, `limit`, `errcode`, `extended_errcode`, `errmsg`, `errstr`, `interrupt`, `is_interrupted`, `libversion`, `libversion_number`, `sourceid`, `free`.
+- The functions of M4 are ADR-0008's M4 list, the statement functions it presumes, and three of SQLite's basic functions (plain `close`, `errstr`, `free`): `open_v2`, `close`, `close_v2`, `prepare_v2` (with the tail), `bind_*` (null, int64, double, text, blob, zeroblob is not in M4), `bind_parameter_count`, `clear_bindings`, `step`, `reset`, `finalize`, `column_count`, `column_type`, `column_name`, `column_int64`, `column_double`, `column_text`, `column_blob`, `column_bytes`, `changes64`, `total_changes64`, `last_insert_rowid`, `get_autocommit`, `txn_state`, `db_readonly`, `stmt_readonly`, `busy_timeout`, `limit`, `errcode`, `extended_errcode`, `errmsg`, `errstr`, `interrupt`, `is_interrupted`, `libversion`, `libversion_number`, `sourceid`, `extended_result_codes`, `free`.
 
 ### Handles
 
@@ -32,7 +32,8 @@ Option C.
 ### Result codes
 
 - The values are SQLite's: `SQLITE_MT_OK` 0, `SQLITE_MT_ERROR` 1, `SQLITE_MT_BUSY` 5, ..., `SQLITE_MT_ROW` 100, `SQLITE_MT_DONE` 101, and SQLite's extended codes (`SQLITE_MT_BUSY_SNAPSHOT` = 5 | 2 << 8, `SQLITE_MT_CONSTRAINT_PRIMARYKEY`, ...). A client may compare them with SQLite's constants. `errcode` returns the primary code, `extended_errcode` the extended one.
-- Each sqlite-mt `StatusCode` maps to them as ADR-0008's table says. The extended I/O codes for `IO_ERROR` and `COMMIT_OUTCOME_UNKNOWN` are chosen in M4-10 and listed in the header: the outcome-unknown case must be distinguishable by the extended code.
+- Each sqlite-mt `StatusCode` maps to them as ADR-0008's table says (completed in M4-1 with `SQLITE_ERROR`, `SQLITE_MISMATCH`, `SQLITE_CONSTRAINT_ROWID` and `SQLITE_FULL`, which need new status codes).
+- As in SQLite, functions return the primary code (`SQLITE_MT_BUSY`, not `SQLITE_MT_BUSY_SNAPSHOT`) unless the connection was opened with `SQLITE_MT_OPEN_EXRESCODE` or `sqlite_mt_extended_result_codes(db, 1)` was called (both added to the M4 list); `errcode` always gives the primary code and `extended_errcode` the extended one. Retry loops that look for `SQLITE_BUSY` therefore work either way. The extended I/O codes for `IO_ERROR` and `COMMIT_OUTCOME_UNKNOWN` are chosen in M4-10 and listed in the header: the outcome-unknown case must be distinguishable by the extended code.
 - `errmsg` is the message of the last failed call on the connection (UTF-8, valid until the next call on it), never containing user data beyond what SQLite's messages contain (NFR-SEC-03). `errstr` gives SQLite's generic text for a code.
 
 ### Strings, values and memory
@@ -54,7 +55,7 @@ Option C.
 
 ## Consequences
 
-- The Python driver (M5) and Django backend can follow CPython's `sqlite3` module call for call, with the prefix changed.
+- The Python driver (M5) can follow CPython's `sqlite3` module for the functions it shares with this ABI; the others CPython uses (user functions, authorizer, progress handler, trace, blob I/O, backup, serialize, `column_decltype`, `complete_statement`) come with the milestones ADR-0008 gives them.
 - A process can load sqlite-mt next to a real SQLite.
 - The numeric codes of SQLite become part of sqlite-mt's ABI, so their meaning cannot drift: the mapping table is tested row by row (ADR-0008).
 - Functions SQLite has but this ABI lacks are simply absent, never stubs that pretend to work.

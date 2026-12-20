@@ -45,14 +45,17 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `CONFLICT` | `SQLITE_BUSY_SNAPSHOT` ("the snapshot is stale, restart the transaction", so SQLite retry loops work) | `OperationalError` |
 | `BUSY_TIMEOUT` | `SQLITE_BUSY` | `OperationalError` |
 | `SNAPSHOT_TOO_OLD` | `SQLITE_ABORT` | `OperationalError` |
-| `CONSTRAINT` | `SQLITE_CONSTRAINT_UNIQUE`, `_PRIMARYKEY`, `_NOTNULL`, ... | `IntegrityError` |
+| `CONSTRAINT` | `SQLITE_CONSTRAINT_UNIQUE`, `_PRIMARYKEY`, `_ROWID` (a duplicate rowid in a table without an INTEGER PRIMARY KEY), `_NOTNULL`, ... | `IntegrityError` |
+| `MISMATCH` (added in M4-1: `datatype mismatch`) | `SQLITE_MISMATCH` | `IntegrityError` (CPython maps `SQLITE_MISMATCH` with the constraint codes; to verify before M5) |
+| `ERROR` (added in M4-1: a syntax error, an unknown table, column or function, a wrong argument count, a function error such as `abs` overflow, and the limits SQLite reports this way) | `SQLITE_ERROR` | `OperationalError` |
+| `FULL` (added in M4-1: no rowid left) | `SQLITE_FULL` | `OperationalError` |
 | `INTERRUPTED` | `SQLITE_INTERRUPT` | `OperationalError` |
 | `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN` | `SQLITE_IOERR` (extended codes chosen in M4) | `OperationalError` |
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
 | `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` | `DatabaseError` |
 | `UNSUPPORTED` on a file that is read-only for sqlite-mt | `SQLITE_READONLY` | `OperationalError` |
 | `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` or `NotSupportedError` |
-| `LIMIT_EXCEEDED` | `SQLITE_TOOBIG` or `SQLITE_RANGE` | `DataError` for `SQLITE_TOOBIG`, `InterfaceError` for `SQLITE_RANGE` (as CPython) |
+| `LIMIT_EXCEEDED` | `SQLITE_TOOBIG` for an SQL text or a value that is too long; `SQLITE_RANGE` for a bind index out of range; `SQLITE_ERROR` for the limits SQLite reports so (too many columns, a `?NNN` out of range, an expression too deep; M4-1) | `DataError` for `SQLITE_TOOBIG`, `InterfaceError` for `SQLITE_RANGE` (as CPython), `OperationalError` for `SQLITE_ERROR` |
 | `MISUSE` | `SQLITE_MISUSE` | `InterfaceError` (as CPython maps `SQLITE_MISUSE`; misuse the Python layer detects itself, such as a closed cursor, stays `ProgrammingError`) |
 | `NO_MEMORY` | `SQLITE_NOMEM` | `MemoryError` |
 | `NOT_FOUND` (open) | `SQLITE_CANTOPEN` | `OperationalError` |
