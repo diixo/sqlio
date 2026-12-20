@@ -523,14 +523,22 @@ TEST(CheckpointTest, APageReadBeforeACommitIsNotCachedOverIt) {
     std::unique_lock<std::mutex> lock(mutex);
     EXPECT_TRUE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return parked; }));
   }
-  write_rows(s, 2, 2, 90);  // rewrites row 2 on the root leaf
-  require_ok(s.pager->flush(), "commit");
-  {
-    std::lock_guard<std::mutex> lock(mutex);
-    released = true;
-    changed.notify_all();
+  const auto release_reader = [&] {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      released = true;
+      changed.notify_all();
+    }
+    if (reader.joinable()) reader.join();
+  };
+  try {
+    write_rows(s, 2, 2, 90);  // rewrites row 2 on the root leaf
+    require_ok(s.pager->flush(), "commit");
+  } catch (...) {
+    release_reader();  // no joinable thread left behind a failure
+    throw;
   }
-  reader.join();
+  release_reader();
   const std::vector<std::uint8_t> now = *s.pager->page(root).value();
   EXPECT_NE(now, old_bytes) << "the reader's stale copy was cached over the commit";
   EXPECT_EQ(rows_seen_by_sqlite_mt(s), 3);

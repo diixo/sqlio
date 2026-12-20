@@ -85,9 +85,10 @@ TEST(TestPointsTest, DestroyingAHandlerWaitsForRunningCalls) {
   std::thread hitter([] { SQLITE_MT_TEST_POINT("test.point.slow"); });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   while (!inside.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-  ASSERT_TRUE(inside.load()) << "the handler never ran";
+  EXPECT_TRUE(inside.load()) << "the handler never ran";
+  const bool ran = inside.load();
   handler.reset();  // must wait for the running call
-  EXPECT_TRUE(finished.load());
+  if (ran) EXPECT_TRUE(finished.load());
   hitter.join();
 }
 

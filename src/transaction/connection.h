@@ -132,6 +132,7 @@ class Connection {
   Status execute_autocommit(const Body& body);
   // Ends a statement that failed: kInterrupted also rolls back `txn`.
   void after_failure(const Status& status);
+  void count_timeout(const Status& status);
 
   TransactionManager& manager_;
   const ConnectionOptions options_;

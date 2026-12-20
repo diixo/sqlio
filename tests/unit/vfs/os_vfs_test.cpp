@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -337,9 +338,17 @@ TEST(OsVfsLockTest, AnotherProcessIsRejectedAndInheritedHandlesAreRefused) {
     if (file->read_at(0, &byte, 1).status().code() != StatusCode::kMisuse) result |= 1;
     if (file->lock_exclusive().code() != StatusCode::kMisuse) result |= 2;
     file.reset();  // the inherited handle's destructor must not unlock
-    OsVfs child_vfs;
-    Result<std::unique_ptr<File>> own = child_vfs.open(path, {false, false});
-    if (!own.ok() || own.value()->lock_exclusive().code() != StatusCode::kBusyTimeout) result |= 4;
+    // Another process asks the OS directly (no OsVfs: the child must not use
+    // one, and the forked copy of the process-wide table would answer from
+    // the parent's entry): a write lock on SQLite's lock bytes conflicts.
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    struct flock range {};
+    range.l_type = F_WRLCK;
+    range.l_whence = SEEK_SET;
+    range.l_start = 0x40000000;  // SQLite's pending, reserved and shared bytes
+    range.l_len = 512;
+    if (fd < 0 || ::fcntl(fd, F_SETLK, &range) == 0 || (errno != EAGAIN && errno != EACCES)) result |= 4;
+    if (fd >= 0) ::close(fd);
     return result;
   });
   EXPECT_EQ(code, 0) << "bit 1: read after fork, 2: lock after fork, 4: second process";

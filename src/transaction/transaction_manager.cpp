@@ -412,6 +412,18 @@ Status TransactionManager::commit(Transaction& txn) {
   }
 
   const Timestamp snapshot = txn.snapshot();
+  // A commit accepted with a timestamp counts as a user of the log until
+  // commit() returns (exceptions included), so that close_log() returns
+  // only once nothing of this call touches the manager or the log again.
+  struct LogUse {
+    TransactionManager* manager;
+    bool active = false;
+    ~LogUse() {
+      if (!active) return;
+      std::lock_guard<std::mutex> guard(manager->commit_mutex_);
+      if (--manager->log_users_ == 0) manager->log_idle_.notify_all();
+    }
+  } log_use{this};
   // Open cursors: their unread ranges join the scan set, and each gets a
   // copy of our writes in its range, used after commit (ADR-0001).
   std::vector<StagedWrites> frozen;
@@ -434,29 +446,19 @@ Status TransactionManager::commit(Transaction& txn) {
     } catch (const std::bad_alloc&) {
       outcome = kNoMemory;
     }
-    // Accepted with a timestamp: it uses the log until durable.
-    if (outcome.ok() && log_ != nullptr && txn.commit_ts_ != kNoTimestamp) ++log_users_;
+    // Accepted with a timestamp: it uses the log (and the manager) until commit() returns.
+    if (outcome.ok() && log_ != nullptr && txn.commit_ts_ != kNoTimestamp) {
+      ++log_users_;
+      log_use.active = true;
+    }
     metrics_.add(Counter::kCommitCriticalSectionNanos,
                  static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now() - entered)
                                                 .count()));
   }
   // With a commit log: durable, then published, then acknowledged.
-  if (outcome.ok() && log_ != nullptr) {
-    const bool uses_log = txn.commit_ts_ != kNoTimestamp;
-    // Exceptions included: a commit with a timestamp never leaves the log
-    // used (close_log would wait forever).
-    struct Release {
-      TransactionManager* manager;
-      bool active;
-      ~Release() {
-        if (!active) return;
-        std::lock_guard<std::mutex> guard(manager->commit_mutex_);
-        if (--manager->log_users_ == 0) manager->log_idle_.notify_all();
-      }
-    } release{this, uses_log};
-    outcome = make_durable_and_publish(txn);
-  }
+  if (outcome.ok() && log_ != nullptr) outcome = make_durable_and_publish(txn);
+
   // A lost insert race is reported once the winning commit is durable.
   if (outcome.code() == StatusCode::kConstraint && log_ != nullptr && txn.conflict_ts_ != kNoTimestamp) {
     const Status durable = txn.wait_durable(txn.conflict_ts_);

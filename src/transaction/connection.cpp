@@ -113,6 +113,7 @@ Status Connection::commit() {
   txn_->set_wait_deadline(deadline_after(options_.timeout));
   const Status status = manager_.commit(*txn_);  // rolled back if it failed
   txn_.reset();
+  count_timeout(status);
   return status;
 }
 
@@ -123,6 +124,12 @@ Status Connection::rollback() {
   manager_.rollback(*txn_);
   txn_.reset();
   return Status::Ok();
+}
+
+// A statement or commit that timed out in a wait for durability (the retry's
+// own timeout is counted where it is decided).
+void Connection::count_timeout(const Status& status) {
+  if (status.code() == StatusCode::kBusyTimeout) manager_.metrics().add(Counter::kBusyTimeouts);
 }
 
 void Connection::after_failure(const Status& status) {
@@ -145,6 +152,7 @@ Status Connection::execute(const Body& body) {
   StatementContext context(*txn_, interrupted_, 1);
   const Status status = body(context);
   if (!status.ok()) after_failure(status);
+  count_timeout(status);
   return status;  // explicit transactions are never retried
 }
 
@@ -159,10 +167,14 @@ Status Connection::execute_autocommit(const Body& body) {
     if (!status.ok()) {
       manager_.rollback(*txn);
       after_failure(status);
+      count_timeout(status);
       return status;
     }
     status = manager_.commit(*txn);
-    if (status.code() != StatusCode::kConflict) return status;
+    if (status.code() != StatusCode::kConflict) {
+      count_timeout(status);
+      return status;
+    }
     if (context.delivered_ || attempt > options_.max_autocommit_retries) return status;
 
     // Retry: first let the conflicting commit become visible, so the new

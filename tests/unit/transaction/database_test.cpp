@@ -360,11 +360,11 @@ TEST(CommitLogTest, TheStatementTimeoutBoundsWaitsForDurability) {
   const auto insert_k = [&](StatementContext& ctx) { return ctx.insert(table, "k", "mine"); };
   const auto started = std::chrono::steady_clock::now();
   EXPECT_EQ(connection.execute(insert_k).code(), StatusCode::kBusyTimeout);
-  ASSERT_TRUE(connection.begin().ok());
+  EXPECT_TRUE(connection.begin().ok());
   EXPECT_EQ(connection.execute(insert_k).code(), StatusCode::kBusyTimeout);
   EXPECT_TRUE(connection.rollback().ok());
   // At COMMIT: a lost insert race with a commit not yet durable.
-  ASSERT_TRUE(connection.begin().ok());
+  EXPECT_TRUE(connection.begin().ok());
   EXPECT_TRUE(connection.execute([&](StatementContext& ctx) { return ctx.insert(table, "j", "mine"); }).ok());
   std::thread winner([&] {
     auto w = manager.begin();
@@ -376,6 +376,7 @@ TEST(CommitLogTest, TheStatementTimeoutBoundsWaitsForDurability) {
     EXPECT_TRUE(log.changed.wait_for(guard, std::chrono::seconds(30), [&] { return log.syncs_started >= 2; }));
   }
   EXPECT_EQ(connection.commit().code(), StatusCode::kBusyTimeout);
+  EXPECT_EQ(manager.metrics().get(Counter::kBusyTimeouts), 3u);  // the statements and the commit
   EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
   log.release();
   committer.join();
@@ -772,6 +773,54 @@ TEST(DatabaseTest, CloseWaitsForACommitInFlight) {
   vfs.crash(CrashMode::kLoseUnsynced);
   auto reopened = open_db(vfs, "/db/test.db");
   EXPECT_EQ(rows_of(*reopened, "t"), 1);
+}
+
+// close() returns only after an accepted commit's commit() returned (it
+// still touches the manager after the sync: publishing, finishing the
+// transaction, counters), so the database may be destroyed right after.
+TEST(DatabaseTest, CloseReturnsOnlyAfterTheCommitCallReturned) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool parked = false;
+  bool released = false;
+  std::atomic<std::thread::id> committer_id{};
+  test_points::ScopedHandler park("transaction.transaction_manager.commit.finished", [&] {
+    if (std::this_thread::get_id() != committer_id.load()) return;
+    std::unique_lock<std::mutex> lock(mutex);
+    parked = true;
+    changed.notify_all();
+    changed.wait_for(lock, std::chrono::seconds(30), [&] { return released; });
+  });
+  auto w = db->manager().begin();
+  w->put(*t, key(1), record("x"));
+  std::thread committer([&] {
+    committer_id.store(std::this_thread::get_id());
+    EXPECT_TRUE(db->manager().commit(*w).ok());
+  });
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    EXPECT_TRUE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return parked; }));
+  }
+  std::atomic<bool> closed{false};
+  std::thread closer([&] {
+    EXPECT_TRUE(db->close().ok());
+    closed = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_FALSE(closed.load()) << "close returned while commit() was still running";
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    released = true;
+    changed.notify_all();
+  }
+  committer.join();
+  closer.join();
+  EXPECT_TRUE(closed.load());
 }
 
 // table() that passed its closed check before close() ran finds the
