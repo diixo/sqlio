@@ -284,7 +284,9 @@ Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions o
 Result<bool> OsVfs::exists(const std::string& path) {
   struct stat st;
   if (::stat(path.c_str(), &st) == 0) return true;
-  return errno == ENOENT ? Result<bool>(false) : Result<bool>(kStatFailed);
+  // A name that cannot exist does not (as SQLite's unixAccess reads it).
+  return errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG ? Result<bool>(false)
+                                                                     : Result<bool>(kStatFailed);
 }
 
 Status OsVfs::remove(const std::string& path) {

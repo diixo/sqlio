@@ -97,6 +97,21 @@ TEST(OsVfsTest, MissingFilesAndRemoval) {
   EXPECT_FALSE(std::filesystem::exists(path));
 }
 
+// Names that cannot exist do not exist (as SQLite's xAccess reads them): a
+// name longer than the file system allows, and a path through a file.
+TEST(OsVfsTest, NamesThatCannotExistDoNotExist) {
+  TempDir dir;
+  OsVfs vfs;
+  const Result<bool> long_name = vfs.exists(dir.file(std::string(700, 'n')));
+  ASSERT_TRUE(long_name.ok()) << long_name.status().to_string();
+  EXPECT_FALSE(long_name.value());
+  const std::string file = dir.file("plain");
+  { auto f = open_file(vfs, file); }
+  const Result<bool> through_file = vfs.exists(file + "/below");
+  ASSERT_TRUE(through_file.ok()) << through_file.status().to_string();
+  EXPECT_FALSE(through_file.value());
+}
+
 TEST(OsVfsTest, IdentityFollowsTheFileNotThePath) {
   TempDir dir;
   OsVfs vfs;
