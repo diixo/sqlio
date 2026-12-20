@@ -47,8 +47,8 @@ Option C. A conformance toolset in `tests/conformance/`, separate from the unit 
    - The suites:
      - **M3 (now):** the database files of SQLite's fuzz corpus and test tree. sqlite-mt opens each file. It must reach the same verdict as SQLite (readable, `CORRUPT`, or read-only for unsupported content), never crash, and return the same rows where both read them. This exercises the format, recovery and b-tree reading against inputs that once broke SQLite.
      - **M4:** an SLT runner over the SQL subset sqlite-mt supports. The manifest grows with the subset.
-     - **M4:** a `testfixture` built over sqlite-mt's C API equivalents (ADR-0008), which runs the TCL scripts. Internals-specific scripts are skipped with a reason.
-     - **M4:** ports of `threadtest3` and `mptester` (M8 for several processes).
+     - **M6** (moved from M4 by the owner, 2026-12-20: these need indexes, joins, aggregates and PRAGMAs, so on the M4 subset nearly everything would be skipped): a `testfixture` built over sqlite-mt's C API equivalents (ADR-0008), which runs the TCL scripts. Internals-specific scripts are skipped with a reason.
+     - **M6:** a port of `threadtest3` (moved from M4 likewise); `mptester` in M8, for several processes.
 
 3. **Fault testing in SQLite's style.**
    - What we already have stays: MemoryVfs failure at the N-th operation, torn writes, and crashes keeping or losing unsynced data.
@@ -61,7 +61,7 @@ Option C. A conformance toolset in `tests/conformance/`, separate from the unit 
    - **Soak runs.** Writers, readers, cursors, garbage collection, expiry, checkpoints, failing commits and crashes run for a fixed time with a serializability check. They run under TSan and ASan.
 
 5. **Benchmarks, kept apart from correctness.**
-   - `speedtest1` is ported once SQL exists (M4/M7) and compared with SQLite single-threaded.
+   - `speedtest1` is ported in M7 (it needs indexes and joins) and compared with SQLite single-threaded.
    - Our own concurrent-writer benchmark (M7, NFR-PERF-01) measures throughput and latency percentiles for N writers, with the same durability as the SQLite WAL baseline.
 
 **Running.**
