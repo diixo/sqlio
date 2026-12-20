@@ -142,17 +142,35 @@ Status Wal::append_commit(const std::map<PageNumber, PageRef>& pages, PageNumber
   std::lock_guard<std::mutex> guard(mutex_);
   if (read_only_) return kReadOnlyWal;
   if (failed_) return kUnknownState;
+  if (restart_pending_) {
+    // Every frame is in the database file: start again from the beginning,
+    // with salts no old frame has (SQLite's walRestartHdr).
+    std::random_device random;
+    header_.checkpoint_sequence += 1;
+    header_.salt1 += 1;
+    header_.salt2 = random();
+    frames_ = 0;
+    durable_frames_ = 0;
+    checkpointed_ = 0;
+    restart_pending_ = false;
+  }
   const std::size_t frame_size = sqlite_format::kWalFrameHeaderSize + header_.page_size;
-  // The whole commit in one buffer (and the WAL header before the first).
+  // The whole commit in one buffer.
   std::vector<std::uint8_t> bytes;
-  bytes.reserve(pages.size() * frame_size + sqlite_format::kWalHeaderSize);
+  bytes.reserve(pages.size() * frame_size);
   sqlite_format::WalChecksum chain = chain_;
-  std::uint64_t offset = sqlite_format::kWalHeaderSize + frames_ * frame_size;
+  const std::uint64_t offset = sqlite_format::kWalHeaderSize + frames_ * frame_size;
   if (frames_ == 0) {
+    // A new header goes first, alone, and is synced before any frame is
+    // written (SQLite's syncHeader): after a restart the old frames are
+    // still there, and a crash that kept the old header with some of them
+    // would bring back an old commit over the newer database file.
     const auto header = sqlite_format::encode_wal_header(header_);
-    bytes.insert(bytes.end(), header.begin(), header.end());
+    const Status written = file_->write_at(0, ByteView(header.data(), header.size()));
+    if (!written.ok()) return fail(written);
+    const Status synced = file_->sync();
+    if (!synced.ok()) return fail(synced);
     chain = sqlite_format::wal_checksum(header_.big_endian_checksum, header.data(), 24);
-    offset = 0;
   }
   std::size_t i = 0;
   for (const auto& page : pages) {
@@ -189,22 +207,34 @@ Status Wal::sync() {
 }
 
 Result<PageRef> Wal::read(PageNumber number) {
-  std::uint64_t frame = 0;
-  {
+  for (;;) {
+    std::uint64_t frame = 0;
+    std::uint64_t generation = 0;
+    std::uint32_t page_size = 0;
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      if (failed_) return kUnknownState;  // what the WAL holds is unknown until recovery
+      const auto it = index_.find(number);
+      if (it == index_.end()) return PageRef();
+      frame = it->second;
+      generation = generation_;
+      page_size = header_.page_size;
+    }
+    // Read outside the lock. A checkpoint may meanwhile have moved every
+    // page to the database file (and a restart or TRUNCATE then reused or
+    // cut the frame): then the bytes read are not to be trusted, and the
+    // lookup starts again.
+    const std::size_t frame_size = sqlite_format::kWalFrameHeaderSize + page_size;
+    const std::uint64_t offset =
+        sqlite_format::kWalHeaderSize + (frame - 1) * frame_size + sqlite_format::kWalFrameHeaderSize;
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size});
+    const Result<std::size_t> got = file_->read_at(offset, bytes->data(), bytes->size());
     std::lock_guard<std::mutex> guard(mutex_);
-    if (failed_) return kUnknownState;  // what the WAL holds is unknown until recovery
-    const auto it = index_.find(number);
-    if (it == index_.end()) return PageRef();
-    frame = it->second;
+    if (generation_ != generation) continue;
+    if (!got.ok()) return got.status();
+    if (got.value() != bytes->size()) return Status(StatusCode::kIoError, "short read in the WAL");
+    return PageRef(std::move(bytes));
   }
-  const std::size_t frame_size = sqlite_format::kWalFrameHeaderSize + header_.page_size;
-  const std::uint64_t offset =
-      sqlite_format::kWalHeaderSize + (frame - 1) * frame_size + sqlite_format::kWalFrameHeaderSize;
-  auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::size_t{header_.page_size});
-  const Result<std::size_t> got = file_->read_at(offset, bytes->data(), bytes->size());
-  if (!got.ok()) return got.status();
-  if (got.value() != bytes->size()) return Status(StatusCode::kIoError, "short read in the WAL");
-  return PageRef(std::move(bytes));
 }
 
 std::uint64_t Wal::frame_count() const {
@@ -215,6 +245,78 @@ std::uint64_t Wal::frame_count() const {
 std::uint64_t Wal::durable_frame_count() const {
   std::lock_guard<std::mutex> guard(mutex_);
   return durable_frames_;
+}
+
+Result<CheckpointResult> Wal::checkpoint(File& db, CheckpointMode mode) {
+  if (read_only_) return kReadOnlyWal;
+  const Status synced = sync();  // commits appended but not yet durable
+  if (!synced.ok()) return synced;
+  std::map<PageNumber, std::uint64_t> frames;
+  PageNumber size = 0;
+  std::uint64_t total = 0;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (failed_) return kUnknownState;
+    frames = index_;
+    size = database_size_;
+    total = frames_;
+  }
+  // Readers keep reading these frames from the WAL meanwhile: nothing in it
+  // changes until the next commit.
+  const std::size_t page_size = header_.page_size;
+  const std::size_t frame_size = sqlite_format::kWalFrameHeaderSize + page_size;
+  std::vector<std::uint8_t> page(page_size);
+  for (const auto& entry : frames) {
+    if (entry.first > size) continue;  // not part of the database after the last commit
+    const std::uint64_t offset =
+        sqlite_format::kWalHeaderSize + (entry.second - 1) * frame_size + sqlite_format::kWalFrameHeaderSize;
+    const Result<std::size_t> got = file_->read_at(offset, page.data(), page_size);
+    if (!got.ok()) return got.status();
+    if (got.value() != page_size) return Status(StatusCode::kIoError, "short read in the WAL");
+    const Status written = db.write_at(std::uint64_t{entry.first - 1} * page_size, ByteView(page.data(), page_size));
+    if (!written.ok()) return written;
+  }
+  if (size > 0) {
+    const Result<std::uint64_t> db_size = db.size();
+    if (!db_size.ok()) return db_size.status();
+    const std::uint64_t wanted = std::uint64_t{size} * page_size;
+    if (db_size.value() > wanted) {
+      const Status cut = db.truncate(wanted);
+      if (!cut.ok()) return cut;
+    }
+  }
+  const Status db_synced = db.sync();
+  if (!db_synced.ok()) return db_synced;
+  CheckpointResult result;
+  std::lock_guard<std::mutex> guard(mutex_);
+  result.log_frames = frames_;
+  result.checkpointed_frames = total;
+  if (frames_ != total) {
+    // A commit ran meanwhile (checkpoints are to be serialized with
+    // commits): its pages are not in the file, so the WAL stays as it is.
+    checkpointed_ = total;
+    return result;
+  }
+  index_.clear();  // the database file holds every page now
+  ++generation_;   // readers holding a frame number look it up again
+  checkpointed_ = total;
+  restart_pending_ = true;
+  if (mode == CheckpointMode::kTruncate) {
+    const Status cut = file_->truncate(0);
+    if (!cut.ok()) return fail(cut);
+    const Status wal_synced = file_->sync();
+    if (!wal_synced.ok()) return fail(wal_synced);
+    frames_ = 0;
+    durable_frames_ = 0;
+    checkpointed_ = 0;
+    result = CheckpointResult();
+  }
+  return result;
+}
+
+std::uint64_t Wal::checkpointed_frame_count() const {
+  std::lock_guard<std::mutex> guard(mutex_);
+  return checkpointed_;
 }
 
 PageNumber Wal::database_size() const {

@@ -24,6 +24,7 @@ constexpr Status kNotNew(StatusCode::kMisuse, "initialize() needs a new, empty d
 constexpr Status kFull(StatusCode::kLimitExceeded, "database has the maximum number of pages");
 constexpr Status kBadRelease(StatusCode::kMisuse, "releasing a page outside the database");
 constexpr Status kNoWal(StatusCode::kMisuse, "no WAL in use");
+constexpr Status kPendingChanges(StatusCode::kMisuse, "a checkpoint needs every change committed first");
 constexpr Status kWalFailed(StatusCode::kIoError,
                             "an earlier WAL write or sync failed: reopen the database to recover");
 constexpr Status kWalNeedsPageOne(StatusCode::kMisuse,
@@ -135,10 +136,15 @@ Result<PageRef> Pager::read_from_file(PageNumber number) {
   // zeros (SQLite's behaviour).
   auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size()}, std::uint8_t{0});
   const std::uint64_t offset = std::uint64_t{number - 1} * page_size();
-  if (offset < file_size_) {
+  std::uint64_t file_size = 0;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    file_size = file_size_;
+  }
+  if (offset < file_size) {
     const Result<std::size_t> got = file_.read_at(offset, bytes->data(), bytes->size());
     if (!got.ok()) return got.status();
-    const std::uint64_t expected = std::min<std::uint64_t>(page_size(), file_size_ - offset);
+    const std::uint64_t expected = std::min<std::uint64_t>(page_size(), file_size - offset);
     if (got.value() < expected) return kShortRead;
   }
   return PageRef(std::move(bytes));
@@ -311,7 +317,16 @@ Status Pager::flush() {
   if (wal_ != nullptr) {
     const Status written = write_commit();
     if (!written.ok()) return written;
-    return sync();
+    const Status synced = sync();
+    if (!synced.ok()) return synced;
+    // The commit is durable; as SQLite's wal_autocheckpoint, a checkpoint
+    // that fails does not undo it (the WAL stays complete and is tried
+    // again after the next commit).
+    if (options_.autocheckpoint_frames > 0 &&
+        wal_->frame_count() - wal_->checkpointed_frame_count() >= options_.autocheckpoint_frames) {
+      (void)checkpoint(CheckpointMode::kPassive);
+    }
+    return Status::Ok();
   }
   if (!writability_.writable) return kReadOnlyFile;
   if (!has_changes()) return Status::Ok();
@@ -500,6 +515,23 @@ Status Pager::write_commit() {
 Status Pager::sync() {
   if (wal_ == nullptr) return kNoWal;
   return wal_->sync();
+}
+
+Result<CheckpointResult> Pager::checkpoint(CheckpointMode mode) {
+  if (wal_ == nullptr) return kNoWal;
+  if (!writability_.writable) return kReadOnlyFile;
+  if (has_changes()) return kPendingChanges;
+  {
+    // The file grows to the database's size before the WAL lets readers go
+    // to it, so a page past the old end is never read as zeros.
+    std::lock_guard<std::mutex> guard(mutex_);
+    file_size_ = std::max<std::uint64_t>(file_size_, std::uint64_t{page_count_} * page_size());
+  }
+  const Result<CheckpointResult> result = wal_->checkpoint(file_, mode);
+  if (!result.ok()) return result.status();
+  std::lock_guard<std::mutex> guard(mutex_);
+  file_size_ = std::uint64_t{page_count_} * page_size();
+  return result;
 }
 
 }  // namespace sqlite_mt

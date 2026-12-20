@@ -102,4 +102,28 @@ Result<Storage> open_storage(Vfs& vfs, const std::string& path, const StorageOpt
   return storage;
 }
 
+Status close_storage(Vfs& vfs, Storage& storage, const std::string& path) {
+  Status status = Status::Ok();
+  bool remove_wal = false;
+  if (storage.pager && storage.wal && storage.pager->writable()) {
+    storage.pager->discard();
+    const Result<CheckpointResult> done = storage.pager->checkpoint(CheckpointMode::kTruncate);
+    if (done.ok()) {
+      remove_wal = true;
+    } else {
+      status = done.status();
+    }
+  }
+  storage.pager.reset();
+  storage.wal.reset();
+  if (remove_wal) {
+    // SQLite deletes it without syncing the directory: if the deletion is
+    // lost, an empty WAL is left, which counts as nothing.
+    const Status removed = vfs.remove(path + "-wal");
+    if (!removed.ok() && removed.code() != StatusCode::kNotFound) status = removed;
+  }
+  storage.file.reset();
+  return status;
+}
+
 }  // namespace sqlite_mt

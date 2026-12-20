@@ -53,6 +53,14 @@ struct Storage {
 //    writable database without one gets a new WAL and switches to WAL mode.
 Result<Storage> open_storage(Vfs& vfs, const std::string& path, const StorageOptions& options = StorageOptions());
 
+// Closes `storage` as SQLite closes a WAL database (spec §10.1): a
+// writable one is checkpointed (TRUNCATE) and its WAL deleted, so the
+// closed file is a self-contained database in WAL mode; then the pager, the
+// WAL and the file (with its lock) are released. If the checkpoint fails,
+// the WAL is kept (complete, for the next open to recover) and the error
+// returned. `path` is the database's path. Pending changes are dropped.
+Status close_storage(Vfs& vfs, Storage& storage, const std::string& path);
+
 }  // namespace sqlite_mt
 
 #endif  // SQLITE_MT_STORAGE_STORAGE_H

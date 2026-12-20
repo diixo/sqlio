@@ -35,7 +35,14 @@ struct PagerOptions {
   // The file was opened read-only: nothing may be written (writable() is
   // false, whatever the file's content allows).
   bool read_only = false;
+  // With a WAL: after a durable commit, a PASSIVE checkpoint runs when the
+  // WAL holds at least this many frames not yet in the database file
+  // (SQLite's wal_autocheckpoint default, 1000; 0 disables it).
+  std::uint64_t autocheckpoint_frames = 1000;
 };
+
+struct CheckpointResult;
+enum class CheckpointMode;
 
 // Reads the pages of one database file through a bounded LRU cache. Opening
 // classifies the file (spec §1): rejected files fail to open; a valid file
@@ -136,6 +143,12 @@ class Pager {
   Status write_commit();
   // Makes the commits written so far durable (one sync for all of them).
   Status sync();
+
+  // Copies the WAL's committed pages into the database file
+  // (Wal::checkpoint); the next commit restarts the WAL. Commits must not
+  // run meanwhile; readers may. MISUSE without a WAL or with pending
+  // changes; UNSUPPORTED when read-only.
+  Result<CheckpointResult> checkpoint(CheckpointMode mode);
   // Drops every change since the last flush() (or open).
   void discard() noexcept;
   bool has_changes() const;

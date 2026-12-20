@@ -8,7 +8,8 @@
 // in memory (no -shm file): the newest committed frame of each page.
 //
 // open() recovers a WAL that is already there as SQLite does (M3-10);
-// checkpoints and restarts are M3-11, until then a WAL only grows.
+// checkpoint() copies its pages into the database file, after which the
+// next commit restarts it from the beginning (M3-11).
 
 #include "core/result.h"
 #include "format/wal_format.h"
@@ -22,6 +23,20 @@
 #include <string>
 
 namespace sqlite_mt {
+
+// SQLite's checkpoint modes (sqlite3_wal_checkpoint_v2). sqlite-mt keeps
+// older row versions in memory (ADR-0002), so no reader ever needs WAL
+// frames and a checkpoint never waits: PASSIVE, FULL and RESTART all copy
+// every committed frame and let the next commit restart the WAL; TRUNCATE
+// also cuts the WAL file to 0 bytes.
+enum class CheckpointMode { kPassive, kFull, kRestart, kTruncate };
+
+// As SQLite reports it: the frames in the WAL file and how many of them
+// are in the database file (both 0 after TRUNCATE).
+struct CheckpointResult {
+  std::uint64_t log_frames = 0;
+  std::uint64_t checkpointed_frames = 0;
+};
 
 class Wal {
  public:
@@ -57,6 +72,20 @@ class Wal {
   // WAL's directory, so the new file's name survives a crash (spec §12).
   Status sync();
 
+  // Copies the newest committed copy of every page into `db` (the database
+  // file) and makes the WAL restart with the next commit (spec §10.1):
+  // appended commits are synced first; pages above the last commit's
+  // database size are skipped; the file is cut to that size and synced;
+  // then the pages are read from the file again. TRUNCATE also cuts the WAL
+  // to 0 bytes and syncs it. The restart writes a new header (salt-1 + 1, a
+  // random salt-2, checkpoint sequence + 1) at offset 0 and frames after it,
+  // over the old ones. A failed database write or sync leaves the WAL as it
+  // was (still complete); a failed WAL truncate or sync leaves it unusable.
+  // The caller serializes checkpoints with commits (if a commit runs anyway,
+  // the WAL is left as it was); readers may go on: a read that raced the
+  // checkpoint looks its page up again.
+  Result<CheckpointResult> checkpoint(File& db, CheckpointMode mode);
+
   // The newest committed copy of `number` in the WAL, or null if the WAL
   // has none. Pages appended by a commit are returned before its sync:
   // keeping them from other readers until the commit is durable is the
@@ -66,6 +95,8 @@ class Wal {
   // The database size in pages after the last commit (0: no commit).
   PageNumber database_size() const;
   std::uint64_t frame_count() const;
+  // Frames already copied into the database file by a checkpoint.
+  std::uint64_t checkpointed_frame_count() const;
   std::uint64_t durable_frame_count() const;
   bool failed() const;
 
@@ -89,6 +120,9 @@ class Wal {
   std::map<PageNumber, std::uint64_t> index_;  // page -> newest frame (1-based)
   bool directory_synced_ = false;
   bool failed_ = false;
+  std::uint64_t checkpointed_ = 0;  // frames copied into the database file
+  std::uint64_t generation_ = 0;    // incremented when the index is emptied by a checkpoint
+  bool restart_pending_ = false;    // the next commit starts the WAL again
 };
 
 }  // namespace sqlite_mt
