@@ -16,6 +16,14 @@
 namespace sqlite_mt {
 
 struct OsVfs::State {
+  // One table for the whole process, shared by every OsVfs: locks belong to
+  // the process (classic fcntl locks) or must at least be known to every
+  // VFS in it, and remove() must see handles opened through another VFS.
+  static const std::shared_ptr<State>& process() {
+    static const std::shared_ptr<State> state = std::make_shared<State>();
+    return state;
+  }
+
   struct Entry {
     std::size_t handles = 0;
     const File* lock_owner = nullptr;   // the handle that holds the lock

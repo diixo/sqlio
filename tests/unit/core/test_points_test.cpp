@@ -63,11 +63,12 @@ TEST(TestPointsTest, ConcurrentHitsAndHandlerChanges) {
   }
   for (int round = 0; round < 200; ++round) {
     test_points::ScopedHandler handler("test.point.concurrent", [&] { ++calls; });
+    SQLITE_MT_TEST_POINT("test.point.concurrent");  // surely seen: in the handler's scope
     std::this_thread::yield();
   }
   stop = true;
   for (std::thread& t : hitters) t.join();
-  SUCCEED() << calls.load() << " handler calls";
+  if (test_points::enabled()) EXPECT_GE(calls.load(), 200);
 }
 
 // Destroying a handler waits for a call that is already running, so the
@@ -82,7 +83,9 @@ TEST(TestPointsTest, DestroyingAHandlerWaitsForRunningCalls) {
     finished = true;
   });
   std::thread hitter([] { SQLITE_MT_TEST_POINT("test.point.slow"); });
-  while (!inside.load()) std::this_thread::yield();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!inside.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  ASSERT_TRUE(inside.load()) << "the handler never ran";
   handler.reset();  // must wait for the running call
   EXPECT_TRUE(finished.load());
   hitter.join();

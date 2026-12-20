@@ -206,7 +206,7 @@ class WindowsFile final : public File {
 
 }  // namespace
 
-OsVfs::OsVfs() : state_(std::make_shared<State>()) {}
+OsVfs::OsVfs() : state_(State::process()) {}
 OsVfs::~OsVfs() = default;
 
 Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions options) {

@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -123,6 +124,68 @@ TEST(OsVfsTest, IdentityFollowsTheFileNotThePath) {
   // The file stays open through `b` after `a` closes: still not removable.
   a.reset();
   EXPECT_EQ(vfs.remove(dir.file("db")).code(), StatusCode::kMisuse);
+}
+
+// Every OsVfs in a process shares one table of open files: a file open
+// through one cannot be removed through another (with per-instance tables
+// POSIX unlinked it and Windows refused with another error).
+TEST(OsVfsTest, OpenFilesAreKnownToEveryOsVfsInTheProcess) {
+  TempDir dir;
+  OsVfs first;
+  const std::string path = dir.file("db");
+  auto file = open_file(first, path);
+  {
+    OsVfs second;
+    EXPECT_EQ(second.remove(path).code(), StatusCode::kMisuse);
+  }
+  EXPECT_TRUE(std::filesystem::exists(path));
+  file.reset();
+  OsVfs third;
+  EXPECT_TRUE(third.remove(path).ok());
+}
+
+// Many threads opening, locking, unlocking and closing one file through
+// several OsVfs objects: at most one holds the lock at any time, and remove
+// never succeeds while a handle is open (run under TSan in CI).
+TEST(OsVfsTest, ConcurrentOpensLocksAndClosesKeepOneLockHolder) {
+  TempDir dir;
+  const std::string path = dir.file("db");
+  { OsVfs vfs; open_file(vfs, path); }
+  OsVfs vfs_a;
+  OsVfs vfs_b;
+  std::atomic<int> holders{0};
+  std::atomic<int> max_holders{0};
+  std::atomic<int> locked_rounds{0};
+  std::atomic<bool> removed{false};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 6; ++t) {
+    threads.emplace_back([&, t] {
+      Vfs& vfs = t % 2 == 0 ? static_cast<Vfs&>(vfs_a) : static_cast<Vfs&>(vfs_b);
+      for (int round = 0; round < 200; ++round) {
+        Result<std::unique_ptr<File>> file = vfs.open(path, {false, false});
+        if (!file.ok()) {
+          ADD_FAILURE() << file.status().to_string();
+          return;
+        }
+        if (vfs.remove(path).ok()) removed = true;  // never: this handle is open
+        if (file.value()->lock_exclusive().ok()) {
+          const int now = ++holders;
+          int seen = max_holders.load();
+          while (now > seen && !max_holders.compare_exchange_weak(seen, now)) {
+          }
+          std::this_thread::yield();
+          --holders;
+          ++locked_rounds;
+          if (round % 3 != 0) file.value()->unlock();  // else: closing releases
+        }
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  EXPECT_EQ(max_holders.load(), 1);
+  EXPECT_GT(locked_rounds.load(), 0);
+  EXPECT_FALSE(removed.load());
+  EXPECT_TRUE(std::filesystem::exists(path));
 }
 
 // --- SQLite's exclusive lock (spec §11) -----------------------------------------

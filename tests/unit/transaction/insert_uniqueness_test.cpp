@@ -414,6 +414,43 @@ TEST(RowidTest, TheCounterSaturatesInsteadOfOverflowing) {
   EXPECT_EQ(table.rowids().next_value(), std::numeric_limits<std::int64_t>::max());  // stays put
 }
 
+// Saturation under contention: the last 101 ids are each handed out once,
+// INT64_MAX among them, and every later allocation fails.
+TEST(RowidTest, TheCounterSaturatesOnceUnderContention) {
+  RowidCounter counter;
+  constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+  counter.advance_past(kMax - 101);
+  std::vector<std::vector<std::int64_t>> got(8);
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  for (std::size_t t = 0; t < got.size(); ++t) {
+    threads.emplace_back([&, t] {
+      for (int i = 0; i < 40; ++i) {
+        const Result<std::int64_t> id = counter.allocate();
+        if (id.ok()) {
+          got[t].push_back(id.value());
+        } else {
+          EXPECT_EQ(id.status().code(), StatusCode::kLimitExceeded);
+          ++failures;
+        }
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  std::set<std::int64_t> ids;
+  std::size_t total = 0;
+  for (const auto& list : got) {
+    ids.insert(list.begin(), list.end());
+    total += list.size();
+  }
+  EXPECT_EQ(total, 101u);
+  EXPECT_EQ(ids.size(), 101u);  // no id twice
+  EXPECT_EQ(*ids.begin(), kMax - 100);
+  EXPECT_EQ(*ids.rbegin(), kMax);
+  EXPECT_EQ(failures.load(), 8 * 40 - 101);
+  EXPECT_EQ(counter.allocate().status().code(), StatusCode::kLimitExceeded);
+}
+
 TEST(RowidTest, NegativeExplicitRowidsDoNotMoveTheCounter) {
   TransactionManager manager;
   VersionedTable table;

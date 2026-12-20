@@ -249,7 +249,7 @@ class PosixFile final : public File {
 
 }  // namespace
 
-OsVfs::OsVfs() : state_(std::make_shared<State>()) {}
+OsVfs::OsVfs() : state_(State::process()) {}
 OsVfs::~OsVfs() = default;
 
 Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions options) {
@@ -273,9 +273,20 @@ Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions o
     file.reset(new PosixFile(state_, fd, options.read_only, id));
   } catch (...) {
     const auto it = state_->files.find(id);
-    if (it != state_->files.end() && it->second.handles > 0) --it->second.handles;
+    bool deferred = false;
+    if (it != state_->files.end()) {
+      if (it->second.handles > 0) --it->second.handles;
+      if (kPerProcessLocks && it->second.lock_owner != nullptr) {
+        // As in ~PosixFile: closing would drop another handle's lock.
+        try {
+          it->second.deferred_close.push_back(fd);
+          deferred = true;
+        } catch (const std::bad_alloc&) {
+        }
+      }
+    }
     state_->forget_if_unused(id);
-    close_descriptor(fd);
+    if (!deferred) close_descriptor(fd);
     throw;
   }
   return file;
