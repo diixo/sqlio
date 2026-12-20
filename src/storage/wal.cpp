@@ -146,6 +146,7 @@ Status Wal::append_commit(const std::map<PageNumber, PageRef>& pages, PageNumber
     // Every frame is in the database file: start again from the beginning,
     // with salts no old frame has (SQLite's walRestartHdr).
     std::random_device random;
+    header_.big_endian_checksum = sqlite_format::host_is_big_endian();  // the native order, as SQLite writes it
     header_.checkpoint_sequence += 1;
     header_.salt1 += 1;
     header_.salt2 = random();

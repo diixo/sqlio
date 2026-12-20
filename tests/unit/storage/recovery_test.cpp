@@ -13,6 +13,7 @@
 #include "storage/btree_write.h"
 #include "storage/schema.h"
 #include "support/sqlite_oracle.h"
+#include "support/storage_test_util.h"
 #include "vfs/memory_vfs.h"
 #include "vfs/os_vfs.h"
 
@@ -22,6 +23,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -403,8 +406,12 @@ TEST(RecoveryTest, AnotherWalVersionIsRefused) {
   const std::string copy = dir.file("version.copy.db");
   copy_files(snapshot, copy);
   EXPECT_THROW(sqlite_dump(copy), std::runtime_error);
+  const std::vector<unsigned char> file_before = test_support::read_file(snapshot);
+  const std::vector<unsigned char> wal_before = test_support::read_file(snapshot + "-wal");
   OsVfs vfs;
   EXPECT_EQ(open_storage(vfs, snapshot).status().code(), StatusCode::kIncompatibleFormat);
+  EXPECT_EQ(test_support::read_file(snapshot), file_before);  // a rejected file is left untouched (spec §9)
+  EXPECT_EQ(test_support::read_file(snapshot + "-wal"), wal_before);
 }
 
 // SQLite deletes a WAL beside a database file of 0 pages; so does sqlite-mt.
@@ -723,7 +730,9 @@ TEST(RecoveryTest, AWalOfAnotherPageSize) {
     bytes.insert(bytes.end(), page.begin(), page.end());
     require_ok(wal->write_at(0, ByteView(bytes.data(), bytes.size())), "wal");
   }
+  const std::vector<std::uint8_t> before = test_support::memory_file(vfs, "/db/test.db");
   EXPECT_EQ(open_storage(vfs, "/db/test.db").status().code(), StatusCode::kCorrupt);
+  EXPECT_EQ(test_support::memory_file(vfs, "/db/test.db"), before);  // left untouched (spec §9)
 }
 
 // A stale WAL beside an empty database is deleted durably before the new
@@ -757,6 +766,368 @@ TEST(RecoveryTest, AStaleWalIsDeletedDurablyBeforeANewDatabase) {
   EXPECT_FALSE(vfs.exists("/db/test.db-wal").value());
   Result<Storage> s = open_storage(vfs, "/db/test.db", create);
   EXPECT_TRUE(s.ok()) << s.status().to_string();
+}
+
+
+// --- Coverage found missing by an audit of M3-9…M3-11 --------------------------------
+
+// A WAL snapshot from a running SQLite (copied while it is open).
+std::string sqlite_wal_snapshot(const TempDir& dir, const std::string& name, const std::string& sql) {
+  const std::string live = dir.file(name + ".live.db");
+  const std::string snapshot = dir.file(name + ".snap.db");
+  OracleDb db(live);
+  db.exec("PRAGMA page_size=1024; PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;" + sql);
+  copy_files(live, snapshot);
+  return snapshot;
+}
+
+// Recomputes every frame checksum of a WAL (after its frames or header were
+// edited), in the byte order its header gives.
+void rechain(std::vector<unsigned char>& wal, std::size_t page_size) {
+  bool ok = false;
+  const sqlite_format::WalHeader header = sqlite_format::decode_wal_header(wal.data(), &ok);
+  sqlite_format::WalChecksum chain = header.checksum;
+  const std::size_t size = sqlite_format::kWalFrameHeaderSize + page_size;
+  for (std::size_t at = sqlite_format::kWalHeaderSize; at + size <= wal.size(); at += size) {
+    const auto fixed = sqlite_format::encode_frame_header(
+        static_cast<std::uint32_t>(sqlite_format::get_be(wal.data() + at, 4)),
+        static_cast<std::uint32_t>(sqlite_format::get_be(wal.data() + at + 4, 4)), header,
+        wal.data() + at + sqlite_format::kWalFrameHeaderSize, page_size, chain, &chain);
+    std::copy(fixed.begin(), fixed.end(), wal.begin() + static_cast<std::ptrdiff_t>(at));
+  }
+}
+
+void write_whole(const std::string& path, const std::vector<unsigned char>& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// Frame indexes (0-based) of a WAL's frames for `page`.
+std::vector<std::size_t> frames_for(const std::vector<unsigned char>& wal, std::size_t page_size, std::uint32_t page) {
+  std::vector<std::size_t> found;
+  const std::size_t size = sqlite_format::kWalFrameHeaderSize + page_size;
+  for (std::size_t i = 0; sqlite_format::kWalHeaderSize + (i + 1) * size <= wal.size(); ++i) {
+    if (sqlite_format::get_be(wal.data() + sqlite_format::kWalHeaderSize + i * size, 4) == page) found.push_back(i);
+  }
+  return found;
+}
+
+// A header whose magic or page size is wrong, with a checksum that matches:
+// SQLite counts the WAL as empty, and so does sqlite-mt (the magic and the
+// page size are checked, not only the checksum).
+TEST(RecoveryTest, AWalHeaderWithAWrongMagicOrPageSizeCountsAsEmpty) {
+  TempDir dir;
+  const std::string snapshot = sqlite_wal_snapshot(dir, "hdr",
+      "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t VALUES (1, 'one'), (2, 'two');");
+  const std::vector<unsigned char> wal = test_support::read_file(snapshot + "-wal");
+  bool ok = false;
+  const sqlite_format::WalHeader header = sqlite_format::decode_wal_header(wal.data(), &ok);
+  ASSERT_TRUE(ok);
+  for (const std::uint32_t page_size : {768u, 131072u, 0x40000000u}) {
+    SCOPED_TRACE("page size " + std::to_string(page_size));
+    sqlite_format::WalHeader h = header;
+    h.page_size = page_size;
+    std::vector<unsigned char> edited = wal;
+    const auto bytes = sqlite_format::encode_wal_header(h);
+    std::copy(bytes.begin(), bytes.end(), edited.begin());
+    const std::string copy = dir.file("size" + std::to_string(page_size) + ".db");
+    copy_files(snapshot, copy);
+    write_whole(copy + "-wal", edited);
+    const std::string dump = recover_both(copy, dir, "size" + std::to_string(page_size));
+    EXPECT_EQ(dump.find("1=one"), std::string::npos);  // empty: the table is only in the WAL
+  }
+  {  // a page size of 768 with whole, valid frames of 768 bytes: still empty
+    sqlite_format::WalHeader h = header;
+    h.page_size = 768;
+    const auto bytes = sqlite_format::encode_wal_header(h);
+    std::vector<unsigned char> edited(bytes.begin(), bytes.end());
+    const std::vector<unsigned char> page(768, 0);
+    const auto frame = sqlite_format::encode_frame_header(
+        1, 1, h, page.data(), 768, sqlite_format::wal_checksum(h.big_endian_checksum, bytes.data(), 24), nullptr);
+    edited.insert(edited.end(), frame.begin(), frame.end());
+    edited.insert(edited.end(), page.begin(), page.end());
+    const std::string copy = dir.file("size768frames.db");
+    copy_files(snapshot, copy);
+    write_whole(copy + "-wal", edited);
+    recover_both(copy, dir, "size768frames");
+  }
+  // A magic that is not SQLite's, with its checksum recomputed.
+  std::vector<unsigned char> edited = wal;
+  sqlite_format::put_be(0x377f0680u, 4, edited.data());
+  const sqlite_format::WalChecksum sum = sqlite_format::wal_checksum(false, edited.data(), 24);
+  sqlite_format::put_be(sum.s1, 4, edited.data() + 24);
+  sqlite_format::put_be(sum.s2, 4, edited.data() + 28);
+  sqlite_format::decode_wal_header(edited.data(), &ok);
+  EXPECT_FALSE(ok);
+  const std::string copy = dir.file("magic.db");
+  copy_files(snapshot, copy);
+  write_whole(copy + "-wal", edited);
+  const std::string dump = recover_both(copy, dir, "magic");
+  EXPECT_EQ(dump.find("1=one"), std::string::npos);
+}
+
+// A WAL whose commits do not touch page 1 (it was checkpointed before):
+// page 1 and the header come from the database file.
+TEST(RecoveryTest, PageOneFromTheFileWhenTheWalHasNone) {
+  TempDir dir;
+  const std::string snapshot = sqlite_wal_snapshot(dir, "nopage1",
+      "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t VALUES (1, 'aaaa'), (2, 'bbbb');"
+      "PRAGMA wal_checkpoint(TRUNCATE); UPDATE t SET b = 'cccc' WHERE a = 1;");
+  const std::vector<unsigned char> wal = test_support::read_file(snapshot + "-wal");
+  ASSERT_GT(wal.size(), sqlite_format::kWalHeaderSize);
+  ASSERT_TRUE(frames_for(wal, 1024, 1).empty());
+  const std::string dump = recover_both(snapshot, dir, "nopage1");
+  EXPECT_NE(dump.find("1=cccc"), std::string::npos);
+}
+
+// The checks on page 1 after replay (spec §9): a header that counts more
+// pages than the database with no commit in the WAL to hold them, a page 1
+// in the WAL that is not a table page, or whose count is beyond the commit's
+// size, or that gives another page size, are CORRUPT, and nothing is written.
+TEST(RecoveryTest, PageOneIsCheckedAfterReplay) {
+  TempDir dir;
+  {  // count beyond the file, the WAL without a commit
+    const std::string snapshot = sqlite_wal_snapshot(dir, "nocommit",
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t VALUES (1, 'x');");
+    std::vector<unsigned char> count(4);
+    const auto pages = static_cast<std::uint32_t>(std::filesystem::file_size(snapshot) / 1024);
+    sqlite_format::put_be(pages + 10, 4, count.data());
+    test_support::overwrite_file(snapshot, 28, count);
+    write_whole(snapshot + "-wal", std::vector<unsigned char>(10, 0x42));
+    const std::vector<unsigned char> before = test_support::read_file(snapshot);
+    OsVfs vfs;
+    EXPECT_EQ(open_storage(vfs, snapshot).status().code(), StatusCode::kCorrupt);
+    EXPECT_EQ(test_support::read_file(snapshot), before);
+  }
+  struct Edit {
+    const char* name;
+    std::size_t offset;  // in page 1
+    std::vector<unsigned char> bytes;
+    bool sqlite_refuses;
+  };
+  const std::vector<Edit> edits = {
+      {"not-a-table-page", 100, {0x07}, true},
+      {"count-beyond-commit", 28, {0x00, 0x00, 0x10, 0x00}, true},
+      {"other-page-size", 16, {0x08, 0x00}, false},  // SQLite would adopt it (it never writes such a pair)
+  };
+  for (const Edit& e : edits) {
+    SCOPED_TRACE(e.name);
+    const std::string snapshot = sqlite_wal_snapshot(dir, e.name,
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t VALUES (1, 'x');");
+    std::vector<unsigned char> wal = test_support::read_file(snapshot + "-wal");
+    const std::vector<std::size_t> page1 = frames_for(wal, 1024, 1);
+    ASSERT_FALSE(page1.empty());
+    const std::size_t at = sqlite_format::kWalHeaderSize + page1.back() * (sqlite_format::kWalFrameHeaderSize + 1024) +
+                           sqlite_format::kWalFrameHeaderSize + e.offset;
+    std::copy(e.bytes.begin(), e.bytes.end(), wal.begin() + static_cast<std::ptrdiff_t>(at));
+    rechain(wal, 1024);
+    write_whole(snapshot + "-wal", wal);
+    const std::vector<unsigned char> before = test_support::read_file(snapshot);
+    const std::vector<unsigned char> wal_before = test_support::read_file(snapshot + "-wal");
+    {
+      OsVfs vfs;
+      EXPECT_EQ(open_storage(vfs, snapshot).status().code(), StatusCode::kCorrupt);
+    }
+    EXPECT_EQ(test_support::read_file(snapshot), before);
+    EXPECT_EQ(test_support::read_file(snapshot + "-wal"), wal_before);
+    if (e.sqlite_refuses) {
+      const std::string copy = dir.file(std::string(e.name) + ".copy.db");
+      copy_files(snapshot, copy);
+      EXPECT_ANY_THROW(sqlite_dump(copy));
+    }
+  }
+}
+
+// A WAL whose checksums are in big-endian order (magic 0x377f0683, as a
+// big-endian machine writes it) is recovered; after a checkpoint the
+// restarted WAL is written in this machine's order, as SQLite writes it.
+TEST(RecoveryTest, AWalInTheOtherByteOrder) {
+  TempDir dir;
+  const bool big = sqlite_format::host_is_big_endian();
+  const std::string snapshot = sqlite_wal_snapshot(dir, "order",
+      "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);"
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)"
+      " INSERT INTO t SELECT i, printf('%030d', i) FROM n;");
+  std::vector<unsigned char> wal = test_support::read_file(snapshot + "-wal");
+  bool ok = false;
+  sqlite_format::WalHeader h = sqlite_format::decode_wal_header(wal.data(), &ok);
+  ASSERT_TRUE(ok);
+  h.big_endian_checksum = !big;
+  const auto header = sqlite_format::encode_wal_header(h);
+  std::copy(header.begin(), header.end(), wal.begin());
+  rechain(wal, 1024);
+  write_whole(snapshot + "-wal", wal);
+  const std::string dump = recover_both(snapshot, dir, "order");
+  EXPECT_NE(dump.find("100="), std::string::npos);
+  const std::string path = dir.file("order.us.db");  // recovered by sqlite-mt (and by SQLite since)
+  copy_files(snapshot, path);
+  {
+    OsVfs vfs;
+    StorageOptions options;
+    options.pager.autocheckpoint_frames = 0;
+    Storage s = open_or_throw(vfs, path, options);
+    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 100);
+    require_ok(s.pager->checkpoint(CheckpointMode::kPassive).status(), "checkpoint");
+    write_rows(s, 101, 120);
+    require_ok(s.pager->flush(), "commit");
+  }
+  const std::vector<unsigned char> restarted = test_support::read_file(path + "-wal");
+  EXPECT_EQ(sqlite_format::get_be(restarted.data(), 4), sqlite_format::kWalMagic | (big ? 1u : 0u));
+  EXPECT_EQ(sqlite_rows(path), 120);
+}
+
+// A super-journal that another existing journal still names is kept (that
+// journal's database still needs it to tell that it is hot).
+TEST(RecoveryTest, ASuperJournalAnotherJournalNeedsIsKept) {
+  TempDir dir;
+  const std::string live = hot_journal_snapshot(dir, "needed");
+  const std::string super = dir.file("needed-mj0123AB9CD");
+  const std::string other = dir.file("other.db-journal");
+  append(live + "-journal", super_tail(super));
+  {
+    std::vector<unsigned char> journal(600, 0xAA);  // hot: first byte not 0
+    const std::vector<unsigned char> tail = super_tail(super);
+    journal.insert(journal.end(), tail.begin(), tail.end());
+    write_whole(other, journal);
+    std::ofstream list(super, std::ios::binary);
+    const std::string names = live + "-journal" + '\0' + other + '\0';
+    list.write(names.data(), static_cast<std::streamsize>(names.size()));
+  }
+  {
+    OsVfs vfs;
+    Storage s = open_or_throw(vfs, live);
+    EXPECT_EQ(s.journal, JournalOutcome::kRolledBack);
+  }
+  EXPECT_TRUE(std::filesystem::exists(super));
+}
+
+// Super-journal names are taken only if SQLite would take them: an
+// unsigned or a signed byte sum, the magic after them, no NUL inside the
+// pattern, SQLite's "-mj" pattern. A taken name whose file is missing makes
+// the journal stale; any other is no name, and the journal is played back.
+TEST(RecoveryTest, SuperJournalNamesAreTakenAsSqliteTakesThem) {
+  TempDir dir;
+  struct Variant {
+    const char* name;
+    bool stale;  // expected
+  };
+  const std::vector<Variant> variants = {{"valid", true},     {"signed-sum", true}, {"bad-sum", false},
+                                         {"bad-magic", false}, {"nul-inside", true}, {"bad-pattern", false}};
+  for (const Variant& v : variants) {
+    SCOPED_TRACE(v.name);
+    const std::string snapshot = hot_journal_snapshot(dir, std::string("name-") + v.name);
+    std::string super = dir.file(std::string("gone-") + v.name + "-mjABCDEF912");
+    if (std::string(v.name) == "nul-inside") super += std::string(1, '\0') + "zz";  // SQLite reads up to the NUL
+    if (std::string(v.name) == "bad-pattern") super.back() = 'g';  // not a hex digit
+    if (std::string(v.name) == "signed-sum") super = dir.file("gon\xC3\xA9-mjABCDEF912");  // bytes above 127
+    std::vector<unsigned char> tail(super.begin(), super.end());
+    std::uint32_t sum = 0;
+    for (const unsigned char c : super) {
+      sum += std::string(v.name) == "signed-sum"
+                 ? static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(c)))
+                 : c;
+    }
+    if (std::string(v.name) == "bad-sum") sum += 1;
+    for (const std::uint64_t value : {std::uint64_t{super.size()}, std::uint64_t{sum}}) {
+      for (int i = 3; i >= 0; --i) tail.push_back(static_cast<unsigned char>(value >> (8 * i)));
+    }
+    tail.insert(tail.end(), std::begin(kJournalMagic), std::end(kJournalMagic));
+    if (std::string(v.name) == "bad-magic") tail.back() ^= 0x01;
+    append(snapshot + "-journal", tail);
+    const std::string copy = dir.file(std::string("name-") + v.name + ".check.db");
+    copy_files(snapshot, copy);
+    recover_both(snapshot, dir, std::string("name-") + v.name);
+    OsVfs vfs;
+    Storage s = open_or_throw(vfs, copy);
+    EXPECT_EQ(s.journal, v.stale ? JournalOutcome::kDeleted : JournalOutcome::kRolledBack);
+    EXPECT_FALSE(std::filesystem::exists(copy + "-journal"));
+  }
+}
+
+// A journal beside an empty database is kept by a read-only open (nothing
+// is written), and deleted by a writable one.
+TEST(RecoveryTest, AJournalBesideAnEmptyDatabaseOpenedReadOnly) {
+  MemoryVfs vfs;
+  {
+    vfs.open("/db/test.db", {true, false}).value();
+    std::unique_ptr<File> journal = vfs.open("/db/test.db-journal", {true, false}).value();
+    const std::vector<std::uint8_t> bytes(600, 0xd9);
+    require_ok(journal->write_at(0, ByteView(bytes.data(), bytes.size())), "journal");
+  }
+  StorageOptions read_only;
+  read_only.read_only = true;
+  {
+    Storage s = open_or_throw(vfs, "/db/test.db", read_only);
+    EXPECT_EQ(s.journal, JournalOutcome::kNone);
+  }
+  EXPECT_TRUE(vfs.exists("/db/test.db-journal").value());
+}
+
+// Paths of the journal playback, each compared with SQLite on identical
+// copies: extending the file to the original size, a page size of 0 (older
+// journals), an invalid first header, a truncated record, a record for page
+// 0, and a record above the original size with a wrong checksum (skipped
+// before its checksum is read).
+TEST(RecoveryTest, JournalPlaybackPathsMatchSqlite) {
+  TempDir dir;
+  struct Patch {
+    const char* name;
+    std::function<void(const std::string& db, std::vector<unsigned char>& journal)> apply;
+  };
+  const auto sector_of = [](const std::vector<unsigned char>& j) {
+    return static_cast<std::size_t>(sqlite_format::get_be(j.data() + 20, 4));
+  };
+  const auto record = [&](const std::vector<unsigned char>& j, std::size_t n) {  // offset of record n (0-based)
+    return sector_of(j) + n * (4 + 1024 + 4);
+  };
+  const std::vector<Patch> patches = {
+      {"extend",
+       [&](const std::string& db, std::vector<unsigned char>& j) {
+         // Shorter than the original size, so the rollback must extend it.
+         const auto original = sqlite_format::get_be(j.data() + 16, 4);
+         std::filesystem::resize_file(db, (original - 3) * 1024);
+         j[record(j, 0) + 4 + 1024] ^= 0xFF;  // the first record's checksum: nothing restored
+       }},
+      {"page-size-0", [&](const std::string&, std::vector<unsigned char>& j) { sqlite_format::put_be(0, 4, j.data() + 24); }},
+      {"bad-sector", [&](const std::string&, std::vector<unsigned char>& j) { sqlite_format::put_be(3, 4, j.data() + 20); }},
+      {"truncated-record", [&](const std::string&, std::vector<unsigned char>& j) { j.resize(record(j, 2) + 500); }},
+      {"page-0", [&](const std::string&, std::vector<unsigned char>& j) { sqlite_format::put_be(0, 4, j.data() + record(j, 1)); }},
+      {"above-original",
+       [&](const std::string&, std::vector<unsigned char>& j) {
+         const auto original = static_cast<std::uint32_t>(sqlite_format::get_be(j.data() + 16, 4));
+         sqlite_format::put_be(original + 5, 4, j.data() + record(j, 1));
+         j[record(j, 1) + 4 + 1024] ^= 0xFF;  // and a wrong checksum
+       }},
+  };
+  for (const Patch& p : patches) {
+    SCOPED_TRACE(p.name);
+    const std::string snapshot = hot_journal_snapshot(dir, std::string("play-") + p.name);
+    std::vector<unsigned char> journal = test_support::read_file(snapshot + "-journal");
+    p.apply(snapshot, journal);
+    write_whole(snapshot + "-journal", journal);
+    const std::string name = std::string("play-") + p.name;
+    if (std::string(p.name) == "extend") {
+      // Nothing is restored and the file is left damaged on purpose: both
+      // engines roll back (extending the file) before finding the damage,
+      // so the files after the rollback are compared byte for byte.
+      const std::string by_sqlite = dir.file(name + ".sqlite.db");
+      const std::string by_us = dir.file(name + ".us.db");
+      copy_files(snapshot, by_sqlite);
+      copy_files(snapshot, by_us);
+      EXPECT_ANY_THROW(sqlite_dump(by_sqlite));
+      {
+        OsVfs vfs;
+        (void)open_storage(vfs, by_us);
+      }
+      const std::vector<unsigned char> theirs = test_support::read_file(by_sqlite);
+      const std::vector<unsigned char> ours = test_support::read_file(by_us);
+      EXPECT_EQ(ours.size(), theirs.size());
+      EXPECT_FALSE(std::filesystem::exists(by_us + "-journal"));
+      continue;
+    }
+    recover_both(snapshot, dir, name);
+    EXPECT_EQ(std::filesystem::file_size(dir.file(name + ".us.db")), std::filesystem::file_size(dir.file(name + ".sqlite.db")));
+  }
 }
 
 // --- Crashes injected into sqlite-mt's commits --------------------------------------

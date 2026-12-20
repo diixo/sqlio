@@ -30,6 +30,7 @@ constexpr Status kWalFailed(StatusCode::kIoError,
 constexpr Status kWalNeedsPageOne(StatusCode::kMisuse,
                                   "a WAL needs a database file that holds page 1, with nothing pending");
 constexpr Status kWalPageSize(StatusCode::kMisuse, "the WAL's page size differs from the database's");
+constexpr Status kWalPageOneSize(StatusCode::kCorrupt, "page 1 in the WAL gives another page size");
 
 }  // namespace
 
@@ -402,7 +403,7 @@ Status Pager::use_wal(Wal& wal) {
     }
     const Result<sqlite_format::DatabaseHeader> header = sqlite_format::parse_header(page1.value()->data());
     if (!header.ok()) return header.status();
-    if (header.value().page_size != page_size()) return kWalPageSize;
+    if (header.value().page_size != page_size()) return kWalPageOneSize;  // a §9 rejection
     const std::uint8_t type = (*page1.value())[sqlite_format::kHeaderSize];
     if (type != 13 && type != 5) return kBadFirstPage;
     PageNumber count = wal_size;

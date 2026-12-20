@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -466,12 +467,21 @@ TEST(CheckpointTest, ReadersReadCorrectlyDuringACheckpoint) {
         }
       });
     }
-    while (scans.load() < 3) std::this_thread::yield();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    const auto wait_for_scans = [&](int count) {
+      while (scans.load() < count) {
+        if (std::chrono::steady_clock::now() > deadline) {
+          ADD_FAILURE() << "readers made no progress";
+          return;
+        }
+        std::this_thread::yield();
+      }
+    };
+    wait_for_scans(3);
     const Result<CheckpointResult> done =
         s.pager->checkpoint(round % 2 == 0 ? CheckpointMode::kTruncate : CheckpointMode::kPassive);
     EXPECT_TRUE(done.ok()) << done.status().to_string();
-    const int after = scans.load();
-    while (scans.load() < after + 6) std::this_thread::yield();
+    wait_for_scans(scans.load() + 6);
     stop.store(true);
     EXPECT_EQ(bad.load(), 0);
   }
