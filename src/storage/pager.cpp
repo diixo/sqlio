@@ -524,6 +524,11 @@ Status Pager::sync() {
   return wal_->sync();
 }
 
+std::uint64_t Pager::wal_uncheckpointed_frames() const {
+  if (wal_ == nullptr) return 0;
+  return wal_->frame_count() - wal_->checkpointed_frame_count();
+}
+
 Result<CheckpointResult> Pager::checkpoint(CheckpointMode mode) {
   if (wal_ == nullptr) return kNoWal;
   if (!writability_.writable) return kReadOnlyFile;

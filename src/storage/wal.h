@@ -16,6 +16,7 @@
 #include "storage/pager.h"
 #include "vfs/vfs.h"
 
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -104,6 +105,7 @@ class Wal {
   Wal(Vfs& vfs, std::string path, std::unique_ptr<File> file) : vfs_(vfs), path_(std::move(path)), file_(std::move(file)) {}
   Status fail(const Status& status);  // records the unknown state
   void start_new(std::uint32_t page_size);
+  Status append_locked(const std::map<PageNumber, PageRef>& pages, PageNumber database_size);
   Status recover(std::uint32_t page_size);
 
   Vfs& vfs_;
@@ -123,6 +125,9 @@ class Wal {
   std::uint64_t checkpointed_ = 0;  // frames copied into the database file
   std::uint64_t generation_ = 0;    // incremented when the index is emptied by a checkpoint
   bool restart_pending_ = false;    // the next commit starts the WAL again
+  std::uint64_t restarts_ = 0;      // frame numbering restarted (restart or TRUNCATE)
+  bool syncing_ = false;            // a sync is running (without the lock)
+  std::condition_variable sync_done_;
 };
 
 }  // namespace sqlite_mt

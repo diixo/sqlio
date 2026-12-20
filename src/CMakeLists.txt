@@ -25,6 +25,7 @@ add_library(sqlite_mt
   scheduler/thread_pool.cpp
   storage/versioned_table.cpp
   transaction/connection.cpp
+  transaction/database.cpp
   transaction/snapshot_registry.cpp
   transaction/transaction_manager.cpp
   vfs/memory_vfs.cpp

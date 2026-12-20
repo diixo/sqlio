@@ -153,6 +153,8 @@ class Pager {
   // run meanwhile; readers may. MISUSE without a WAL or with pending
   // changes; UNSUPPORTED when read-only.
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
+  // Frames in the WAL not yet copied into the database file (0 without a WAL).
+  std::uint64_t wal_uncheckpointed_frames() const;
   // Drops every change since the last flush() (or open).
   void discard() noexcept;
   bool has_changes() const;

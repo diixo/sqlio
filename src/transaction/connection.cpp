@@ -164,7 +164,11 @@ Status Connection::execute_autocommit(const Body& body) {
 
     // Retry: first let the conflicting commit become visible, so the new
     // snapshot sees it, then back off. Both count against the timeout.
-    if (!manager_.snapshots().wait_visible(txn->conflict_timestamp(), deadline) ||
+    // It ends early with IO_ERROR if the database enters the
+    // read-only-until-reopen state (a commit log failed; ADR-0001).
+    const Result<bool> visible = manager_.wait_published(txn->conflict_timestamp(), deadline);
+    if (!visible.ok()) return visible.status();
+    if ((!visible.value() && !manager_.snapshots().wait_visible(txn->conflict_timestamp(), deadline)) ||
         deadline - std::chrono::steady_clock::now() <= pause) {
       manager_.metrics().add(Counter::kBusyTimeouts);
       return kTimedOut;

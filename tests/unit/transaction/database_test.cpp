@@ -1,0 +1,693 @@
+// Commits through the WAL (roadmap M3-12b; ADR-0001, architecture §4:
+// Accepted → Durable → Committed; FR-DUR-01…04): a commit is published and
+// acknowledged only once durable, a log failure leaves the outcome unknown
+// and stops further commits, data survives restarts and crashes, the WAL
+// stays bounded, and concurrent writers, readers and autocommit retries work
+// on durable tables.
+
+#include "transaction/database.h"
+
+#include "format/sqlite_codec.h"
+#include "storage/rowid.h"
+#include "support/sqlite_oracle.h"
+#include "support/storage_test_util.h"
+#include "core/test_points.h"
+#include "transaction/connection.h"
+#include "vfs/memory_vfs.h"
+#include "vfs/os_vfs.h"
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace sqlite_mt {
+namespace {
+
+using sqlite_format::Value;
+using test_support::OracleDb;
+using test_support::TempDir;
+using test_support::require_ok;
+
+std::string record(const std::string& b) { return sqlite_format::encode_record({Value::null(), Value::of_text(b)}); }
+std::string text_of(const std::string& payload) {
+  const auto values = sqlite_format::decode_record(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
+  if (!values.ok() || values.value().size() < 2) throw std::runtime_error("not a row record");
+  return values.value()[1].bytes;
+}
+std::string key(std::int64_t rowid) { return encode_rowid(rowid); }
+
+// --- The protocol, with a log the test controls -----------------------------------
+
+class ControlledLog final : public CommitLog {
+ public:
+  Status append() override {
+    ++appends;
+    if (throw_append) throw std::bad_alloc();
+    return fail_append ? Status(StatusCode::kIoError, "injected") : Status::Ok();
+  }
+  Status sync() override {
+    std::unique_lock<std::mutex> guard(mutex);
+    ++syncs_started;
+    changed.notify_all();
+    if (!changed.wait_for(guard, std::chrono::seconds(30), [&] { return !hold_sync; })) {
+      ADD_FAILURE() << "the test never released the sync";
+    }
+    return fail_sync ? Status(StatusCode::kIoError, "injected") : Status::Ok();
+  }
+  bool checkpoint_due() override { return false; }
+  Status checkpoint() override { return Status::Ok(); }
+
+  std::atomic<int> appends{0};
+  bool fail_append = false;
+  bool throw_append = false;
+  bool fail_sync = false;
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool hold_sync = false;
+  int syncs_started = 0;
+  void release() {
+    std::lock_guard<std::mutex> guard(mutex);
+    hold_sync = false;
+    changed.notify_all();
+  }
+  void wait_for_sync() {
+    std::unique_lock<std::mutex> guard(mutex);
+    if (!changed.wait_for(guard, std::chrono::seconds(30), [&] { return syncs_started > 0; })) {
+      ADD_FAILURE() << "no sync started";
+    }
+  }
+};
+
+// A commit is invisible to new snapshots until its sync returns: it is
+// accepted (appended) but not acknowledged.
+TEST(CommitLogTest, ACommitIsVisibleOnlyOnceDurable) {
+  ControlledLog log;
+  log.hold_sync = true;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "v");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  log.wait_for_sync();
+  EXPECT_EQ(log.appends.load(), 1);
+  auto reader = manager.begin();
+  EXPECT_FALSE(reader->get(table, "k").value().found);  // accepted, not durable: not visible
+  EXPECT_EQ(manager.visible_ts(), kNoTimestamp);
+  log.release();
+  committer.join();
+  EXPECT_EQ(manager.visible_ts(), 1u);
+  auto after = manager.begin();
+  EXPECT_TRUE(after->get(table, "k").value().found);
+}
+
+// A commit accepted but not yet durable is not reported to others before it
+// is: an insert of its key gets CONSTRAINT only once it is published, and a
+// read-only transaction that observed it is serialized after it.
+TEST(CommitLogTest, NothingIsReportedFromACommitBeforeItIsDurable) {
+  ControlledLog log;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  auto reader = manager.begin();
+  log.hold_sync = true;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "v");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  log.wait_for_sync();  // accepted, not durable
+  std::atomic<bool> released{false};
+  std::atomic<bool> early{false};
+  std::thread inserter([&] {
+    EXPECT_EQ(reader->insert(table, "k", "mine").code(), StatusCode::kConstraint);  // observed
+    if (!released.load()) early.store(true);
+    EXPECT_TRUE(manager.commit(*reader).ok());
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  released.store(true);
+  log.release();
+  committer.join();
+  inserter.join();
+  EXPECT_FALSE(early.load());
+  EXPECT_EQ(reader->serialization_timestamp(), 1u);
+}
+
+// If the log fails meanwhile, the waiting insert gets IO_ERROR instead.
+TEST(CommitLogTest, AWaitForACommitEndsWhenTheLogFails) {
+  ControlledLog log;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  auto reader = manager.begin();
+  log.hold_sync = true;
+  log.fail_sync = true;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "v");
+    EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+  });
+  log.wait_for_sync();
+  std::thread inserter([&] { EXPECT_EQ(reader->insert(table, "k", "mine").code(), StatusCode::kIoError); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  log.release();
+  committer.join();
+  inserter.join();
+}
+
+// An exception from the append (the commit already has its timestamp and
+// installed versions) leaves the outcome unknown too: it is not a rollback.
+TEST(CommitLogTest, AnExceptionFromTheAppendLeavesTheOutcomeUnknown) {
+  ControlledLog log;
+  log.throw_append = true;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  auto w = manager.begin();
+  w->put(table, "k", "v");
+  EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+  EXPECT_TRUE(manager.failed());
+}
+
+// A lost insert race is reported (CONSTRAINT at commit) only once the
+// winning commit is durable.
+TEST(CommitLogTest, ALostInsertRaceIsReportedOnceTheWinnerIsDurable) {
+  ControlledLog log;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  auto loser = manager.begin();
+  require_ok(loser->insert(table, "k", "mine"), "insert");  // absent at its snapshot
+  log.hold_sync = true;
+  std::thread winner([&] {
+    auto w = manager.begin();
+    require_ok(w->insert(table, "k", "theirs"), "insert");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  log.wait_for_sync();  // the winner is accepted, not durable
+  std::atomic<bool> released{false};
+  std::atomic<bool> early{false};
+  std::thread reporter([&] {
+    EXPECT_EQ(manager.commit(*loser).code(), StatusCode::kConstraint);
+    if (!released.load()) early.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  released.store(true);
+  log.release();
+  winner.join();
+  reporter.join();
+  EXPECT_FALSE(early.load());
+}
+
+// A failed append or sync leaves the commit's outcome unknown, and nothing
+// more is committed: the database is read-only until reopened.
+TEST(CommitLogTest, ALogFailureStopsFurtherCommits) {
+  for (const bool at_sync : {false, true}) {
+    SCOPED_TRACE(at_sync ? "sync fails" : "append fails");
+    ControlledLog log;
+    (at_sync ? log.fail_sync : log.fail_append) = true;
+    TransactionManager manager(&log);
+    VersionedTable table;
+    auto w = manager.begin();
+    w->put(table, "k", "v");
+    EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+    EXPECT_TRUE(manager.failed());
+    EXPECT_EQ(manager.visible_ts(), kNoTimestamp);  // never published
+    auto next = manager.begin();
+    next->put(table, "j", "v");
+    EXPECT_EQ(manager.commit(*next).code(), StatusCode::kIoError);
+  }
+}
+
+// An autocommit statement that conflicts with a commit accepted but not yet
+// durable waits until it is published before its one retry: the retry's
+// snapshot then sees it, so the retry succeeds (without the wait it would
+// conflict again and fail).
+TEST(CommitLogTest, AnAutocommitRetryWaitsForTheConflictingCommit) {
+  ControlledLog log;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  log.hold_sync = true;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "theirs");
+    EXPECT_TRUE(manager.commit(*w).ok());
+  });
+  log.wait_for_sync();
+  ConnectionOptions options;
+  options.max_autocommit_retries = 1;
+  options.timeout = std::chrono::seconds(30);
+  Connection connection(manager, options);
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    log.release();
+  });
+  int attempts = 0;
+  const Status status = connection.execute([&](StatementContext& ctx) -> Status {
+    ++attempts;
+    const Result<Lookup> found = ctx.get(table, "k");
+    if (!found.ok()) return found.status();
+    return ctx.put(table, "k", found.value().found ? "after theirs" : "before theirs");
+  });
+  committer.join();
+  releaser.join();
+  EXPECT_TRUE(status.ok()) << status.to_string();
+  EXPECT_EQ(attempts, 2);
+  auto r = manager.begin();
+  EXPECT_EQ(r->get(table, "k").value().value, "after theirs");
+}
+
+// The wait ends with IO_ERROR when the log fails, not with a timeout.
+TEST(CommitLogTest, AnAutocommitRetryStopsWhenTheLogFails) {
+  ControlledLog log;
+  TransactionManager manager(&log);
+  VersionedTable table;
+  log.hold_sync = true;
+  log.fail_sync = true;
+  std::thread committer([&] {
+    auto w = manager.begin();
+    w->put(table, "k", "theirs");
+    EXPECT_EQ(manager.commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+  });
+  log.wait_for_sync();
+  ConnectionOptions options;
+  options.max_autocommit_retries = 5;
+  options.timeout = std::chrono::seconds(30);
+  Connection connection(manager, options);
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    log.release();
+  });
+  const auto started = std::chrono::steady_clock::now();
+  const Status status = connection.execute([&](StatementContext& ctx) -> Status {
+    const Result<Lookup> found = ctx.get(table, "k");
+    if (!found.ok()) return found.status();
+    return ctx.put(table, "k", "mine");
+  });
+  committer.join();
+  releaser.join();
+  EXPECT_EQ(status.code(), StatusCode::kIoError);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
+}
+
+// --- A database on MemoryVfs -----------------------------------------------------------
+
+StorageOptions created(std::uint64_t autocheckpoint = 0) {
+  StorageOptions o;
+  o.create = true;
+  o.new_page_size = 1024;
+  o.pager.autocheckpoint_frames = autocheckpoint;
+  return o;
+}
+
+std::unique_ptr<Database> open_db(Vfs& vfs, const std::string& path, StorageOptions options = StorageOptions()) {
+  Result<std::unique_ptr<Database>> db = Database::open(vfs, path, options);
+  if (!db.ok()) throw std::runtime_error("open: " + db.status().to_string());
+  return std::move(db).value();
+}
+
+long long rows_of(Database& db, const std::string& name) {
+  VersionedTable* t = db.table(name).value();
+  auto txn = db.manager().begin();
+  long long rows = 0;
+  KeyRange range = KeyRange::all();
+  for (;;) {
+    const auto batch = txn->scan(*t, range, 100).value();
+    rows += static_cast<long long>(batch.rows.size());
+    if (!batch.more) break;
+    range = range.resume_after(batch.resume_key);
+  }
+  db.manager().rollback(*txn);
+  return rows;
+}
+
+// Every acknowledged commit survives a crash right after it (only what was
+// synced survives), and the database reopens with them.
+TEST(DatabaseTest, AcknowledgedCommitsSurviveACrash) {
+  MemoryVfs vfs;
+  {
+    auto db = open_db(vfs, "/db/test.db", created());
+    require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+    VersionedTable* t = db->table("t").value();
+    for (int c = 0; c < 10; ++c) {
+      auto w = db->manager().begin();
+      for (int i = 0; i < 20; ++i) w->put(*t, key(c * 20 + i + 1), record("v"));
+      require_ok(db->manager().commit(*w), "commit");
+    }
+    vfs.crash(CrashMode::kLoseUnsynced);  // the database object is abandoned
+  }
+  auto db = open_db(vfs, "/db/test.db");
+  EXPECT_EQ(rows_of(*db, "t"), 200);
+}
+
+// Closing checkpoints and deletes the WAL; reopening continues the row id
+// counter after the largest row id; SQLite reads the closed file.
+TEST(DatabaseTest, DataAndRowIdsSurviveARestart) {
+  TempDir dir;
+  const std::string path = dir.file("restart.db");
+  OsVfs vfs;
+  {
+    auto db = open_db(vfs, path, created());
+    require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+    VersionedTable* t = db->table("t").value();
+    auto w = db->manager().begin();
+    for (int i = 0; i < 50; ++i) require_ok(w->insert_with_new_rowid(*t, record("first")).status(), "insert");
+    require_ok(db->manager().commit(*w), "commit");
+    require_ok(db->close(), "close");
+  }
+  EXPECT_FALSE(std::filesystem::exists(path + "-wal"));
+  {
+    auto db = open_db(vfs, path);
+    VersionedTable* t = db->table("t").value();
+    auto w = db->manager().begin();
+    const Result<std::int64_t> rowid = w->insert_with_new_rowid(*t, record("second"));
+    ASSERT_TRUE(rowid.ok());
+    EXPECT_EQ(rowid.value(), 51);  // after the largest, never a reused one
+    require_ok(db->manager().commit(*w), "commit");
+    EXPECT_EQ(rows_of(*db, "t"), 51);
+  }
+  OracleDb sqlite(path);
+  EXPECT_EQ(sqlite.integrity_check(), "ok");
+  EXPECT_EQ(sqlite.query("SELECT count(*) FROM t").at(0).at(0), "51");
+  EXPECT_EQ(sqlite.query("SELECT b FROM t WHERE a = 51").at(0).at(0), "second");
+}
+
+// The automatic checkpoint runs between commits and keeps the WAL bounded;
+// every row stays readable by both engines.
+TEST(DatabaseTest, TheAutomaticCheckpointBoundsTheWal) {
+  TempDir dir;
+  const std::string path = dir.file("auto.db");
+  OsVfs vfs;
+  {
+    auto db = open_db(vfs, path, created(30));
+    require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+    VersionedTable* t = db->table("t").value();
+    std::uint64_t largest = 0;
+    for (int c = 0; c < 60; ++c) {
+      auto w = db->manager().begin();
+      for (int i = 0; i < 10; ++i) w->put(*t, key(c * 10 + i + 1), record(std::string(80, 'x')));
+      require_ok(db->manager().commit(*w), "commit");
+      largest = std::max<std::uint64_t>(largest, db->pager().wal_uncheckpointed_frames());
+    }
+    EXPECT_LT(largest, 60u);
+    EXPECT_EQ(rows_of(*db, "t"), 600);
+  }
+  OracleDb sqlite(path);
+  EXPECT_EQ(sqlite.integrity_check(), "ok");
+  EXPECT_EQ(sqlite.query("SELECT count(*) FROM t").at(0).at(0), "600");
+}
+
+// Many threads commit disjoint rows of two durable tables at once while
+// readers scan and a thread checkpoints all along: every commit succeeds
+// and the final state has every row, also after a restart. (TSan in CI.)
+TEST(DatabaseTest, ConcurrentWritersAndReadersOnDurableTables) {
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  require_ok(db->create_table("u", "CREATE TABLE u(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  VersionedTable* u = db->table("u").value();
+  constexpr int kWriters = 6;
+  constexpr int kCommits = 25;
+  std::atomic<int> failures{0};
+  std::atomic<bool> stop{false};
+  std::atomic<int> bad_reads{0};
+  std::vector<std::thread> threads;
+  std::atomic<int> checkpoints{0};
+  threads.emplace_back([&] {  // checkpoints between commits, all along
+    while (!stop.load()) {
+      if (db->checkpoint(checkpoints.load() % 2 == 0 ? CheckpointMode::kPassive : CheckpointMode::kTruncate).ok()) {
+        checkpoints.fetch_add(1);
+      }
+      std::this_thread::yield();
+    }
+  });
+  for (int r = 0; r < 2; ++r) {
+    threads.emplace_back([&] {
+      while (!stop.load()) {
+        auto txn = db->manager().begin();
+        KeyRange range = KeyRange::all();
+        long long last = std::numeric_limits<long long>::min();
+        for (;;) {
+          const auto batch = txn->scan(*t, range, 37);
+          if (!batch.ok()) {
+            bad_reads.fetch_add(1);
+            break;
+          }
+          for (const auto& row : batch.value().rows) {
+            const long long rowid = decode_rowid(row.key).value();
+            if (rowid <= last) bad_reads.fetch_add(1);
+            last = rowid;
+          }
+          if (!batch.value().more) break;
+          range = range.resume_after(batch.value().resume_key);
+        }
+        db->manager().rollback(*txn);
+      }
+    });
+  }
+  for (int w = 0; w < kWriters; ++w) {
+    threads.emplace_back([&, w] {
+      for (int c = 0; c < kCommits; ++c) {
+        auto txn = db->manager().begin();
+        const std::int64_t base = (w * kCommits + c) * 4 + 1;
+        for (int i = 0; i < 4; ++i) {
+          txn->put(*t, key(base + i), record("t" + std::to_string(w)));
+          txn->put(*u, key(base + i), record("u" + std::to_string(w)));
+        }
+        if (!db->manager().commit(*txn).ok()) failures.fetch_add(1);
+      }
+    });
+  }
+  for (std::size_t i = 3; i < threads.size(); ++i) threads[i].join();
+  stop.store(true);
+  for (std::size_t i = 0; i < 3; ++i) threads[i].join();
+  EXPECT_GT(checkpoints.load(), 0);
+  EXPECT_EQ(failures.load(), 0);
+  EXPECT_EQ(bad_reads.load(), 0);
+  EXPECT_EQ(rows_of(*db, "t"), kWriters * kCommits * 4);
+  EXPECT_EQ(rows_of(*db, "u"), kWriters * kCommits * 4);
+
+  require_ok(db->close(), "close");
+  vfs.crash(CrashMode::kLoseUnsynced);
+  auto reopened = open_db(vfs, "/db/test.db");
+  EXPECT_EQ(rows_of(*reopened, "t"), kWriters * kCommits * 4);
+}
+
+// Group commit: while one sync runs, the commits appended meanwhile wait
+// for it and the next sync covers them all. Three commits, the first sync
+// held until the two others have appended: two syncs in all.
+TEST(DatabaseTest, CommitsAppendedDuringASyncShareTheNext) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  const std::uint64_t frames_before = db->pager().wal_uncheckpointed_frames();
+  std::atomic<int> leading{0};
+  std::atomic<bool> others_appended{false};
+  test_points::ScopedHandler hold("storage.wal.sync.leading", [&] {
+    if (leading.fetch_add(1) != 0) return;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!others_appended.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  });
+  const std::uint64_t syncs_before = vfs.operation_count(VfsOp::kSync);
+  const auto commit_one = [&](int rowid) {
+    auto txn = db->manager().begin();
+    txn->put(*t, key(rowid), record("x"));
+    EXPECT_TRUE(db->manager().commit(*txn).ok());
+  };
+  std::thread first([&] { commit_one(1); });
+  while (leading.load() == 0) std::this_thread::yield();  // the first sync is running
+  std::thread second([&] { commit_one(2); });
+  std::thread third([&] { commit_one(3); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (db->pager().wal_uncheckpointed_frames() < frames_before + 3 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  others_appended.store(true);
+  first.join();
+  second.join();
+  third.join();
+  EXPECT_EQ(vfs.operation_count(VfsOp::kSync) - syncs_before, 2u);
+  EXPECT_EQ(rows_of(*db, "t"), 3);
+}
+
+// A WAL sync that fails through the real stack: that commit's outcome is
+// unknown and every later one fails with IO_ERROR.
+TEST(DatabaseTest, AFailedWalSyncStopsFurtherCommits) {
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  vfs.fail_operation(VfsOp::kSync, 1, Status(StatusCode::kIoError, "injected"));
+  auto w = db->manager().begin();
+  w->put(*t, key(1), record("x"));
+  EXPECT_EQ(db->manager().commit(*w).code(), StatusCode::kCommitOutcomeUnknown);
+  auto next = db->manager().begin();
+  next->put(*t, key(2), record("y"));
+  EXPECT_EQ(db->manager().commit(*next).code(), StatusCode::kIoError);
+  EXPECT_EQ(db->create_table("u", "CREATE TABLE u(a)").code(), StatusCode::kIoError);
+}
+
+// A fault at every write of a run of commits through a Database (failed or
+// torn), then a crash with random survival: the reopened database has every
+// acknowledged commit and no partial one.
+TEST(DatabaseTest, FaultsAtEveryWriteKeepAcknowledgedCommits) {
+  std::uint64_t writes = 0;
+  std::function<void()> crash = [] {};
+  const auto run = [&crash](MemoryVfs& vfs, int* acknowledged) {
+    *acknowledged = 0;
+    auto db = Database::open(vfs, "/db/test.db", created());
+    if (!db.ok()) return crash();
+    if (!db.value()->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)").ok()) return crash();
+    Result<VersionedTable*> t = db.value()->table("t");
+    if (!t.ok()) return crash();
+    for (int c = 1; c <= 5; ++c) {
+      auto txn = db.value()->manager().begin();
+      for (int i = 0; i < 15; ++i) txn->put(*t.value(), key(c * 100 + i), record(std::string(c == 3 ? 900 : 40, 'x')));
+      if (!db.value()->manager().commit(*txn).ok()) break;
+      *acknowledged = c;
+    }
+    crash();  // with the database still open, not closed
+  };
+  {
+    MemoryVfs vfs;
+    int acknowledged = 0;
+    crash = [] {};
+    run(vfs, &acknowledged);
+    ASSERT_EQ(acknowledged, 5);
+    writes = vfs.operation_count(VfsOp::kWrite);
+  }
+  for (std::uint64_t k = 1; k <= writes; ++k) {
+    for (const int fault : {0, 1, 2}) {  // write failed, write torn, sync failed
+      SCOPED_TRACE("operation " + std::to_string(k) + " fault " + std::to_string(fault));
+      MemoryVfs vfs;
+      if (fault == 1) {
+        vfs.tear_write(k, 600);
+      } else {
+        vfs.fail_operation(fault == 0 ? VfsOp::kWrite : VfsOp::kSync, k, Status(StatusCode::kIoError, "injected"));
+      }
+      int acknowledged = 0;
+      crash = [&vfs, k, fault] { vfs.crash(CrashMode::kRandom, k * 3 + static_cast<std::uint64_t>(fault)); };
+      run(vfs, &acknowledged);
+      if (!vfs.exists("/db/test.db").value()) {
+        EXPECT_EQ(acknowledged, 0);
+        continue;
+      }
+      Result<std::unique_ptr<Database>> db = Database::open(vfs, "/db/test.db");
+      ASSERT_TRUE(db.ok()) << db.status().to_string();
+      Result<VersionedTable*> t = db.value()->table("t");
+      if (!t.ok()) {
+        EXPECT_EQ(acknowledged, 0);
+        continue;
+      }
+      const long long rows = rows_of(*db.value(), "t");
+      EXPECT_EQ(rows % 15, 0);  // whole commits only
+      EXPECT_GE(rows, acknowledged * 15LL);
+    }
+  }
+}
+
+// Durable tables get fresh table ids, never derived from root pages (SQLite
+// reuses a freed root page at once, so a dropped and a created table could
+// share one within a transaction).
+TEST(DatabaseTest, TableIdsAreNotRootPages) {
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  require_ok(db->create_table("u", "CREATE TABLE u(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  VersionedTable* u = db->table("u").value();
+  EXPECT_GE(t->id(), kFirstAutoTableId);
+  EXPECT_GE(u->id(), kFirstAutoTableId);
+  EXPECT_NE(t->id(), u->id());
+  EXPECT_EQ(db->table("T").value(), t);  // the same object, by name without case
+}
+
+// Autocommit increments of one counter row from several connections: they
+// conflict, retry after waiting until the commit they conflicted with is
+// visible (which now follows its sync), and no increment is lost.
+TEST(DatabaseTest, AutocommitRetriesWaitForVisibilityThroughConnections) {
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("c", "CREATE TABLE c(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* c = db->table("c").value();
+  {
+    auto w = db->manager().begin();
+    w->put(*c, key(1), record("0"));
+    require_ok(db->manager().commit(*w), "seed");
+  }
+  constexpr int kThreads = 4;
+  constexpr int kIncrements = 25;
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kThreads; ++i) {
+    threads.emplace_back([&] {
+      ConnectionOptions options;
+      options.max_autocommit_retries = 1000;
+      options.timeout = std::chrono::seconds(60);
+      Connection connection(db->manager(), options);
+      for (int n = 0; n < kIncrements; ++n) {
+        const Status status = connection.execute([&](StatementContext& ctx) -> Status {
+          const Result<Lookup> current = ctx.get(*c, key(1));
+          if (!current.ok()) return current.status();
+          const int value = std::stoi(text_of(current.value().value));
+          return ctx.put(*c, key(1), record(std::to_string(value + 1)));
+        });
+        if (!status.ok()) failures.fetch_add(1);
+      }
+    });
+  }
+  for (std::thread& t : threads) t.join();
+  EXPECT_EQ(failures.load(), 0);
+  auto r = db->manager().begin();
+  EXPECT_EQ(text_of(r->get(*c, key(1)).value().value), std::to_string(kThreads * kIncrements));
+  EXPECT_GT(db->manager().metrics().get(Counter::kConflicts), 0u);  // they did conflict
+}
+
+// DDL whose WAL sync fails leaves the database as a failed commit does:
+// every later commit gets IO_ERROR.
+TEST(DatabaseTest, ADdlWhoseSyncFailsStopsFurtherCommits) {
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  vfs.fail_operation(VfsOp::kSync, 1, Status(StatusCode::kIoError, "injected"));  // the next DDL's sync
+  EXPECT_FALSE(db->create_table("u", "CREATE TABLE u(a INTEGER PRIMARY KEY, b TEXT)").ok());
+  EXPECT_TRUE(db->manager().failed());
+  auto w = db->manager().begin();
+  w->put(*t, key(1), record("x"));
+  EXPECT_EQ(db->manager().commit(*w).code(), StatusCode::kIoError);
+}
+
+// A database opened read-only has nothing to commit to.
+TEST(DatabaseTest, AReadOnlyDatabaseRefusesCommits) {
+  TempDir dir;
+  const std::string path = dir.file("ro.db");
+  {
+    OracleDb sqlite(path);
+    sqlite.exec("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); INSERT INTO t VALUES (1, 'x');");
+  }
+  OsVfs vfs;
+  StorageOptions read_only;
+  read_only.read_only = true;
+  auto db = open_db(vfs, path, read_only);
+  EXPECT_EQ(rows_of(*db, "t"), 1);
+  VersionedTable* t = db->table("t").value();
+  auto w = db->manager().begin();
+  w->put(*t, key(2), record("y"));
+  EXPECT_EQ(db->manager().commit(*w).code(), StatusCode::kUnsupported);
+  EXPECT_EQ(db->create_table("u", "CREATE TABLE u(a)").code(), StatusCode::kUnsupported);
+}
+
+}  // namespace
+}  // namespace sqlite_mt

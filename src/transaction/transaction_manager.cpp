@@ -21,6 +21,10 @@ constexpr Status kNoMemory(StatusCode::kNoMemory,
 constexpr Status kKeyExists(StatusCode::kConstraint, "unique constraint violated: key already exists");
 constexpr Status kSnapshotTooOld(StatusCode::kSnapshotTooOld,
                                  "snapshot expired by the long-reader limit");
+constexpr Status kLogFailed(StatusCode::kIoError,
+                            "an earlier commit's outcome is unknown: reopen the database to recover");
+constexpr Status kOutcomeUnknown(StatusCode::kCommitOutcomeUnknown,
+                                 "writing the commit to the log failed: it may or may not be durable");
 constexpr Status kExpiredCommit(StatusCode::kSnapshotTooOld,
                                 "snapshot expired by the long-reader limit; "
                                 "transaction rolled back");
@@ -300,6 +304,10 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   const VersionInfo newest = table.newest_accepted(key);
   if (!newest.error.ok()) return newest.error;
   if (newest.state == VersionState::kLive) {
+    // The key may come from a commit that is accepted but not yet durable:
+    // report it only once it is (a crash could take it back).
+    const Result<bool> published = manager_->wait_published(newest.cts);
+    if (!published.ok()) return published.status();
     if (record_existing) {
       reads_.push_back(ReadEntry{&table, std::move(key), true, newest.cts});
       observed_beyond_snapshot_ = true;
@@ -351,7 +359,7 @@ Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid,
 
 std::unique_ptr<Transaction> TransactionManager::begin() {
   // The snapshot is visible_ts, taken and registered atomically.
-  std::unique_ptr<Transaction> txn(new Transaction(snapshots_.take(), &metrics_));
+  std::unique_ptr<Transaction> txn(new Transaction(snapshots_.take(), &metrics_, this));
   metrics_.add(Counter::kTransactionsBegun);
   return txn;
 }
@@ -400,10 +408,13 @@ Status TransactionManager::commit(Transaction& txn) {
   // copy of our writes in its range, used after commit (ADR-0001).
   std::vector<StagedWrites> frozen;
   Status outcome = Status::Ok();
-  try {
-    outcome = txn.extend_open_cursors(frozen);
-  } catch (const std::bad_alloc&) {
-    outcome = kNoMemory;
+  if (log_ != nullptr && failed()) outcome = kLogFailed;
+  if (outcome.ok()) {
+    try {
+      outcome = txn.extend_open_cursors(frozen);
+    } catch (const std::bad_alloc&) {
+      outcome = kNoMemory;
+    }
   }
   if (outcome.ok()) {
     std::lock_guard<std::mutex> guard(commit_mutex_);
@@ -419,6 +430,13 @@ Status TransactionManager::commit(Transaction& txn) {
                  static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now() - entered)
                                                 .count()));
+  }
+  // With a commit log: durable, then published, then acknowledged.
+  if (outcome.ok() && log_ != nullptr) outcome = make_durable_and_publish(txn);
+  // A lost insert race is reported once the winning commit is durable.
+  if (outcome.code() == StatusCode::kConstraint && log_ != nullptr && txn.conflict_ts_ != kNoTimestamp) {
+    const Result<bool> published = wait_published(txn.conflict_ts_);
+    if (!published.ok()) outcome = published.status();
   }
   if (outcome.ok()) {
     for (std::size_t i = 0; i < frozen.size(); ++i) {
@@ -446,6 +464,7 @@ Status TransactionManager::commit(Transaction& txn) {
 
 // Called with commit_mutex_ held.
 Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snapshot) {
+  if (log_ != nullptr && failed()) return kLogFailed;  // failed while this commit waited for the mutex
   // GC reclaims only under the commit mutex, so if the snapshot has not
   // expired by now, everything step 3 compares with is still there.
   if (txn.has_writes() && txn.snapshot_.expired()) return kExpiredCommit;
@@ -558,7 +577,64 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.validated");
 
   install_and_publish(txn);
+  if (log_ != nullptr) {
+    // In commit-timestamp order, as the critical section orders commits.
+    // From here the commit has a timestamp and installed versions: any
+    // failure, an exception included, leaves its outcome unknown.
+    Status appended = Status::Ok();
+    try {
+      appended = log_->append();
+    } catch (...) {
+      appended = kOutcomeUnknown;
+    }
+    if (!appended.ok()) {
+      failed_.store(true, std::memory_order_release);
+      return kOutcomeUnknown;
+    }
+  }
   return Status::Ok();
+}
+
+// Outside the critical section, so that other commits append meanwhile
+// and one sync covers several of them (group commit).
+Status TransactionManager::make_durable_and_publish(Transaction& txn) {
+  if (txn.commit_ts_ == kNoTimestamp) {
+    // A validated read-only transaction is serialized after the newest
+    // accepted commit, which may not be durable yet: it waits until that is
+    // published (or the log fails), so it never reports state a crash could
+    // take back.
+    const Result<bool> published = wait_published(txn.serialized_at_);
+    return published.ok() ? Status::Ok() : published.status();
+  }
+  const Status synced = log_->sync();
+  if (!synced.ok()) {
+    failed_.store(true, std::memory_order_release);
+    return kOutcomeUnknown;
+  }
+  // Everything appended before this commit is durable too: publishing up
+  // to its timestamp makes no non-durable commit visible.
+  snapshots_.publish_at_least(txn.commit_ts_);
+  if (log_->checkpoint_due()) {
+    // Checked again inside: several committers may have found it due.
+    (void)run_exclusive([this] { return log_->checkpoint_due() ? log_->checkpoint() : Status::Ok(); });
+  }
+  return Status::Ok();
+}
+
+Result<bool> TransactionManager::wait_published(Timestamp cts, std::chrono::steady_clock::time_point deadline) {
+  if (log_ == nullptr) return true;
+  for (;;) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto slice = deadline - now < std::chrono::milliseconds(20) ? deadline : now + std::chrono::milliseconds(20);
+    if (snapshots_.wait_visible(cts, slice)) return true;
+    if (failed()) return kLogFailed;
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+  }
+}
+
+Status TransactionManager::run_exclusive(const std::function<Status()>& fn) {
+  std::lock_guard<std::mutex> guard(commit_mutex_);
+  return fn();
 }
 
 // Re-scans `scan.covered` at the newest accepted state and compares the live
@@ -609,7 +685,9 @@ void TransactionManager::install_and_publish(Transaction& txn) noexcept {
       table_writes.first->install_prepared(std::move(table_writes.second), cts);
     }
   }
-  snapshots_.publish(cts);  // visible before commit() returns
+  // Without a commit log, visible before commit() returns; with one, after
+  // the commit is durable (make_durable_and_publish).
+  if (log_ == nullptr) snapshots_.publish(cts);
 }
 
 // --- Garbage collection --------------------------------------------------------

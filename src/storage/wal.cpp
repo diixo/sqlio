@@ -1,5 +1,6 @@
 #include "storage/wal.h"
 
+#include "core/test_points.h"
 #include "format/database_header.h"
 #include "format/sqlite_codec.h"
 
@@ -125,6 +126,7 @@ Status Wal::recover(std::uint32_t page_size) {
 
 Status Wal::fail(const Status&) {
   failed_ = true;
+  sync_done_.notify_all();
   return kOutcomeUnknown;
 }
 
@@ -142,6 +144,15 @@ Status Wal::append_commit(const std::map<PageNumber, PageRef>& pages, PageNumber
   std::lock_guard<std::mutex> guard(mutex_);
   if (read_only_) return kReadOnlyWal;
   if (failed_) return kUnknownState;
+  try {
+    return append_locked(pages, database_size);
+  } catch (...) {
+    failed_ = true;  // part of the commit may be written: its outcome is unknown
+    throw;
+  }
+}
+
+Status Wal::append_locked(const std::map<PageNumber, PageRef>& pages, PageNumber database_size) {
   if (restart_pending_) {
     // Every frame is in the database file: start again from the beginning,
     // with salts no old frame has (SQLite's walRestartHdr).
@@ -154,6 +165,7 @@ Status Wal::append_commit(const std::map<PageNumber, PageRef>& pages, PageNumber
     durable_frames_ = 0;
     checkpointed_ = 0;
     restart_pending_ = false;
+    ++restarts_;
   }
   const std::size_t frame_size = sqlite_format::kWalFrameHeaderSize + header_.page_size;
   // The whole commit in one buffer.
@@ -192,18 +204,34 @@ Status Wal::append_commit(const std::map<PageNumber, PageRef>& pages, PageNumber
 }
 
 Status Wal::sync() {
-  std::lock_guard<std::mutex> guard(mutex_);
+  // One sync runs at a time (a leader); commits keep appending meanwhile,
+  // and a caller whose frames a running sync already covers waits for it
+  // and is done (group commit). A failure of the running sync fails its
+  // waiters too: none of them is acknowledged on a sync that did not succeed.
+  std::unique_lock<std::mutex> lock(mutex_);
   if (read_only_) return kReadOnlyWal;
-  if (failed_) return kUnknownState;
-  if (durable_frames_ == frames_) return Status::Ok();
-  const Status synced = file_->sync();
-  if (!synced.ok()) return fail(synced);
-  if (!directory_synced_) {
-    const Status directory = vfs_.sync_directory(path_);
-    if (!directory.ok()) return fail(directory);
-    directory_synced_ = true;
+  const std::uint64_t wanted = frames_;
+  const std::uint64_t generation = restarts_;
+  for (;;) {
+    if (failed_) return kUnknownState;
+    // A restart since means a checkpoint synced these frames and copied them.
+    if (restarts_ != generation || durable_frames_ >= wanted) return Status::Ok();
+    if (!syncing_) break;
+    sync_done_.wait(lock);
   }
-  durable_frames_ = frames_;
+  syncing_ = true;
+  const std::uint64_t target = frames_;  // everything appended so far
+  const bool directory = !directory_synced_;
+  lock.unlock();
+  SQLITE_MT_TEST_POINT("storage.wal.sync.leading");
+  Status status = file_->sync();
+  if (status.ok() && directory) status = vfs_.sync_directory(path_);
+  lock.lock();
+  syncing_ = false;
+  sync_done_.notify_all();
+  if (!status.ok()) return fail(status);
+  if (directory) directory_synced_ = true;
+  if (restarts_ == generation && target > durable_frames_) durable_frames_ = target;
   return Status::Ok();
 }
 
@@ -310,6 +338,7 @@ Result<CheckpointResult> Wal::checkpoint(File& db, CheckpointMode mode) {
     frames_ = 0;
     durable_frames_ = 0;
     checkpointed_ = 0;
+    ++restarts_;
     result = CheckpointResult();
   }
   return result;

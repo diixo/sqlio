@@ -11,8 +11,12 @@
 // ones. SQLITE_MT_SEED=<n> replays one interleaved history; a failure
 // prints the seed and the whole history.
 
+#include "format/sqlite_codec.h"
+#include "storage/rowid.h"
 #include "storage/versioned_table.h"
+#include "transaction/database.h"
 #include "transaction/transaction_manager.h"
+#include "vfs/memory_vfs.h"
 #include "support/history.h"
 #include "support/seed.h"
 
@@ -45,11 +49,87 @@ constexpr int kInterleavedHistories = 1000;
 constexpr int kThreadedHistories = 100;
 const std::array<const char*, 5> kKeys = {"a", "b", "c", "d", "e"};
 
+// The tables of one history: in memory (M2), or durable tables of a
+// database on MemoryVfs whose commits go through the WAL (M3-12b). Durable
+// tables take encoded row ids as keys and records as values, so keys "a".."e"
+// become row ids 1..5 (the same order) and values records; what is read is
+// decoded back for the checker.
+struct World {
+  bool durable = false;
+  std::unique_ptr<MemoryVfs> vfs;
+  std::unique_ptr<Database> db;
+  std::unique_ptr<TransactionManager> memory_manager;
+  std::array<std::unique_ptr<VersionedTable>, kTables> memory_tables;
+  std::array<VersionedTable*, kTables> tables{};
+  TransactionManager* manager = nullptr;
+
+  explicit World(bool durable_tables) : durable(durable_tables) {
+    if (!durable) {
+      memory_manager = std::make_unique<TransactionManager>();
+      manager = memory_manager.get();
+      for (std::size_t t = 0; t < kTables; ++t) {
+        memory_tables[t] = std::make_unique<VersionedTable>();
+        tables[t] = memory_tables[t].get();
+      }
+      return;
+    }
+    vfs = std::make_unique<MemoryVfs>();
+    StorageOptions options;
+    options.create = true;
+    options.new_page_size = 1024;
+    options.pager.autocheckpoint_frames = 5;  // checkpoints between commits, often
+    db = std::move(Database::open(*vfs, "/db/history.db", options)).value();
+    for (std::size_t t = 0; t < kTables; ++t) {
+      const std::string name = "t" + std::to_string(t);
+      const Status created = db->create_table(name, "CREATE TABLE " + name + "(a INTEGER PRIMARY KEY, b TEXT)");
+      if (!created.ok()) throw std::runtime_error("create: " + created.to_string());
+      tables[t] = db->table(name).value();
+    }
+    manager = &db->manager();
+  }
+
+  std::string key(const std::string& letter) const {
+    if (!durable) return letter;
+    return encode_rowid(letter[0] - 'a' + 1);
+  }
+  // The exclusive end of a scan up to and including `letter`.
+  std::string end_after(const std::string& letter) const {
+    if (!durable) return letter + "~";
+    return encode_rowid(letter[0] - 'a' + 2);
+  }
+  std::string value(const std::string& v) const {
+    if (!durable) return v;
+    return sqlite_format::encode_record({sqlite_format::Value::null(), sqlite_format::Value::of_text(v)});
+  }
+  std::string decode_key(const std::string& k) const {
+    if (!durable) return k;
+    return std::string(1, static_cast<char>('a' + decode_rowid(k).value() - 1));
+  }
+  // Closes the database, or crashes it (only what was synced survives), and
+  // opens it again (durable worlds only): the tables then come from the
+  // file, recovered from the WAL after a crash.
+  void restart(bool crash) {
+    if (crash) {
+      vfs->crash(CrashMode::kLoseUnsynced);
+    } else {
+      const Status closed = db->close();
+      if (!closed.ok()) throw std::runtime_error("close: " + closed.to_string());
+    }
+    db.reset();
+    db = std::move(Database::open(*vfs, "/db/history.db")).value();
+    for (std::size_t t = 0; t < kTables; ++t) tables[t] = db->table("t" + std::to_string(t)).value();
+    manager = &db->manager();
+  }
+  std::string decode_value(const std::string& v) const {
+    if (!durable) return v;
+    return sqlite_format::decode_record(reinterpret_cast<const std::uint8_t*>(v.data()), v.size()).value().at(1).bytes;
+  }
+};
+
 // Runs random operations on behalf of one transaction and records them.
 class OpRunner {
  public:
-  OpRunner(std::mt19937_64& rng, std::array<VersionedTable, kTables>& tables)
-      : rng_(rng), tables_(tables) {}
+  OpRunner(std::mt19937_64& rng, World& world) : rng_(rng), world_(world) {}
 
   // One random operation; `newest` is recorded if known.
   void step(Transaction& txn, TxnRecord& record, bool newest_known, Timestamp newest) {
@@ -58,33 +138,35 @@ class OpRunner {
     op.key = kKeys[rng_() % kKeys.size()];
     op.newest_known = newest_known;
     op.newest = newest;
-    VersionedTable& table = tables_[static_cast<std::size_t>(op.table)];
+    VersionedTable& table = *world_.tables[static_cast<std::size_t>(op.table)];
     const unsigned choice = static_cast<unsigned>(rng_() % 100);
     if (choice < 30) {
       op.kind = OpKind::kGet;
-      const Lookup found = txn.get(table, op.key).value();
-      if (found.found) op.got = found.value;
+      const Lookup found = txn.get(table, world_.key(op.key)).value();
+      if (found.found) op.got = world_.decode_value(found.value);
     } else if (choice < 50) {
       op.kind = OpKind::kPut;
       op.value = next_value(record);
-      txn.put(table, op.key, op.value);
+      txn.put(table, world_.key(op.key), world_.value(op.value));
     } else if (choice < 60) {
       op.kind = OpKind::kErase;
-      txn.erase(table, op.key);
+      txn.erase(table, world_.key(op.key));
     } else if (choice < 82) {
       op.kind = OpKind::kInsert;
       op.value = next_value(record);
-      op.code = txn.insert(table, op.key, op.value).code();
+      op.code = txn.insert(table, world_.key(op.key), world_.value(op.value)).code();
     } else {
       op.kind = OpKind::kScan;
       std::string a = kKeys[rng_() % kKeys.size()];
       std::string b = kKeys[rng_() % kKeys.size()];
       if (b < a) std::swap(a, b);
       op.key = a;
-      op.end = b + "~";  // inclusive of b
+      op.end = b + "~";  // inclusive of b (as the checker reads it)
       const VersionedTable::ScanBatch batch =
-          txn.scan(table, KeyRange{op.key, true, op.end}, /*max_rows=*/100).value();
-      for (const VersionedTable::Row& row : batch.rows) op.rows.emplace_back(row.key, row.value);
+          txn.scan(table, KeyRange{world_.key(a), true, world_.end_after(b)}, /*max_rows=*/100).value();
+      for (const VersionedTable::Row& row : batch.rows) {
+        op.rows.emplace_back(world_.decode_key(row.key), world_.decode_value(row.value));
+      }
       op.more = batch.more;
     }
     record.ops.push_back(std::move(op));
@@ -96,18 +178,19 @@ class OpRunner {
   }
 
   std::mt19937_64& rng_;
-  std::array<VersionedTable, kTables>& tables_;
+  World& world_;
 };
 
-std::vector<std::vector<ReferenceTable::Row>> final_rows(TransactionManager& manager,
-                                                         std::array<VersionedTable, kTables>& tables) {
+std::vector<std::vector<ReferenceTable::Row>> final_rows(World& world) {
   std::vector<std::vector<ReferenceTable::Row>> rows(kTables);
-  auto reader = manager.begin();
+  auto reader = world.manager->begin();
   for (std::size_t t = 0; t < kTables; ++t) {
-    const VersionedTable::ScanBatch batch = reader->scan(tables[t], KeyRange{}, 1000).value();
-    for (const VersionedTable::Row& row : batch.rows) rows[t].emplace_back(row.key, row.value);
+    const VersionedTable::ScanBatch batch = reader->scan(*world.tables[t], KeyRange{}, 1000).value();
+    for (const VersionedTable::Row& row : batch.rows) {
+      rows[t].emplace_back(world.decode_key(row.key), world.decode_value(row.value));
+    }
   }
-  manager.rollback(*reader);
+  world.manager->rollback(*reader);
   return rows;
 }
 
@@ -185,11 +268,11 @@ struct Stats {
 
 // One history: up to three transactions open at once, eight in total, each
 // with up to five operations, interleaved in a seeded random order.
-std::string run_interleaved(std::uint64_t seed, Stats* stats) {
+std::string run_interleaved(std::uint64_t seed, Stats* stats, bool durable = false) {
   std::mt19937_64 rng(seed);
-  TransactionManager manager;
-  std::array<VersionedTable, kTables> tables;
-  OpRunner runner(rng, tables);
+  World world(durable);
+  TransactionManager& manager = *world.manager;
+  OpRunner runner(rng, world);
   std::vector<TxnRecord> records;
   struct Slot {
     std::unique_ptr<Transaction> txn;
@@ -206,6 +289,9 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats) {
     for (const Slot& slot : slots) any_open = any_open || slot.txn != nullptr;
     if (!any_open && begun == kTransactions) break;
 
+    if (rng() % 12 == 0) {  // garbage collection at any point (with durable tables: chains back to the base)
+      manager.collect_garbage(std::vector<VersionedTable*>(world.tables.begin(), world.tables.end()));
+    }
     Slot& slot = slots[rng() % slots.size()];
     if (slot.txn == nullptr) {
       if (begun == kTransactions) continue;
@@ -231,17 +317,22 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats) {
   }
 
   if (stats != nullptr) stats->add(records);
-  const std::string error = check_history(kTables, records, final_rows(manager, tables));
+  std::string error = check_history(kTables, records, final_rows(world));
+  if (error.empty() && durable) {  // the final state survives a restart
+    const auto before = final_rows(world);
+    world.restart(/*crash=*/seed % 2 == 1);
+    if (final_rows(world) != before) error = "the final state differs after a restart";
+  }
   if (error.empty()) return "";
-  return error + "\nseed " + std::to_string(seed) + " (replay with SQLITE_MT_SEED=" +
+  return error + (durable ? "\ndurable" : "") + "\nseed " + std::to_string(seed) + " (replay with SQLITE_MT_SEED=" +
          std::to_string(seed) + ")\n" + describe_history(records);
 }
 
 // One history with real threads: three threads, three transactions each,
 // released together so that their transactions overlap.
-std::string run_threaded(std::uint64_t seed, Stats* stats) {
-  TransactionManager manager;
-  std::array<VersionedTable, kTables> tables;
+std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false) {
+  World world(durable);
+  TransactionManager& manager = *world.manager;
   constexpr int kThreads = 3;
   constexpr int kPerThread = 3;
   std::vector<std::vector<TxnRecord>> per_thread(kThreads);
@@ -252,7 +343,7 @@ std::string run_threaded(std::uint64_t seed, Stats* stats) {
       std::mt19937_64 rng(seed * 31 + static_cast<std::uint64_t>(t));
       ++ready;
       while (ready.load() < kThreads) std::this_thread::yield();
-      OpRunner runner(rng, tables);
+      OpRunner runner(rng, world);
       for (int i = 0; i < kPerThread; ++i) {
         TxnRecord record;
         record.id = t * kPerThread + i + 1;
@@ -272,9 +363,10 @@ std::string run_threaded(std::uint64_t seed, Stats* stats) {
     for (TxnRecord& record : list) records.push_back(std::move(record));
   }
   if (stats != nullptr) stats->add(records);
-  const std::string error = check_history(kTables, records, final_rows(manager, tables));
+  const std::string error = check_history(kTables, records, final_rows(world));
   if (error.empty()) return "";
-  return error + "\nthreaded seed " + std::to_string(seed) + "\n" + describe_history(records);
+  return error + (durable ? "\ndurable" : "") + "\nthreaded seed " + std::to_string(seed) + "\n" +
+         describe_history(records);
 }
 
 TEST(HistoryCheckTest, RandomInterleavedHistoriesAreSerializableInCommitOrder) {
@@ -284,6 +376,7 @@ TEST(HistoryCheckTest, RandomInterleavedHistoriesAreSerializableInCommitOrder) {
     const std::optional<std::uint64_t> seed = test_support::parse_seed(variable, &error);
     ASSERT_TRUE(seed.has_value()) << error;
     EXPECT_EQ(run_interleaved(*seed, nullptr), "");
+    EXPECT_EQ(run_interleaved(*seed, nullptr, /*durable=*/true), "");
     return;
   }
   Stats stats;
@@ -314,6 +407,36 @@ TEST(HistoryCheckTest, RandomThreadedHistoriesAreSerializableInCommitOrder) {
   std::cout << "[ outcomes ] " << stats.str() << "\n";
   EXPECT_GT(stats.committed_read_write, 0) << stats.str();
   EXPECT_GT(stats.conflicts, 0) << stats.str();  // the threads did overlap
+}
+
+// The same random histories on durable tables (M3-12b): SQLite b-trees as
+// the tables' bases, commits through the WAL, checkpoints between commits
+// every few frames, garbage collection handing chains back to the bases,
+// and after each history a restart (a close, or a crash and recovery) that
+// must give the same final state. SQLITE_MT_SEED replays both variants.
+TEST(HistoryCheckTest, DurableInterleavedHistoriesAreSerializableInCommitOrder) {
+  Stats stats;
+  for (int i = 1; i <= 300; ++i) {
+    const std::string error = run_interleaved(static_cast<std::uint64_t>(i), &stats, /*durable=*/true);
+    ASSERT_EQ(error, "");
+  }
+  std::cout << "[ outcomes, durable ] " << stats.str() << "\n";
+  EXPECT_GT(stats.committed_read_write, 0) << stats.str();
+  EXPECT_GT(stats.read_only_validated, 0) << stats.str();
+  EXPECT_GT(stats.conflicts, 0) << stats.str();
+  EXPECT_GT(stats.commit_constraints, 0) << stats.str();
+  EXPECT_GT(stats.nonempty_scans, 0) << stats.str();
+}
+
+TEST(HistoryCheckTest, DurableThreadedHistoriesAreSerializableInCommitOrder) {
+  Stats stats;
+  for (int i = 1; i <= 40; ++i) {
+    const std::string error = run_threaded(static_cast<std::uint64_t>(i), &stats, /*durable=*/true);
+    ASSERT_EQ(error, "");
+  }
+  std::cout << "[ outcomes, durable ] " << stats.str() << "\n";
+  EXPECT_GT(stats.committed_read_write, 0) << stats.str();
+  EXPECT_GT(stats.conflicts, 0) << stats.str();
 }
 
 // --- The checker itself must reject what is not serializable ---------------------------

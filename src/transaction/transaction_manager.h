@@ -7,11 +7,15 @@
 #include "storage/staged_writes.h"
 #include "storage/timestamp.h"
 #include "storage/versioned_table.h"
+#include "transaction/commit_log.h"
 #include "transaction/snapshot_registry.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <functional>
 #include <map>
 #include <set>
 #include <memory>
@@ -149,8 +153,8 @@ class Transaction {
     std::vector<std::pair<std::string, Timestamp>> visited;
   };
 
-  Transaction(Snapshot snapshot, Metrics* metrics)
-      : snapshot_(std::move(snapshot)), metrics_(metrics) {}
+  Transaction(Snapshot snapshot, Metrics* metrics, TransactionManager* manager)
+      : snapshot_(std::move(snapshot)), metrics_(metrics), manager_(manager) {}
   Status too_old() const;  // counts and returns kSnapshotTooOld
   // scan() without counting an expiry (for the commit-time extension, whose
   // failure is counted as the commit's outcome).
@@ -162,6 +166,7 @@ class Transaction {
 
   Snapshot snapshot_;
   Metrics* metrics_;
+  TransactionManager* manager_;  // for waits on durability (M3-12b)
   State state_ = State::kActive;
   Timestamp commit_ts_ = kNoTimestamp;
   Timestamp serialized_at_ = kNoTimestamp;
@@ -330,6 +335,12 @@ struct GcStats {
 class TransactionManager {
  public:
   TransactionManager() = default;
+  // Commits go through `log` (M3-12b): appended in the critical section,
+  // made durable after it (group commit), and only then published and
+  // acknowledged. A failed append or sync leaves the outcome unknown
+  // (COMMIT_OUTCOME_UNKNOWN) and every later commit with writes fails with
+  // IO_ERROR until the database is reopened. `log` must outlive the manager.
+  explicit TransactionManager(CommitLog* log) : log_(log) {}
   TransactionManager(const TransactionManager&) = delete;
   TransactionManager& operator=(const TransactionManager&) = delete;
 
@@ -361,11 +372,33 @@ class TransactionManager {
                           const GcLimits& limits = GcLimits(),
                           std::size_t keys_per_batch = 256);
 
+  // Runs `fn` inside the commit critical section, so no commit is between
+  // its steps (DDL outside transactions, checkpoints).
+  Status run_exclusive(const std::function<Status()>& fn);
+
+  // A commit log failed: the outcome of a commit is unknown, nothing more
+  // is committed until the database is reopened. mark_failed() records such
+  // a failure found outside commits (e.g. DDL through run_exclusive).
+  bool failed() const noexcept { return failed_.load(std::memory_order_acquire); }
+  void mark_failed() noexcept { failed_.store(true, std::memory_order_release); }
+
+  // With a commit log: waits until the commit `cts` is published (durable),
+  // so that nothing a crash could take back is reported (INV-08): before a
+  // CONSTRAINT that a not yet durable commit caused, and before an
+  // autocommit retry. true once published; false at `deadline`; IO_ERROR
+  // if the log fails meanwhile. Without a log: true at once.
+  Result<bool> wait_published(Timestamp cts,
+                              std::chrono::steady_clock::time_point deadline =
+                                  std::chrono::steady_clock::time_point::max());
+
  private:
   void finish(Transaction& txn, Transaction::State state) noexcept;
   Status validate_and_install(Transaction& txn, Timestamp snapshot);
   static Result<bool> scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
   void install_and_publish(Transaction& txn) noexcept;
+  Status make_durable_and_publish(Transaction& txn);  // outside the critical section
+  CommitLog* const log_ = nullptr;
+  std::atomic<bool> failed_{false};
   void collect_pass(const std::vector<VersionedTable*>& tables, std::size_t keys_per_batch,
                     GcStats& stats);
 

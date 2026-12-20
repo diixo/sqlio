@@ -98,6 +98,10 @@ class SnapshotRegistry {
 
   // Makes commits up to `ts` visible to new snapshots; `ts` must increase.
   void publish(Timestamp ts) noexcept;
+  // visible_ts = max(visible_ts, ts): for commits published after their
+  // sync, where a later commit's sync may already have covered (and
+  // published) an earlier one.
+  void publish_at_least(Timestamp ts) noexcept;
 
   // Expires every registration of snapshot `ts` and returns how many there
   // were. A snapshot at visible_ts is not expired (it would free nothing),

@@ -20,6 +20,7 @@ add_executable(sqlite_mt_unit_tests
   transaction/concurrency_proof_test.cpp
   transaction/garbage_collection_test.cpp
   transaction/cursor_test.cpp
+  transaction/database_test.cpp
   transaction/connection_test.cpp
   scheduler/thread_pool_test.cpp
   core/metrics_test.cpp

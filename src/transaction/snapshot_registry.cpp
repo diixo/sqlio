@@ -84,6 +84,13 @@ void SnapshotRegistry::publish(Timestamp ts) noexcept {
   visible_changed_.notify_all();
 }
 
+void SnapshotRegistry::publish_at_least(Timestamp ts) noexcept {
+  std::lock_guard<std::mutex> guard(mutex_);
+  if (ts <= visible_) return;
+  visible_ = ts;
+  visible_changed_.notify_all();
+}
+
 bool SnapshotRegistry::wait_visible(Timestamp ts,
                                     std::chrono::steady_clock::time_point deadline) const {
   std::unique_lock<std::mutex> guard(mutex_);
