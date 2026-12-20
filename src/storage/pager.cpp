@@ -1,5 +1,6 @@
 #include "storage/pager.h"
 
+#include "core/test_points.h"
 #include "format/sqlite_codec.h"
 #include "storage/wal.h"
 
@@ -91,8 +92,10 @@ Result<PageRef> Pager::page(PageNumber number) {
   if (wal != nullptr && wal->failed()) return kWalFailed;
   if (number == 0 || number > page_count_) return kPageOutOfRange;
   if (number == sqlite_format::lock_byte_page(page_size())) return kLockBytePage;
+  std::uint64_t epoch = 0;
   {
     std::lock_guard<std::mutex> guard(mutex_);
+    epoch = epoch_;
     const auto dirty = dirty_.find(number);
     if (dirty != dirty_.end()) return PageRef(dirty->second);
     const auto it = cache_.find(number);
@@ -104,9 +107,10 @@ Result<PageRef> Pager::page(PageNumber number) {
     ++stats_.misses;
   }
 
-  // A page read here and cached after a concurrent commit evicted it would
-  // stay stale; the Pager's contract (no readers while writing) rules that
-  // out until M3-12 separates readers from the writer.
+  // Read without the lock. A commit, discard or WAL switch
+  // meanwhile moves epoch_ on: then the bytes read may be older than the
+  // page now is, and are not cached (the caller gets them: a reader of the
+  // page's table holds its latch, so for it they are current).
   PageRef page;
   if (wal != nullptr) {  // committed to the WAL: newer than the file
     Result<PageRef> from_wal = wal->read(number);
@@ -118,8 +122,10 @@ Result<PageRef> Pager::page(PageNumber number) {
     if (!from_file.ok()) return from_file.status();
     page = std::move(from_file).value();
   }
+  SQLITE_MT_TEST_POINT("storage.pager.page.before_cache");
 
   std::lock_guard<std::mutex> guard(mutex_);
+  if (epoch_ != epoch) return page;  // possibly stale: not cached
   const auto it = cache_.find(number);
   if (it != cache_.end()) return it->second.bytes;  // another thread read it meanwhile
   lru_.push_front(number);
@@ -369,6 +375,7 @@ Status Pager::flush() {
     lru_.remove(entry.first);
   }
   dirty_.clear();
+  ++epoch_;  // pages read before this are not cached
   return Status::Ok();
 }
 
@@ -379,6 +386,7 @@ void Pager::discard() noexcept {
   page_count_ = saved_page_count_;
   is_new_ = saved_is_new_;
   dirty_.clear();
+  ++epoch_;  // pages read before this are not cached
 }
 
 sqlite_format::Writability Pager::writability_for(const sqlite_format::DatabaseHeader& header) const {
@@ -428,6 +436,7 @@ Status Pager::use_wal(Wal& wal) {
     wal_ = &wal;
     cache_.clear();
     lru_.clear();
+    ++epoch_;
   }
   if (!writability_.writable) return Status::Ok();  // read through the WAL only
   if (header_.write_version != 2 || header_.read_version != 2) {
@@ -516,6 +525,7 @@ Status Pager::write_commit() {
     lru_.remove(entry.first);
   }
   dirty_.clear();
+  ++epoch_;  // pages read before this are not cached
   return Status::Ok();
 }
 
@@ -526,7 +536,7 @@ Status Pager::sync() {
 
 std::uint64_t Pager::wal_uncheckpointed_frames() const {
   if (wal_ == nullptr) return 0;
-  return wal_->frame_count() - wal_->checkpointed_frame_count();
+  return wal_->uncheckpointed_frames();
 }
 
 Result<CheckpointResult> Pager::checkpoint(CheckpointMode mode) {

@@ -94,10 +94,15 @@ class Pager {
   // --- Writing (roadmap M3-8) -----------------------------------------------
   // Changes are kept as dirty pages until flush() writes them and the header
   // to the file, or discard() drops them. page() returns a page's dirty
-  // version. Writing needs a writable file and exclusive use of the Pager
-  // (one writer, no concurrent readers; M3-12 separates them). Until the WAL
-  // (M3-9) flush() writes the database file in place: a crash in it can
-  // leave a damaged file.
+  // version. Writing needs a writable file and one writer at a time (the
+  // commit critical section). Readers may run meanwhile under this rule:
+  // every page belongs to one table, whose readers hold its latch shared
+  // while the writer changes its pages only under that latch exclusively
+  // (VersionedTable, TransactionManager), so a reader never sees a page of
+  // its table change under it. Pages are shared as immutable copies; one
+  // read without the lock across a commit, discard or WAL switch is not
+  // cached (it may be older than the page). Without a WAL flush() writes the
+  // database file in place: a crash in it can leave a damaged file.
 
   // Makes a new database: page 1 with the header and an empty sqlite_schema
   // root. Only for a new (empty) file; `page_size` a power of two in
@@ -195,6 +200,7 @@ class Pager {
   };
   std::map<PageNumber, Entry> cache_;
   CacheStats stats_;
+  std::uint64_t epoch_ = 0;  // moves on when dirty pages go or the WAL changes
 
   // Writing state: dirty pages and what to restore on discard().
   std::map<PageNumber, std::shared_ptr<std::vector<std::uint8_t>>> dirty_;

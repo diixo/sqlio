@@ -357,6 +357,11 @@ std::uint64_t Wal::checkpointed_frame_count() const {
   return checkpointed_;
 }
 
+std::uint64_t Wal::uncheckpointed_frames() const {
+  std::lock_guard<std::mutex> guard(mutex_);
+  return frames_ > checkpointed_ ? frames_ - checkpointed_ : 0;
+}
+
 PageNumber Wal::database_size() const {
   std::lock_guard<std::mutex> guard(mutex_);
   return database_size_;

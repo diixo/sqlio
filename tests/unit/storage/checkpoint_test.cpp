@@ -12,6 +12,7 @@
 #include "storage/btree.h"
 #include "storage/btree_write.h"
 #include "storage/schema.h"
+#include "core/test_points.h"
 #include "support/sqlite_oracle.h"
 #include "vfs/memory_vfs.h"
 #include "vfs/os_vfs.h"
@@ -20,10 +21,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -426,9 +429,9 @@ TEST(CheckpointTest, ACrashWhileRestartingNeverReplaysOldFrames) {
 
 // Threads keep reading every row while checkpoints run, with a one-page
 // cache so that reads keep going to the WAL and to the file: every scan
-// sees every row. Each round commits more rows first (no reader runs
-// during a commit, as the Pager requires), then checkpoints PASSIVE or
-// TRUNCATE under the readers. (Run under TSan in CI.)
+// sees every row. Each round commits more rows first (these raw readers
+// hold no table latch, so they do not run during the commit), then
+// checkpoints PASSIVE or TRUNCATE under the readers. (Run under TSan in CI.)
 TEST(CheckpointTest, ReadersReadCorrectlyDuringACheckpoint) {
   TempDir dir;
   const std::string path = dir.file("readers.db");
@@ -485,6 +488,52 @@ TEST(CheckpointTest, ReadersReadCorrectlyDuringACheckpoint) {
     stop.store(true);
     EXPECT_EQ(bad.load(), 0);
   }
+}
+
+// A page read from the WAL just before a commit replaced it is not cached
+// over the new one: a reader parked between its read and the cache insert
+// while a commit writes that page; afterwards the page reads as committed.
+TEST(CheckpointTest, APageReadBeforeACommitIsNotCachedOverIt) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  Storage s = open_or_throw(vfs, "/db/stale.db", created());
+  write_rows(s, 1, 3);
+  require_ok(s.pager->flush(), "commit");
+  const PageNumber root = table_definition(*s.pager, "t").value().root;
+
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool parked = false;
+  bool released = false;
+  std::atomic<std::thread::id> reader_id{};
+  test_points::ScopedHandler park("storage.pager.page.before_cache", [&] {
+    if (std::this_thread::get_id() != reader_id.load()) return;
+    std::unique_lock<std::mutex> lock(mutex);
+    parked = true;
+    changed.notify_all();
+    changed.wait_for(lock, std::chrono::seconds(30), [&] { return released; });
+  });
+  std::vector<std::uint8_t> old_bytes;
+  std::thread reader([&] {
+    reader_id.store(std::this_thread::get_id());
+    const Result<PageRef> page = s.pager->page(root);  // parks with the old bytes
+    if (page.ok()) old_bytes = *page.value();
+  });
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    EXPECT_TRUE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return parked; }));
+  }
+  write_rows(s, 2, 2, 90);  // rewrites row 2 on the root leaf
+  require_ok(s.pager->flush(), "commit");
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    released = true;
+    changed.notify_all();
+  }
+  reader.join();
+  const std::vector<std::uint8_t> now = *s.pager->page(root).value();
+  EXPECT_NE(now, old_bytes) << "the reader's stale copy was cached over the commit";
+  EXPECT_EQ(rows_seen_by_sqlite_mt(s), 3);
 }
 
 }  // namespace

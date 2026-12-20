@@ -98,6 +98,9 @@ class Wal {
   std::uint64_t frame_count() const;
   // Frames already copied into the database file by a checkpoint.
   std::uint64_t checkpointed_frame_count() const;
+  // frame_count() - checkpointed_frame_count(), read together (each alone
+  // may change in between: a restart lowers one, a checkpoint raises the other).
+  std::uint64_t uncheckpointed_frames() const;
   std::uint64_t durable_frame_count() const;
   bool failed() const;
 
