@@ -28,6 +28,13 @@ using PageRef = std::shared_ptr<const std::vector<std::uint8_t>>;
 struct PagerOptions {
   // Bytes of page images the cache keeps (at least one page is kept).
   std::size_t cache_bytes = 8 * 1024 * 1024;
+  // A WAL will be attached right after open (use_wal): the header's page
+  // count is then checked against the database as the WAL leaves it, not
+  // against the file (spec §9: page 1 and the page count after replay).
+  bool wal_follows = false;
+  // The file was opened read-only: nothing may be written (writable() is
+  // false, whatever the file's content allows).
+  bool read_only = false;
 };
 
 // Reads the pages of one database file through a bounded LRU cache. Opening
@@ -36,11 +43,11 @@ struct PagerOptions {
 // reason; an empty file is a new database (read-write, no pages yet).
 //
 // Without a WAL it reads the main database file only. With use_wal(), pages
-// committed to the WAL are read from it and commits go to it (M3-9);
-// replaying a WAL that exists at open is M3-10, so a database whose WAL is
-// not empty is not yet read correctly at open; in particular SQLite can
-// leave a WAL-mode database at 0 bytes with its data in the WAL, so
-// is_new() does not mean "safe to create" until the WAL has been checked. Unsupported schema content (triggers,
+// committed to the WAL are read from it and commits go to it (M3-9); a WAL
+// recovered at open (Wal::open) gives the database its state after the
+// last commit (M3-10). open_storage (storage/storage.h) opens a database
+// with that recovery in SQLite's order; a Pager opened alone does not see a
+// WAL, so is_new() does not mean "safe to create" until the WAL is checked. Unsupported schema content (triggers,
 // WITHOUT ROWID, ...) is found from sqlite_schema in M3-7.
 //
 // Thread-safe. The File must outlive the Pager.
@@ -110,12 +117,15 @@ class Pager {
   Status flush();
 
   // --- Through a WAL (roadmap M3-9) -----------------------------------------
-  // Commits go to `wal` from now on, and pages are read from it when it has
-  // them. The file switches to WAL mode (header bytes 18 and 19 = 2,
-  // written in place and synced, as PRAGMA journal_mode=WAL does). MISUSE
-  // unless the file is writable and already holds page 1 (SQLite deletes a
-  // WAL beside an empty database file), nothing is pending, and the page
-  // sizes match. `wal` must outlive the Pager.
+  // Pages are read from `wal` when it has them, and commits go to it. If the
+  // WAL holds commits (recovered by Wal::open), the database is as the last
+  // one leaves it: its size, and page 1 and the header read through the
+  // WAL, checked as at open (spec §9). A writable file switches to WAL mode
+  // (header bytes 18 and 19 = 2 and the change counter, as PRAGMA
+  // journal_mode=WAL does: written in place and synced, or, when page 1 is
+  // in the WAL, with the next commit). MISUSE unless the file already holds
+  // page 1 (SQLite deletes a WAL beside an empty database file), nothing is
+  // pending, and the page sizes match. `wal` must outlive the Pager.
   Status use_wal(Wal& wal);
 
   // Appends the dirty pages to the WAL as one commit, not yet durable.
@@ -152,6 +162,8 @@ class Pager {
   sqlite_format::Writability writability_;
   PageNumber page_count_ = 0;
   std::uint64_t file_size_ = 0;
+  PageNumber pages_in_file_ = 0;      // the file's size in pages, rounded up
+  bool count_check_deferred_ = false; // the header count exceeds the file (wal_follows)
 
   mutable std::mutex mutex_;
   std::list<PageNumber> lru_;  // front: most recently used
@@ -169,6 +181,7 @@ class Pager {
   bool saved_is_new_ = false;
   void save_state_if_clean();
   Result<PageRef> read_from_file(PageNumber number);
+  sqlite_format::Writability writability_for(const sqlite_format::DatabaseHeader& header) const;
 };
 
 }  // namespace sqlite_mt

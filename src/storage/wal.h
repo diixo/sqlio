@@ -7,9 +7,8 @@
 // several commits may share one sync (group commit). The WAL index is kept
 // in memory (no -shm file): the newest committed frame of each page.
 //
-// Replaying an existing WAL on open is M3-10, checkpoints and restarts are
-// M3-11; until then a WAL only grows, and create() refuses a WAL that is
-// already there.
+// open() recovers a WAL that is already there as SQLite does (M3-10);
+// checkpoints and restarts are M3-11, until then a WAL only grows.
 
 #include "core/result.h"
 #include "format/wal_format.h"
@@ -26,11 +25,19 @@ namespace sqlite_mt {
 
 class Wal {
  public:
-  // A new WAL at `path` (normally "<database>-wal") for pages of
-  // `page_size` bytes, with random salts. UNSUPPORTED if a non-empty file
-  // is already there (its frames may hold committed data; replaying them is
-  // M3-10).
-  static Result<std::unique_ptr<Wal>> create(Vfs& vfs, const std::string& path, std::uint32_t page_size);
+  // The WAL at `path` (normally "<database>-wal") of a database with pages
+  // of `page_size` bytes, recovered as SQLite's walIndexRecover does: a file
+  // that is missing, 32 bytes or shorter, or has a wrong magic, page size or
+  // header checksum is an empty WAL (the next commit writes a new header
+  // with random salts over it); a valid header of another format version is
+  // INCOMPATIBLE_FORMAT; one of another page size is CORRUPT if it holds a
+  // commit (SQLite would adopt it; it never writes such a pair) and empty
+  // otherwise; otherwise the
+  // WAL holds the frames up to the last commit frame of its valid prefix,
+  // and new commits continue after it. `read_only` opens without creating
+  // or writing (null if there is no file).
+  static Result<std::unique_ptr<Wal>> open(Vfs& vfs, const std::string& path, std::uint32_t page_size,
+                                           bool read_only = false);
 
   Wal(const Wal&) = delete;
   Wal& operator=(const Wal&) = delete;
@@ -56,6 +63,8 @@ class Wal {
   // transaction layer's job (visible_ts, M3-12).
   Result<PageRef> read(PageNumber number);
 
+  // The database size in pages after the last commit (0: no commit).
+  PageNumber database_size() const;
   std::uint64_t frame_count() const;
   std::uint64_t durable_frame_count() const;
   bool failed() const;
@@ -63,6 +72,8 @@ class Wal {
  private:
   Wal(Vfs& vfs, std::string path, std::unique_ptr<File> file) : vfs_(vfs), path_(std::move(path)), file_(std::move(file)) {}
   Status fail(const Status& status);  // records the unknown state
+  void start_new(std::uint32_t page_size);
+  Status recover(std::uint32_t page_size);
 
   Vfs& vfs_;
   const std::string path_;
@@ -72,6 +83,8 @@ class Wal {
   mutable std::mutex mutex_;
   std::uint64_t frames_ = 0;          // frames written (all belong to whole commits)
   std::uint64_t durable_frames_ = 0;  // frames covered by a successful sync
+  PageNumber database_size_ = 0;      // from the last commit frame
+  bool read_only_ = false;
   sqlite_format::WalChecksum chain_;  // checksum of the last frame (or the header)
   std::map<PageNumber, std::uint64_t> index_;  // page -> newest frame (1-based)
   bool directory_synced_ = false;

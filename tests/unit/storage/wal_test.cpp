@@ -60,7 +60,7 @@ struct WalDatabase {
       require_ok(pager->flush(), "first flush");
       require_ok(vfs.sync_directory(path), "directory");
     }
-    Result<std::unique_ptr<Wal>> w = Wal::create(vfs, path + "-wal", pager->page_size());
+    Result<std::unique_ptr<Wal>> w = Wal::open(vfs, path + "-wal", pager->page_size());
     if (!w.ok()) throw std::runtime_error("wal: " + w.status().to_string());
     wal = std::move(w).value();
     require_ok(pager->use_wal(*wal), "use_wal");
@@ -391,7 +391,7 @@ TEST(WalTest, SwitchingToTheWalIsCrashSafe) {
     {
       std::unique_ptr<File> file = vfs.open("/db/test.db", {false, false}).value();
       std::unique_ptr<Pager> pager = Pager::open(*file).value();
-      std::unique_ptr<Wal> wal = Wal::create(vfs, "/db/test.db-wal", 1024).value();
+      std::unique_ptr<Wal> wal = Wal::open(vfs, "/db/test.db-wal", 1024).value();
       vfs.tear_write(1, kept);  // the header write, torn
       EXPECT_FALSE(pager->use_wal(*wal).ok());
     }
@@ -448,26 +448,29 @@ TEST(WalTest, AFirstCommitTakingFreelistPagesIncludesPageOne) {
 
 // --- Refusals and failures -------------------------------------------------------
 
-TEST(WalTest, AnExistingWalIsNotReplayedYet) {
+// A WAL file of 32 bytes or less counts as empty, as in SQLite.
+TEST(WalTest, AWalOfAFewBytesCountsAsEmpty) {
   MemoryVfs vfs;
   {
     std::unique_ptr<File> f = vfs.open("/db/test.db-wal", {true, false}).value();
     const std::uint8_t byte = 1;
     require_ok(f->write_at(0, ByteView(&byte, 1)), "write");
   }
-  EXPECT_EQ(Wal::create(vfs, "/db/test.db-wal", 1024).status().code(), StatusCode::kUnsupported);
+  const std::unique_ptr<Wal> wal = Wal::open(vfs, "/db/test.db-wal", 1024).value();
+  EXPECT_EQ(wal->frame_count(), 0u);
+  EXPECT_EQ(wal->database_size(), 0u);
 }
 
 TEST(WalTest, UseWalNeedsACleanDatabaseOfTheSamePageSize) {
   MemoryVfs vfs;
   std::unique_ptr<File> file = vfs.open("/db/test.db", {true, false}).value();
   std::unique_ptr<Pager> pager = Pager::open(*file).value();
-  std::unique_ptr<Wal> wal = Wal::create(vfs, "/db/test.db-wal", 1024).value();
+  std::unique_ptr<Wal> wal = Wal::open(vfs, "/db/test.db-wal", 1024).value();
   EXPECT_EQ(pager->use_wal(*wal).code(), StatusCode::kMisuse);  // nothing in the file yet
   require_ok(pager->initialize(1024), "initialize");
   EXPECT_EQ(pager->use_wal(*wal).code(), StatusCode::kMisuse);  // page 1 not written yet
   require_ok(pager->flush(), "flush");
-  std::unique_ptr<Wal> other = Wal::create(vfs, "/db/other.db-wal", 4096).value();
+  std::unique_ptr<Wal> other = Wal::open(vfs, "/db/other.db-wal", 4096).value();
   EXPECT_EQ(pager->use_wal(*other).code(), StatusCode::kMisuse);  // page size
   require_ok(pager->use_wal(*wal), "use_wal");
 }
@@ -519,7 +522,7 @@ TEST(WalTest, AFailedDirectorySyncMakesTheWalUnusable) {
 // reads it; the lock-byte page is never part of a database.
 TEST(WalTest, ACommitNeedsASizeCoveringItsPages) {
   MemoryVfs vfs;
-  std::unique_ptr<Wal> wal = Wal::create(vfs, "/db/test.db-wal", 512).value();
+  std::unique_ptr<Wal> wal = Wal::open(vfs, "/db/test.db-wal", 512).value();
   const PageRef page = std::make_shared<const std::vector<std::uint8_t>>(512, std::uint8_t{0});
   EXPECT_EQ(wal->append_commit({{1, page}}, 0).code(), StatusCode::kMisuse);
   EXPECT_EQ(wal->append_commit({{1, page}, {3, page}}, 2).code(), StatusCode::kMisuse);

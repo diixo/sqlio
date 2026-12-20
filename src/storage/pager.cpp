@@ -41,6 +41,7 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
     pager->is_new_ = true;
     pager->header_ = sqlite_format::new_database_header(sqlite_format::kDefaultPageSize, 0);
     pager->header_.page_count = 0;
+    pager->writability_ = pager->writability_for(pager->header_);
     return pager;
   }
   if (pager->file_size_ < sqlite_format::kHeaderSize) return kShortHeader;
@@ -59,8 +60,12 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   // count is used when valid, and a valid count beyond the file is corrupt.
   const PageNumber in_file = static_cast<PageNumber>(std::min<std::uint64_t>(
       (pager->file_size_ + page_size - 1) / page_size, 0xFFFFFFFFu));
+  pager->pages_in_file_ = in_file;
   if (pager->header_.page_count_valid()) {
-    if (pager->header_.page_count > in_file) return kCountBeyondFile;
+    if (pager->header_.page_count > in_file) {
+      if (!options.wal_follows) return kCountBeyondFile;
+      pager->count_check_deferred_ = true;  // the WAL may hold those pages
+    }
     pager->page_count_ = pager->header_.page_count;
   } else {
     pager->page_count_ = in_file;
@@ -69,7 +74,7 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   // exactly the header has a zero byte there, as SQLite reads it).
   const std::uint8_t type = got.value() > sqlite_format::kHeaderSize ? first[sqlite_format::kHeaderSize] : 0;
   if (type != 13 && type != 5) return kBadFirstPage;
-  pager->writability_ = sqlite_format::classify(pager->header_);
+  pager->writability_ = pager->writability_for(pager->header_);
   return pager;
 }
 
@@ -190,6 +195,7 @@ void Pager::save_state_if_clean() {
 }
 
 Status Pager::initialize(std::uint32_t page_size) {
+  if (options_.read_only) return kReadOnlyFile;
   if (!is_new_) return kNotNew;
   if (page_size < sqlite_format::kMinPageSize || page_size > sqlite_format::kMaxPageSize ||
       (page_size & (page_size - 1)) != 0) {
@@ -198,7 +204,7 @@ Status Pager::initialize(std::uint32_t page_size) {
   std::lock_guard<std::mutex> guard(mutex_);
   save_state_if_clean();
   header_ = sqlite_format::new_database_header(page_size, kWriterVersion);
-  writability_ = sqlite_format::Writability{};
+  writability_ = writability_for(header_);
   auto page1 = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size}, std::uint8_t{0});
   (*page1)[sqlite_format::kHeaderSize] = 13;  // empty table leaf: sqlite_schema
   sqlite_format::put_be(page_size == 65536 ? 0 : page_size, 2,
@@ -353,13 +359,65 @@ void Pager::discard() noexcept {
   dirty_.clear();
 }
 
+sqlite_format::Writability Pager::writability_for(const sqlite_format::DatabaseHeader& header) const {
+  if (options_.read_only) return sqlite_format::Writability{false, "database opened read-only"};
+  return sqlite_format::classify(header);
+}
+
 // --- Through a WAL ------------------------------------------------------------------
 
 Status Pager::use_wal(Wal& wal) {
-  if (!writability_.writable) return kReadOnlyFile;
   if (is_new_ || has_changes()) return kWalNeedsPageOne;  // a non-new file holds page 1
   if (wal.page_size() != page_size()) return kWalPageSize;
+  const PageNumber wal_size = wal.database_size();
+  if (wal_size == 0 && count_check_deferred_) {
+    return kCountBeyondFile;  // nothing in the WAL holds the pages the header counts
+  }
+  if (wal_size > 0) {
+    // The database as the last commit in the WAL leaves it (SQLite's
+    // lockBtree after the WAL is opened): page 1 through the WAL, the
+    // header's count if valid (not beyond that size), else that size.
+    // Checked before the Pager takes any of it.
+    Result<PageRef> page1 = wal.read(1);
+    if (!page1.ok()) return page1.status();
+    if (!page1.value()) {
+      Result<PageRef> from_file = read_from_file(1);
+      if (!from_file.ok()) return from_file.status();
+      page1 = std::move(from_file);
+    }
+    const Result<sqlite_format::DatabaseHeader> header = sqlite_format::parse_header(page1.value()->data());
+    if (!header.ok()) return header.status();
+    if (header.value().page_size != page_size()) return kWalPageSize;
+    const std::uint8_t type = (*page1.value())[sqlite_format::kHeaderSize];
+    if (type != 13 && type != 5) return kBadFirstPage;
+    PageNumber count = wal_size;
+    if (header.value().page_count_valid()) {
+      if (header.value().page_count > wal_size) return kCountBeyondFile;
+      count = header.value().page_count;
+    }
+    std::lock_guard<std::mutex> guard(mutex_);
+    page_count_ = count;
+    header_ = header.value();
+    writability_ = writability_for(header_);
+    count_check_deferred_ = false;
+  }
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    wal_ = &wal;
+    cache_.clear();
+    lru_.clear();
+  }
+  if (!writability_.writable) return Status::Ok();  // read through the WAL only
   if (header_.write_version != 2 || header_.read_version != 2) {
+    if (wal_size > 0) {
+      // Page 1 is read through the WAL: the next commit carries the new
+      // bytes (its header now differs, so page 1 goes in with a new
+      // change counter).
+      std::lock_guard<std::mutex> guard(mutex_);
+      header_.write_version = 2;
+      header_.read_version = 2;
+      return Status::Ok();
+    }
     // As PRAGMA journal_mode=WAL: bytes 18 and 19 become 2 and the change
     // counter moves on (with version-valid-for and the writer version),
     // written in place and synced. Only those header bytes change, so a
@@ -388,8 +446,6 @@ Status Pager::use_wal(Wal& wal) {
     cache_.erase(1);
     lru_.remove(1);
   }
-  std::lock_guard<std::mutex> guard(mutex_);
-  wal_ = &wal;
   return Status::Ok();
 }
 

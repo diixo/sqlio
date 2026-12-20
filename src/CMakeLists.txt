@@ -13,6 +13,8 @@ add_library(sqlite_mt
   storage/ordered_table.cpp
   storage/pager.cpp
   storage/wal.cpp
+  storage/journal.cpp
+  storage/storage.cpp
   storage/rowid.cpp
   storage/schema.cpp
   format/compare.cpp
