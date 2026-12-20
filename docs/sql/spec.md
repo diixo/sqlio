@@ -8,14 +8,14 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 
 ## 1. Text and tokens (tokenizer in `src/tokenize.c`, grammar in `src/parse.y`)
 
-- SQL text is UTF-8. **Length:** if the caller passes a length that does not include a terminating NUL, the whole buffer must fit `Limits::max_sql_length` (default 16 MiB); otherwise the first statement, leading spaces and comments included, must fit. Both are `LIMIT_EXCEEDED` (`SQLITE_TOOBIG`, "statement too long"), as in SQLite.
+- SQL text is UTF-8. **Length:** if the caller passes a length that does not include a terminating NUL, the whole buffer must fit `Limits::max_sql_length` (default 16 MiB); otherwise the first statement, leading spaces and comments included, must fit. Both are `LIMIT_EXCEEDED` (`SQLITE_TOOBIG`), as in SQLite.
 - Keywords are case-insensitive. A keyword is accepted as a name exactly where SQLite's fallback rules accept it (`%fallback ID` in `parse.y`); other keywords are refused as names.
 - **Names:** plain (letters, digits, `_`, `$` not first, and bytes ≥ 0x80), or quoted with `"..."` or `` `...` `` (the quote doubled inside), or `[...]` (ends at the first `]`; no doubling). A single-quoted string is also accepted as a name where the grammar allows (`nm ::= STRING`). Names compare case-insensitively for ASCII letters only.
 - **Double-quoted strings are names only** (SQLite built with `SQLITE_DQS=0`, as the test oracle is): `"abc"` that names no column is an error, not the string `'abc'`.
 - **String literals:** `'...'` with `''` for a quote. **BLOB literals:** `X'...'` with an even number of hex digits.
 - **Numbers:** decimal integers become REAL when they do not fit 64 bits; reals with a point and/or exponent; hexadecimal `0x...` read as a two's-complement 64-bit integer, an error ("hex literal too big") with more than 16 significant digits, and `-0x8000000000000000` is an error too. `_` between digits is a digit separator (`1_000`, `0xFF_FF`). A number followed directly by letters (`123abc`) is an unrecognized token.
 - **Comments:** `-- ...` to the end of the line; `/* ... */`, an unterminated one ending at the end of the text, except that `/*` as the last two characters of the text is the operator `/` followed by `*`.
-- **Parameters:** `?` (the next number) and `?NNN` (1 to `Limits::max_bind_parameters`; outside it, `SQLITE_ERROR`, "variable number must be between ?1 and ?N"). Named parameters (`:name`, `@name`, `$name`) are `UNSUPPORTED` until M5.
+- **Parameters:** `?` (the next number) and `?NNN` (1 to `Limits::max_bind_parameters`; outside it, `SQLITE_ERROR`, "variable number must be between ?1 and ?N"). Named parameters (`:name`, `@name`, `$name`, and `#name` where `#` is not followed by a digit) are `UNSUPPORTED` until M5.
 - A text holds statements separated by `;`. Preparing returns the first one and the rest of the text after its `;` (the prepare tail, ADR-0008); empty statements are skipped; a text with no statement gives OK and no statement.
 
 ## 2. Statements
@@ -28,12 +28,12 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 - **The only constraint in M4 is a PRIMARY KEY that makes a column the rowid** (`sqlite3AddPrimaryKey`). Exactly these forms, on a column whose type name is `INTEGER` (any case, also quoted as `"INTEGER"`):
   - the column constraint `PRIMARY KEY` or `PRIMARY KEY ASC` (`PRIMARY KEY DESC` as a column constraint does *not* make the rowid in SQLite: `UNSUPPORTED`, since such a key needs an index);
   - the table constraint `PRIMARY KEY (x)` with one column `x` (a name, also single-quoted), optionally with `ASC`, `DESC` (here it *does* make the rowid) or `COLLATE name`; `NULLS FIRST`/`LAST` there is an error;
-  - `AUTOINCREMENT` after either form. It is an error on any other key. The first AUTOINCREMENT table of a database creates `sqlite_sequence` with SQLite's exact text `CREATE TABLE sqlite_sequence(name,seq)`.
+  - `AUTOINCREMENT`: after `PRIMARY KEY [ASC]` in the column form, and inside the parentheses in the table form (`PRIMARY KEY (x AUTOINCREMENT)`; `PRIMARY KEY (x) AUTOINCREMENT` is a syntax error). It is an error on any other key. The first AUTOINCREMENT table of a database creates `sqlite_sequence` with SQLite's exact text `CREATE TABLE sqlite_sequence(name,seq)`.
   Any other PRIMARY KEY needs an index, written in transactions only from M6: `UNSUPPORTED`.
 - `UNIQUE`, `NOT NULL`, `CHECK`, `DEFAULT`, `COLLATE` on a column, `REFERENCES`, `GENERATED`, `CONSTRAINT name` and conflict clauses: `UNSUPPORTED` until M6 (FR-SQL-03).
 - `TEMP`/`TEMPORARY`, a schema name other than `main`, `AS SELECT`, `WITHOUT ROWID`, `STRICT`: `UNSUPPORTED`.
 - **Stored text** (in `sqlite_schema.sql`, `sqlite3EndTable`): `CREATE TABLE ` followed by the source text from the table name token (as written, quotes kept, a `main.` prefix dropped) through the closing `)`. Everything before the name is normalised (keyword case, `IF NOT EXISTS`, spacing, comments) and anything after the `)` is not kept.
-- A name starting with `sqlite_` is refused. A name already used by a table or an index is an error unless `IF NOT EXISTS` (which then does nothing).
+- A name starting with `sqlite_` is refused. A name already used by a table is an error unless `IF NOT EXISTS` (which then does nothing); a name used by an index is always an error ("there is already an index named ...").
 
 ### 2.2 DROP TABLE ([lang_droptable](https://www.sqlite.org/lang_droptable.html))
 
@@ -43,10 +43,10 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 
 `INSERT INTO name [( column [, column]* )] { VALUES ( expr [, expr]* ) [, ( ... )]* | select-stmt | DEFAULT VALUES }`
 
-- **Matching values to columns:** without a column list, the values match every declared column in order and their number must equal the number of columns ("table t has N columns but M values were supplied"); with a list, its length must equal the number of values ("N values for M columns"). The list may name `rowid`, `oid` or `_rowid_` (unless a declared column has that name, §5); a name listed twice uses its first place. All rows of a VALUES list must have the same length.
+- **Matching values to columns:** without a column list, the values match every declared column in order and their number must equal the number of columns ("table t has N columns but M values were supplied"); with a list, its length must equal the number of values ("N values for M columns"). The list may name `rowid`, `oid` or `_rowid_` (unless a declared column has that name, §5). An ordinary column listed twice uses its first place; for the rowid (the INTEGER PRIMARY KEY or a rowid name, also mixed, as in `(id, rowid)`) the last place wins. All rows of a VALUES list must have the same length.
 - Columns left out get NULL (there are no DEFAULT clauses in M4). Each value is converted by the column's affinity (§3.3).
 - **The rowid:** a value for the INTEGER PRIMARY KEY or the rowid must be an integer after INTEGER affinity, or NULL for a new rowid; anything else is `datatype mismatch` (`SQLITE_MISMATCH`). An existing rowid is a constraint error: `SQLITE_CONSTRAINT_PRIMARYKEY` if the table has an INTEGER PRIMARY KEY, else `SQLITE_CONSTRAINT_ROWID` (`sqlite3RowidConstraint`). New rowids: §9.
-- A table with indexes (SQLite's files may have them, `sqlite_autoindex_*` included) is `UNSUPPORTED` for INSERT, UPDATE and DELETE until M6; `sqlite_` tables cannot be written (`SQLITE_ERROR`, "table ... may not be modified").
+- A table with indexes (SQLite's files may have them, `sqlite_autoindex_*` included) is `UNSUPPORTED` for INSERT, UPDATE and DELETE until M6; `sqlite_schema` (`sqlite_master`) cannot be written (`SQLITE_ERROR`, "table sqlite_master may not be modified"); writes to `sqlite_sequence` and the `sqlite_stat` tables, which SQLite allows, are `UNSUPPORTED` until M6.
 - `OR REPLACE`/`OR IGNORE`/other conflict clauses, `REPLACE INTO`, upsert (`ON CONFLICT`), `RETURNING`, `WITH`: `UNSUPPORTED`.
 
 ### 2.4 SELECT ([lang_select](https://www.sqlite.org/lang_select.html), `src/select.c`, `src/resolve.c`)
@@ -56,25 +56,25 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 - **Result columns:** `*`, `name.*` or `expr [[AS] alias]`. `*` lists the declared columns in order; the rowid is not included unless named. Without FROM, the expressions are evaluated once (`SELECT 1 + 1`).
 - **Tables:** one table only. Besides user tables, `sqlite_schema` (also `sqlite_master`) can be read; `sqlite_sequence` and the `sqlite_stat` tables are `UNSUPPORTED` until M6.
 - **Not in M4:** joins, subqueries, compound selects (`UNION`, ...), `DISTINCT`, `GROUP BY`, `HAVING`, aggregate and window functions, `WITH`, `VALUES` as a select, `INDEXED BY`/`NOT INDEXED`, table-valued functions: `UNSUPPORTED`.
-- **Names in WHERE and ORDER BY:** a name is first a column of the table; if none matches, a result alias (SQLite allows aliases in WHERE this way). In ORDER BY an alias matches first, before a column of the same name; then an integer constant (also `+k` or `-k`) that fits 32 bits means the k-th result column and is an error outside 1…N ("1st ORDER BY term out of range"); larger integer literals are ordinary constants.
+- **Names in WHERE and ORDER BY** (`lookupName`): a name is first a column of the table, then the rowid (`rowid`, `oid`, `_rowid_`), then a result alias (SQLite allows aliases in WHERE this way), and only then `TRUE` or `FALSE` (§3.8). In ORDER BY an alias matches first, before a column of the same name; then an integer constant (also `+k` or `-k`) that fits 32 bits means the k-th result column and is an error outside 1…N ("1st ORDER BY term out of range"); larger integer literals are ordinary constants.
 - `ordering-term`: `expr [COLLATE name] [ASC | DESC] [NULLS {FIRST | LAST}]`. NULLs sort first in ascending order, last in descending, unless `NULLS` says otherwise. Without ORDER BY the order of rows is undefined; the tests compare such results as multisets.
 - **LIMIT and OFFSET** (`computeLimitRegisters`): `LIMIT n OFFSET m` and `LIMIT m, n` (offset first in the comma form); the values must be integers after NUMERIC affinity, else `datatype mismatch`; a negative limit means none; a negative offset counts as 0.
-- **Column names** (`generateColumnNames`): the alias if there is one; for a column reference (also `t.col`), the column's declared name; for the rowid (`rowid`, `oid`, `_rowid_`), the INTEGER PRIMARY KEY's name if the table has one, else `rowid`; for other expressions, their text as written with surrounding spaces trimmed.
+- **Column names** (`generateColumnNames`): the alias if there is one; for a column reference (also `t.col`), the column's declared name; for the rowid (`rowid`, `oid`, `_rowid_`), the INTEGER PRIMARY KEY's name if the table has one, else `rowid`; for other expressions, their text as written from the expression to the next token, with surrounding spaces trimmed (so a comment after it is kept: `SELECT 1+1 /*c*/ FROM t` names the column `1+1 /*c*/`).
 
 ### 2.5 UPDATE and DELETE ([lang_update](https://www.sqlite.org/lang_update.html), [lang_delete](https://www.sqlite.org/lang_delete.html))
 
 `UPDATE name SET column = expr [, column = expr]* [WHERE expr]` and `DELETE FROM name [WHERE expr]`.
 
-- Every `SET` expression sees the row as it was before the update. A `SET` of the INTEGER PRIMARY KEY or of `rowid` moves the row: the new value must be an integer after INTEGER affinity (NULL or anything else is `datatype mismatch`; there is no new-rowid fallback as in INSERT), and an existing rowid is a constraint error (§2.3). Rows are updated one at a time in ascending rowid order, so `UPDATE t SET id = id + 1` over ids 1 and 2 fails on the first row, as in SQLite.
+- Every `SET` expression sees the row as it was before the update. A `SET` of the INTEGER PRIMARY KEY or of `rowid` moves the row: the new value must be an integer after INTEGER affinity (NULL or anything else is `datatype mismatch`; there is no new-rowid fallback as in INSERT), and a rowid held by another row is a constraint error (§2.3); keeping a row's own rowid (`SET id = id`) is not. As SQLite does when the rowid changes, the matching rowids are collected first and the rows are then updated one at a time in ascending rowid order, each looked up again; a moved row is never visited twice. So `UPDATE t SET id = id + 1` over ids 1 and 2 fails on the first row, while `SET id = id - 1` over ids 2 and 3 succeeds.
 - `UPDATE ... FROM`, `ORDER BY`/`LIMIT` on UPDATE and DELETE, conflict clauses, `RETURNING`, `(a, b) = (...)`: `UNSUPPORTED`.
 
 ### 2.6 Statement atomicity (`sqlite3VdbeHalt`, `OE_Abort`)
 
-A statement that fails (a constraint error, `datatype mismatch`, a function error such as `abs` overflow, an interrupt) undoes all its own changes and only them: a multi-row INSERT that fails on its third row leaves none of its rows; the transaction stays active, with its earlier statements' changes, as SQLite's default conflict resolution (ABORT) does. In autocommit the statement's transaction is rolled back.
+A statement that fails with a constraint error, `datatype mismatch` or a function error (such as `abs` overflow) undoes all its own changes and only them: a multi-row INSERT that fails on its third row leaves none of its rows; the transaction stays active, with its earlier statements' changes, as SQLite's default conflict resolution (ABORT) does. An interrupt of a statement that writes rolls the whole transaction back, as SQLite does (`sqlite3VdbeHalt`). `SQLITE_TOOBIG`, `SQLITE_FULL` and `SQLITE_NOMEM` undo the statement only and keep the transaction; SQLite does so only when the statement uses a statement journal and otherwise rolls the transaction back (§9). In autocommit the statement's transaction is rolled back in every case.
 
 ### 2.7 Transactions ([lang_transaction](https://www.sqlite.org/lang_transaction.html))
 
-`BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE] [TRANSACTION [name]]`, `COMMIT`/`END [TRANSACTION]`, `ROLLBACK [TRANSACTION]`.
+`BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE] [TRANSACTION [name]]`, `COMMIT`/`END [TRANSACTION [name]]`, `ROLLBACK [TRANSACTION [name]]` (the name is accepted and ignored).
 
 - `BEGIN` and `BEGIN DEFERRED` start a transaction whose snapshot is taken at `BEGIN` (ADR-0001; `txn_state` is READ from then, a documented difference). Its commit may get `CONFLICT`, reported as `SQLITE_BUSY_SNAPSHOT` (ADR-0008).
 - `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` start an exclusive transaction (ADR-0008, M4-9): it never conflicts; other writers' commits wait while it runs; readers are not blocked.
@@ -114,7 +114,7 @@ From the declared type name, in this order: contains `INT` → INTEGER; else con
 
 ### 3.5 Arithmetic and other operators (`OP_Add` … `OP_ShiftRight` in `src/vdbe.c`)
 
-- **Numbers from TEXT and BLOB, for `+ - * /`:** the longest numeric prefix, as a REAL if it has a point or exponent (`'12abc'` → 12, `'1e3'` → 1000.0, `'abc'` → 0; `'inf'` and overflowing exponents → ±Inf). NULL makes the result NULL.
+- **Numbers from TEXT and BLOB, for `+ - * /`:** the longest numeric prefix, as a REAL if it has a point or exponent (`'12abc'` → 12, `'1e3'` → 1000.0, `'abc'` → 0; overflowing exponents → ±Inf; the text `inf`, with an optional sign and leading spaces and in any case, is ±Inf, while `'infinity'` or `'inf '` are 0). NULL makes the result NULL.
 - Two INTEGERs give an INTEGER; an overflow of `+`, `-` or `*` gives the REAL result. `/` truncates toward zero; division or remainder by zero gives NULL; `INT64_MIN / -1` gives the REAL result; `x % -1` is `x % 1`. With a REAL operand, `+ - * /` work in double precision.
 - **Integers from values** (`sqlite3VdbeIntValue`), used by `%` with a REAL operand, by `& | << >> ~` and by shift counts: TEXT by its integer prefix (`'1e3'` → 1), REAL truncated toward zero and saturated. So `'1e3' + 0` is 1000.0 but `'1e3' | 0` is 1. `%` with a REAL operand gives the REAL of the integer remainder.
 - **Shifts:** by 64 or more give 0 (or -1 for a negative value shifted right); a negative count shifts the other way.
@@ -132,20 +132,20 @@ From the declared type name, in this order: contains `INT` → INTEGER; else con
 
 `CAST(expr AS type-name)`; the type name gives an affinity (§3.2, NUMERIC when no word matches). NULL stays NULL. Otherwise:
 - **INTEGER:** TEXT by its integer prefix; REAL truncated toward zero, saturating at the 64-bit limits; BLOB as its bytes read as TEXT.
-- **REAL:** the longest numeric prefix of TEXT or BLOB (`'inf'` → Inf); INTEGER converted.
+- **REAL:** the longest numeric prefix of TEXT or BLOB (exactly `inf` → Inf, as in §3.5); INTEGER converted.
 - **TEXT:** numbers rendered as in §3.7; BLOB bytes taken as text.
 - **BLOB:** TEXT bytes unchanged; numbers as the bytes of their text form.
-- **NUMERIC** (`sqlite3VdbeMemNumerify`): a REAL stays REAL (`CAST(3.0 AS NUMERIC)` is 3.0, while NUMERIC affinity would store 3); TEXT that starts like an integer becomes that INTEGER even with trailing characters (`'12abc'` → 12, `'abc'` → 0); other TEXT becomes REAL, or INTEGER if it equals an integer below 2^51 in magnitude (`'3.0'` → 3, `'1e3'` → 1000).
+- **NUMERIC** (`sqlite3VdbeMemNumerify`): a REAL stays REAL (`CAST(3.0 AS NUMERIC)` is 3.0, while NUMERIC affinity would store 3); TEXT or BLOB that starts like an integer becomes that INTEGER even with trailing characters (`'12abc'` → 12, `'abc'` → 0); other TEXT or BLOB becomes REAL, or INTEGER if it equals an integer i with -2^51 ≤ i < 2^51 (`'3.0'` → 3, `'1e3'` → 1000).
 
 ### 3.7 Numbers as text (`vdbeMemRenderNum`, `sqlite3FpDecode`, `src/printf.c`)
 
 - An INTEGER is its decimal digits.
-- A REAL is rendered with up to 17 significant digits (`%!.17g` in SQLite's printf, `db->nFpDigit` = 17): the 17-digit form is shortened only when its digits 15–16 are `99` or 14–16 are `000` and the shorter form converts back to the same double. So `CAST(1.0/3 AS TEXT)` is `'0.33333333333333331'`, while `0.1` and `49.47` stay short. The `%g` layout follows: exponent form when the exponent is below -4 or above 16, trailing zeros removed, `.0` kept on integral values. Infinities are `Inf` and `-Inf`.
+- A REAL is rendered with up to 17 significant digits (`%!.17g` in SQLite's printf, `db->nFpDigit` = 17): the 17-digit form is shortened only when its digits 15–16 are `99` or 14–16 are `000` and the shorter form converts back to the same double. So `CAST(1.0/3 AS TEXT)` is `'0.33333333333333331'`, while `0.1` and `49.47` stay short. The shortening is coded as SQLite codes it (the `000` case also applies when the decimal point lies at or beyond the 17 extracted digits). The `%g` layout follows: exponent form when the exponent is below -4 or above 16, written with a sign and at least two digits (`1.0e+20`, `1.0e-05`), trailing zeros removed, `.0` kept on integral values. `-0.0` is rendered `0.0`. Infinities are `Inf` and `-Inf`.
 - This rendering is used by CAST AS TEXT, TEXT affinity, `||`, `length()`, `LIKE` on numbers, TEXT-affinity comparisons and `column_text`.
 
 ### 3.8 TRUE and FALSE
 
-`TRUE` and `FALSE` are names: a column of that name wins; otherwise they are the INTEGERs 1 and 0. Comparisons and logic give 1, 0 or NULL.
+`TRUE` and `FALSE` are names: a column, the rowid or a result alias of that name wins (§2.4); otherwise, unquoted, they are the INTEGERs 1 and 0 (a quoted `"true"` is never the boolean). Comparisons and logic give 1, 0 or NULL.
 
 ## 4. Functions of M4 ([lang_corefunc](https://www.sqlite.org/lang_corefunc.html), `src/func.c`)
 
@@ -158,10 +158,10 @@ Each as SQLite defines it, including argument-count errors and NULL handling:
 | `lower(X)`, `upper(X)` | ASCII letters only, as SQLite without ICU |
 | `coalesce(X, Y, ...)` | two or more arguments; arguments after the first non-NULL are not evaluated |
 | `ifnull(X, Y)` | exactly two; Y is evaluated only if X is NULL |
-| `nullif(X, Y)` | NULL if X equals Y compared *without* affinity (`nullif(1, '1')` is 1) with the collation of the first argument that has one, else BINARY; else X |
+| `nullif(X, Y)` | NULL if X equals Y compared *without* affinity (`nullif(1, '1')` is 1) with the collation of the first argument that has one, a column reference counting as BINARY (`nullif(col, 'A' COLLATE NOCASE)` compares with BINARY, `nullif('a', 'A' COLLATE NOCASE)` with NOCASE); else X |
 | `typeof(X)` | `null`, `integer`, `real`, `text` or `blob` |
 | `substr(X, Y [, Z])`, `substring` | characters of TEXT, bytes of a BLOB; SQLite's rules for a start of 0, a negative start and a negative length |
-| `round(X [, Y])` | a REAL; Y clamped to 0…30; a NULL X or Y gives NULL; a value whose magnitude is above 2^52 is returned unchanged |
+| `round(X [, Y])` | a REAL; Y clamped to 0…30; a NULL X or Y gives NULL; a value whose magnitude is above 2^52 is returned unchanged; otherwise rounded half away from zero on SQLite's decimal digits of X (it formats with `%#!.*f` and reads the text back), so `round(0.25, 1)` is 0.3 |
 
 Any other function name is `UNSUPPORTED` (named in the message). These functions are deterministic, so they do not stop an autocommit retry (ADR-0008).
 
@@ -173,7 +173,7 @@ Any other function name is `UNSUPPORTED` (named in the message). These functions
 
 ## 6. Errors
 
-Each error carries an sqlite-mt code and the SQLite result code an application expects (ADR-0008's table, completed by M4-1 with the rows `SQLITE_ERROR` and `SQLITE_MISMATCH`). Their classes match SQLite's; the texts differ (ADR-0003):
+Each error carries an sqlite-mt code and the SQLite result code an application expects (ADR-0008's table, completed by M4-1 with `SQLITE_ERROR`, `SQLITE_MISMATCH` and `SQLITE_FULL`, each a new sqlite-mt status, and `SQLITE_CONSTRAINT_ROWID` under the existing `CONSTRAINT`). Their classes match SQLite's; the texts differ (ADR-0003):
 
 | Case | SQLite code |
 |---|---|
@@ -207,5 +207,7 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
 ## 9. Differences by design (not compared by the tests)
 
 - **New rowids.** SQLite gives a new row `max(rowid) + 1` (1 in an empty table), and random free rowids once `INT64_MAX` is used (`SQLITE_FULL` with AUTOINCREMENT). sqlite-mt allocates from a per-table counter outside validation, so concurrent inserts do not conflict (file format spec §13; compatibility matrix): after the highest row is deleted, or after a rollback or retry, its next rowid is higher than SQLite's. Once the counter has handed out `INT64_MAX` an insert without an explicit rowid fails with `SQLITE_FULL`, also without AUTOINCREMENT. The differential tests therefore compare rows by their explicit columns and do not compare automatically allocated rowids or `last_insert_rowid`.
+- **Lower default limits** for the SQL text (16 MiB) and for a value (64 MiB) than SQLite's 1,000,000,000 bytes (§7): longer ones are `SQLITE_TOOBIG` here. The tests set the oracle's limits to sqlite-mt's with `sqlite3_limit`.
+- **Statement-level rollback** on `SQLITE_TOOBIG`, `SQLITE_FULL` and `SQLITE_NOMEM` (§2.6), where SQLite rolls the transaction back unless the statement uses a statement journal.
 - **The snapshot of a deferred transaction** is taken at `BEGIN`, not at the first read (ADR-0008).
 - **Commit conflicts** of plain transactions (`SQLITE_BUSY_SNAPSHOT`), which SQLite, with one writer, does not have (ADR-0001, ADR-0008).
