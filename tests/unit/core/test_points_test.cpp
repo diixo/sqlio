@@ -68,7 +68,9 @@ TEST(TestPointsTest, ConcurrentHitsAndHandlerChanges) {
   }
   stop = true;
   for (std::thread& t : hitters) t.join();
-  if (test_points::enabled()) EXPECT_GE(calls.load(), 200);
+  if (test_points::enabled()) {
+    EXPECT_GE(calls.load(), 200);
+  }
 }
 
 // Destroying a handler waits for a call that is already running, so the
@@ -88,7 +90,9 @@ TEST(TestPointsTest, DestroyingAHandlerWaitsForRunningCalls) {
   EXPECT_TRUE(inside.load()) << "the handler never ran";
   const bool ran = inside.load();
   handler.reset();  // must wait for the running call
-  if (ran) EXPECT_TRUE(finished.load());
+  if (ran) {
+    EXPECT_TRUE(finished.load());
+  }
   hitter.join();
 }
 
