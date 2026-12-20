@@ -250,23 +250,29 @@ std::pair<double, std::string> calls_per_ms_during_syncs(File& file, bool writes
   return {best, report};
 }
 
-// A synchronous Windows handle measured under 2 calls per millisecond of
-// sync (a call slips in only as the flush starts or ends); overlapped
-// handles and POSIX thousands. Syncs too fast to measure skip.
-TEST(OsVfsTest, ReadsAndWritesOnAHandleGoOnWhileItSyncs) {
+// Checked: reads on Windows. A synchronous handle measured 0-1 read per
+// sync (under 0.1 per millisecond), an overlapped one about 400 per
+// millisecond. Printed only: writes (a synchronous handle already let
+// hundreds through during a sync, so they cannot tell the handles apart)
+// and POSIX (unchanged by M3-14; whether a call waits for fsync there is the
+// kernel's business). Skipped when no sync took long enough to measure.
+TEST(OsVfsTest, ReadsOnAHandleGoOnWhileItSyncs) {
   TempDir dir;
   OsVfs vfs;
   auto file = open_file(vfs, dir.file("big"));
+  double read_rate = -1;
   for (const bool writes : {false, true}) {
-    SCOPED_TRACE(writes ? "writes" : "reads");
     const std::pair<double, std::string> measured = calls_per_ms_during_syncs(*file, writes);
     std::cout << "[ syncs, " << (writes ? "writes" : "reads") << " (ms:calls inside) ]" << measured.second << "\n";
-    if (measured.first < 0) {
-      std::cout << "every sync took under 20 ms: nothing to measure\n";
-      continue;
-    }
-    EXPECT_GE(measured.first, 10.0) << "calls waited for the sync (ms:calls inside)" << measured.second;
+    if (!writes) read_rate = measured.first;
   }
+#ifdef _WIN32
+  if (read_rate < 0) GTEST_SKIP() << "every sync took under 20 ms: nothing to measure";
+  EXPECT_GE(read_rate, 10.0) << "reads waited for the sync";
+#else
+  (void)read_rate;
+  GTEST_SKIP() << "measured on Windows only (numbers printed above)";
+#endif
 }
 // --- SQLite's exclusive lock (spec §11) -----------------------------------------
 

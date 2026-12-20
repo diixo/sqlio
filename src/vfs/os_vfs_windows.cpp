@@ -85,7 +85,12 @@ class ThreadEvent {
   }
   ThreadEvent(const ThreadEvent&) = delete;
   ThreadEvent& operator=(const ThreadEvent&) = delete;
-  HANDLE get() const noexcept { return event_; }
+  // Created again after a failure, so that one failed CreateEventW does not
+  // fail every later call of the thread.
+  HANDLE get() noexcept {
+    if (event_ == nullptr) event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return event_;
+  }
 
  private:
   HANDLE event_;
