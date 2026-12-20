@@ -1061,7 +1061,9 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
           EXPECT_EQ(present, 4) << "acknowledged commit " << w << "." << c << " lost";
         }
         const bool started = std::find(tried.begin(), tried.end(), c) != tried.end();
-        if (!started) EXPECT_EQ(present, 0) << "commit " << w << "." << c << " was never started";
+        if (!started) {
+          EXPECT_EQ(present, 0) << "commit " << w << "." << c << " was never started";
+        }
         if (present == 4) ++recovered_commits;
         if (present == 0 && started) ++lost_unacknowledged;
       }
