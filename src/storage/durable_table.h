@@ -1,0 +1,73 @@
+#ifndef SQLITE_MT_STORAGE_DURABLE_TABLE_H
+#define SQLITE_MT_STORAGE_DURABLE_TABLE_H
+
+// Tables of a SQLite file as transactional tables (roadmap M3-12, ADR-0002
+// M3): the table b-tree holds the latest committed version of every row,
+// the VersionedTable's chains hold what open snapshots still need. Keys are
+// encode_rowid(rowid), values are the rows' records.
+
+#include "core/result.h"
+#include "storage/pager.h"
+#include "storage/table_base.h"
+#include "storage/versioned_table.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace sqlite_mt {
+
+// The base of a rowid table, in a Pager. Calls run under the owning
+// VersionedTable's latch (shared for get and scan, exclusive for apply), so
+// a table's pages are never read while they change; tables share the
+// Pager, whose own state is thread-safe.
+class BtreeTableBase final : public TableBase {
+ public:
+  // Table `name` of the database (names compare without case). NOT_FOUND
+  // if there is none; UNSUPPORTED for a table with indexes (kept in step
+  // from M6) or an AUTOINCREMENT table without sqlite_sequence. A table of
+  // a file that is read-only for sqlite-mt can be read; apply() then fails
+  // with UNSUPPORTED.
+  static Result<std::unique_ptr<BtreeTableBase>> open(Pager& pager, const std::string& name);
+
+  Result<std::optional<std::string>> get(std::string_view key) override;
+  // MISUSE while an earlier commit's changes are still pending in the
+  // Pager (M3-12a: the caller makes each commit durable first; from M3-12b
+  // every commit is written to the WAL at once).
+  Status begin_commit() override;
+  Result<Rows> scan(const KeyRange& range, std::size_t max_rows) override;
+  // Puts insert or replace the row (the value must be a record: MISUSE
+  // otherwise), deletes remove it; an AUTOINCREMENT table's sqlite_sequence
+  // row follows the largest rowid ever written, as SQLite keeps it.
+  Status apply(const StagedWrites& writes) override;
+  void abandon() noexcept override;
+
+  // Where the table's row id counter starts: max(rowid), or for an
+  // AUTOINCREMENT table max(that, its sqlite_sequence value) (spec §13).
+  std::int64_t counter_floor() const noexcept { return counter_floor_; }
+  bool autoincrement() const noexcept { return autoincrement_; }
+
+ private:
+  BtreeTableBase(Pager& pager, PageNumber root) : pager_(pager), root_(root) {}
+  Status write_sequence(std::int64_t seq);
+
+  Pager& pager_;
+  const PageNumber root_;
+  std::string name_;
+  bool writable_ = false;
+  bool autoincrement_ = false;
+  PageNumber sequence_root_ = 0;
+  std::int64_t sequence_ = 0;          // sqlite_sequence value (committed)
+  std::int64_t pending_sequence_ = 0;  // as applied, until abandon()
+  bool applied_ = false;               // apply() ran in the current commit
+  std::int64_t counter_floor_ = 0;
+};
+
+// A durable VersionedTable for table `name`, its row id counter started at
+// the base's floor. Errors as BtreeTableBase::open.
+Result<std::unique_ptr<VersionedTable>> open_durable_table(Pager& pager, const std::string& name);
+
+}  // namespace sqlite_mt
+
+#endif  // SQLITE_MT_STORAGE_DURABLE_TABLE_H

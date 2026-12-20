@@ -8,6 +8,7 @@
 #include "format/database_header.h"
 #include "vfs/vfs.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -70,12 +71,15 @@ class Pager {
   // Why the file is read-only (empty when writable).
   const std::string& read_only_reason() const noexcept { return writability_.reason; }
   const sqlite_format::DatabaseHeader& header() const noexcept { return header_; }
-  std::uint32_t page_size() const noexcept { return header_.page_size; }
-  std::uint32_t usable_size() const noexcept { return header_.usable_size(); }
+  // Read without the lock by readers of any table while a commit changes
+  // the header: kept apart from it (sizes change only at initialize, or
+  // when a discard undoes one).
+  std::uint32_t page_size() const noexcept { return page_size_.load(std::memory_order_acquire); }
+  std::uint32_t usable_size() const noexcept { return usable_size_.load(std::memory_order_acquire); }
   // Pages in the database: the header's count if valid (open fails with
   // CORRUPT if it is more than the file holds), else the file size in pages
   // rounded up, as in SQLite.
-  PageNumber page_count() const noexcept { return page_count_; }
+  PageNumber page_count() const noexcept { return page_count_.load(std::memory_order_acquire); }
 
   // Page `number` (1-based). CORRUPT beyond the database or for the lock-byte
   // page; the missing tail of a partial last page reads as zeros, as in
@@ -173,7 +177,10 @@ class Pager {
   bool is_new_ = false;
   sqlite_format::DatabaseHeader header_;
   sqlite_format::Writability writability_;
-  PageNumber page_count_ = 0;
+  std::atomic<PageNumber> page_count_{0};  // read by readers while a commit allocates
+  std::atomic<std::uint32_t> page_size_{sqlite_format::kDefaultPageSize};
+  std::atomic<std::uint32_t> usable_size_{sqlite_format::kDefaultPageSize};
+  void set_header(const sqlite_format::DatabaseHeader& header) noexcept;  // header_ and the sizes
   std::uint64_t file_size_ = 0;
   PageNumber pages_in_file_ = 0;      // the file's size in pages, rounded up
   bool count_check_deferred_ = false; // the header count exceeds the file (wal_follows)

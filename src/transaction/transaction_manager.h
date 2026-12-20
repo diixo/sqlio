@@ -364,7 +364,7 @@ class TransactionManager {
  private:
   void finish(Transaction& txn, Transaction::State state) noexcept;
   Status validate_and_install(Transaction& txn, Timestamp snapshot);
-  static bool scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
+  static Result<bool> scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
   void install_and_publish(Transaction& txn) noexcept;
   void collect_pass(const std::vector<VersionedTable*>& tables, std::size_t keys_per_batch,
                     GcStats& stats);

@@ -33,6 +33,7 @@ add_executable(sqlite_mt_unit_tests
   storage/recovery_test.cpp
   storage/checkpoint_test.cpp
   storage/storage_failure_test.cpp
+  storage/durable_table_test.cpp
   storage/btree_test.cpp
   storage/btree_write_test.cpp
   storage/index_write_test.cpp

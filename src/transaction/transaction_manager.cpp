@@ -171,6 +171,7 @@ Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
   Lookup lookup = staged == nullptr ? table.get(key, snapshot(), expired)
                                     : table.get(key, snapshot(), *staged, expired);
   if (lookup.expired) return too_old();
+  if (!lookup.error.ok()) return lookup.error;
   if (!lookup.from_own_writes) {
     reads_.push_back(ReadEntry{&table, std::string(key), lookup.found, lookup.cts});
   }
@@ -214,7 +215,7 @@ std::vector<const VersionedTable*> Transaction::written_tables() const {
 Result<VersionedTable::ScanBatch> Transaction::scan(VersionedTable& table, const KeyRange& range,
                                                     std::size_t max_rows) {
   Result<VersionedTable::ScanBatch> batch = scan_uncounted(table, range, max_rows);
-  if (!batch.ok()) return too_old();  // the only failure
+  if (!batch.ok() && batch.status().code() == StatusCode::kSnapshotTooOld) return too_old();
   return batch;
 }
 
@@ -226,6 +227,7 @@ Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& ta
   VersionedTable::ScanBatch committed =
       table.scan(range, snapshot(), max_rows, snapshot_.expiry_flag());
   if (committed.expired) return kSnapshotTooOld;
+  if (!committed.error.ok()) return committed.error;
 
   const KeyRange covered = covered_part(range, committed);
   ScanEntry entry{&table, covered, {}};
@@ -282,6 +284,7 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
 
   const Lookup at_snapshot = table.get(key, snapshot(), snapshot_.expiry_flag());
   if (at_snapshot.expired) return too_old();
+  if (!at_snapshot.error.ok()) return at_snapshot.error;
   if (at_snapshot.found) {
     if (staged != nullptr) {  // we deleted a committed row: a replacement
       put(table, std::move(key), std::move(value));
@@ -295,6 +298,7 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   // Absent at the snapshot (also behind our own staged delete): this is an
   // insert. Committed after our snapshot: fail now rather than at commit.
   const VersionInfo newest = table.newest_accepted(key);
+  if (!newest.error.ok()) return newest.error;
   if (newest.state == VersionState::kLive) {
     if (record_existing) {
       reads_.push_back(ReadEntry{&table, std::move(key), true, newest.cts});
@@ -445,6 +449,12 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   // GC reclaims only under the commit mutex, so if the snapshot has not
   // expired by now, everything step 3 compares with is still there.
   if (txn.has_writes() && txn.snapshot_.expired()) return kExpiredCommit;
+  // A read-only transaction whose reads are validated still commits after
+  // its snapshot expired (ADR-0001) — except where a durable table answers
+  // with its base's version: once the horizon passed the snapshot, a chain
+  // may have been collected after a newer version, so the base's version
+  // no longer tells whether the key changed.
+  const bool expired = txn.snapshot_.expired();
 
   // Every check is evaluated (ADR-0001 step 4) so that the outcome can be
   // classified: failures about keys this transaction inserted are collected
@@ -462,27 +472,35 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   metrics_.add(Counter::kReadSetEntriesValidated, txn.reads_.size());
   metrics_.add(Counter::kScanSetEntriesValidated, txn.scans_.size());
 
-  // Step 1: every read of shared state is still current.
+  // Step 1: every read of shared state is still current. A newest version
+  // with CTS kNoTimestamp comes from a durable table's base after its chain
+  // was collected: it is the version read, unchanged (a newer one would
+  // still have its chain).
   for (const Transaction::ReadEntry& read : txn.reads_) {
     const VersionInfo newest = read.table->newest_accepted(read.key);
-    const bool still_current = read.found
-                                   ? newest.state == VersionState::kLive && newest.cts == read.cts
-                                   : newest.state != VersionState::kLive;
+    if (!newest.error.ok()) return newest.error;
+    if (expired && read.table->durable() && newest.cts == kNoTimestamp) return kExpiredCommit;
+    const bool same_version = newest.cts == read.cts || newest.cts == kNoTimestamp;
+    const bool still_current = read.found ? newest.state == VersionState::kLive && same_version
+                                          : newest.state != VersionState::kLive;
     if (!still_current) record_failure(read.table, read.key);
   }
 
   // Step 2: every scanned range still holds exactly what the scan saw.
   for (const Transaction::ScanEntry& scan : txn.scans_) {
-    if (!scan_still_current(txn, scan)) other_failure = true;
+    if (expired && scan.table->durable()) return kExpiredCommit;  // as for reads above
+    const Result<bool> current = scan_still_current(txn, scan);
+    if (!current.ok()) return current.status();
+    if (!current.value()) other_failure = true;
   }
 
   // Step 3: no written key changed after the snapshot (for inserted keys,
   // this also catches another transaction inserting the same key).
   for (const auto& table_writes : txn.writes_) {
     for (const auto& write : table_writes.second) {
-      if (table_writes.first->newest_accepted(write.first).cts > snapshot) {
-        record_failure(table_writes.first, write.first);
-      }
+      const VersionInfo newest = table_writes.first->newest_accepted(write.first);
+      if (!newest.error.ok()) return newest.error;
+      if (newest.cts > snapshot) record_failure(table_writes.first, write.first);
     }
   }
 
@@ -492,9 +510,9 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   if (other_failure) return kConflict;
   if (!insert_failures.empty()) {
     for (const auto& failure : insert_failures) {
-      if (failure.first->newest_accepted(*failure.second).state != VersionState::kLive) {
-        return kConflict;  // e.g. inserted and deleted again concurrently
-      }
+      const VersionInfo newest = failure.first->newest_accepted(*failure.second);
+      if (!newest.error.ok()) return newest.error;
+      if (newest.state != VersionState::kLive) return kConflict;  // e.g. inserted and deleted again concurrently
     }
     return kLostInsertRace;
   }
@@ -508,8 +526,32 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
 
   // Allocate everything the install needs while failing is still harmless
   // (std::bad_alloc is turned into kNoMemory by commit()).
-  for (const auto& table_writes : txn.writes_) {
-    if (!table_writes.second.empty()) table_writes.first->prepare_install(table_writes.second);
+  // With durable tables this also writes the bases (pending until the
+  // commit is durable); any failure, a std::bad_alloc included, drops every
+  // table's pending changes, so nothing of a commit without a timestamp
+  // stays in a base.
+  const auto abandon_all = [&txn]() noexcept {
+    for (const auto& written : txn.writes_) written.first->abandon_base();
+  };
+  try {
+    for (const auto& table_writes : txn.writes_) {
+      if (table_writes.second.empty()) continue;
+      // A refusal leaves everything as it is: nothing of this commit is
+      // pending yet, and what is pending belongs to an earlier one.
+      const Status begun = table_writes.first->begin_commit();
+      if (!begun.ok()) return begun;
+    }
+    for (const auto& table_writes : txn.writes_) {
+      if (table_writes.second.empty()) continue;
+      const Status prepared = table_writes.first->prepare_install(table_writes.second);
+      if (!prepared.ok()) {
+        abandon_all();
+        return prepared;
+      }
+    }
+  } catch (...) {
+    abandon_all();
+    throw;
   }
 
   // Inside the commit mutex: a handler must not begin a commit itself.
@@ -523,8 +565,8 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
 // (key, CTS) pairs with the recorded ones. Keys the transaction wrote are
 // removed from both sides (at commit time, since writes may follow the scan);
 // concurrent changes to them are caught by step 3.
-bool TransactionManager::scan_still_current(const Transaction& txn,
-                                            const Transaction::ScanEntry& scan) {
+Result<bool> TransactionManager::scan_still_current(const Transaction& txn,
+                                                    const Transaction::ScanEntry& scan) {
   SQLITE_MT_TEST_POINT("transaction.transaction_manager.scan_still_current");
   const StagedWrites* own = txn.own_writes(scan.table);
   auto not_own = [own](const std::string& key) { return own == nullptr || own->find(key) == nullptr; };
@@ -538,6 +580,7 @@ bool TransactionManager::scan_still_current(const Transaction& txn,
   KeyRange range = scan.covered;
   for (;;) {
     const VersionedTable::ScanBatch batch = scan.table->scan(range, kNewestTimestamp, 256);
+    if (!batch.error.ok()) return batch.error;
     for (const auto& row : batch.rows) {
       if (not_own(row.key)) current.emplace_back(row.key, row.cts);
     }
@@ -545,7 +588,14 @@ bool TransactionManager::scan_still_current(const Transaction& txn,
     if (!batch.more) break;
     range = range.resume_after(batch.resume_key);
   }
-  return current == recorded;
+  // Same keys, and per key the same version; CTS kNoTimestamp now means a
+  // durable base's version whose chain was collected: the one recorded.
+  if (current.size() != recorded.size()) return false;
+  for (std::size_t i = 0; i < current.size(); ++i) {
+    if (current[i].first != recorded[i].first) return false;
+    if (current[i].second != recorded[i].second && current[i].second != kNoTimestamp) return false;
+  }
+  return true;
 }
 
 // Step 5. Cannot fail: a half-installed commit must never exist, because a
@@ -677,6 +727,7 @@ Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
   // After commit: the snapshot overlaid with the frozen copy of our writes.
   VersionedTable::ScanBatch batch = table_->scan(remaining_, registration_.timestamp(), max_rows,
                                                  registration_.expiry_flag());
+  if (!batch.error.ok()) return batch.error;
   if (batch.expired) {
     end(State::kExpired);  // frees the frozen copy; later calls fail the same way
     metrics_->add(Counter::kReadsTooOld);

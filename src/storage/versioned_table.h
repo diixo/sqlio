@@ -5,6 +5,8 @@
 #include "storage/key_range.h"
 #include "storage/rowid.h"
 #include "storage/staged_writes.h"
+#include "storage/table_base.h"
+#include "core/status.h"
 #include "storage/timestamp.h"
 
 #include <atomic>
@@ -12,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,6 +36,8 @@ struct Lookup {
   // The reader's snapshot had expired (SNAPSHOT_TOO_OLD); nothing else is
   // set. See VersionedTable::get.
   bool expired = false;
+  // Reading the durable base failed (I/O, CORRUPT); nothing else is set.
+  Status error;
 };
 
 enum class VersionState { kAbsent, kTombstone, kLive };
@@ -46,9 +51,13 @@ using TableId = std::uint64_t;
 inline constexpr TableId kFirstAutoTableId = TableId{1} << 32;
 
 // The newest accepted version of a key, used by commit validation.
+// A version read from a durable base has CTS kNoTimestamp: it is older
+// than every snapshot that can still read (its chain was collected, or the
+// key was never written since the table was opened).
 struct VersionInfo {
   VersionState state = VersionState::kAbsent;
   Timestamp cts = kNoTimestamp;
+  Status error;  // reading the durable base failed; nothing else is set
 };
 
 // One table with multi-version rows (roadmap M2-2, ADR-0001, ADR-0002 M2).
@@ -71,6 +80,11 @@ struct VersionInfo {
 class VersionedTable {
  public:
   VersionedTable();                    // a unique automatic id
+  // A durable table (M3-12): `base` holds the latest committed version of
+  // every key; chains hold only keys written since (or still needed by a
+  // snapshot). A unique automatic id: never derived from a root page, which
+  // SQLite may reuse within one transaction.
+  explicit VersionedTable(std::unique_ptr<TableBase> base);
   // `id` must be in [1, kFirstAutoTableId) and unique among the tables one
   // transaction uses.
   explicit VersionedTable(TableId id);
@@ -98,6 +112,7 @@ class VersionedTable {
     std::string resume_key;  // the last key examined, when `more` is true
     std::size_t visited = 0;  // entries examined; for tests and diagnostics
     bool expired = false;     // the snapshot had expired; nothing else is set
+    Status error;             // reading the durable base failed; nothing else is set
   };
 
   // One batch of collect().
@@ -138,7 +153,15 @@ class VersionedTable {
   //   key (commits are installed in CTS order), and nothing else may change
   //   the table between the two calls (both run inside the commit critical
   //   section; garbage collection must not shrink chains concurrently).
-  void prepare_install(const StagedWrites& writes);
+  // With a durable base, prepare_install also seeds a chain with the base's
+  // value for each key that has none, and applies the writes to the base;
+  // either may fail (I/O, CORRUPT, MISUSE for a value that is not a record):
+  // then the caller abandons the base's pending changes (abandon_base) and
+  // the commit fails before getting a timestamp.
+  Status prepare_install(const StagedWrites& writes);
+  Status begin_commit();  // TableBase::begin_commit; OK without a base
+  void abandon_base() noexcept;
+  bool durable() const noexcept { return base_ != nullptr; }
   void install_prepared(StagedWrites&& writes, Timestamp cts) noexcept;
 
   // prepare_install + install_prepared with a copy of `writes`; for tests and simple
@@ -177,12 +200,19 @@ class VersionedTable {
     std::optional<std::string> value;  // nullopt: tombstone
   };
   using Chain = std::vector<Version>;  // oldest first; the newest is back()
+  ScanBatch scan_with_base(const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
+                           std::map<std::string, Chain, std::less<>>::const_iterator it) const;
 
   // The newest version with cts <= snapshot, or nullptr.
   static const Version* visible(const Chain& chain, Timestamp snapshot);
   static std::size_t cost(const Version& version) noexcept;
 
+  // A key's chain, or nullptr; with a durable base, a missing chain means
+  // the base's value, visible to every snapshot.
+  Lookup base_lookup(std::string_view key) const;  // under the latch
+
   const TableId id_;
+  std::unique_ptr<TableBase> base_;
   mutable SharedLatch latch_;
   std::map<std::string, Chain, std::less<>> rows_;
   std::size_t old_version_bytes_ = 0;  // guarded by latch_

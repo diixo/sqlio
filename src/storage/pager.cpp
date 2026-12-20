@@ -41,7 +41,7 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   pager->file_size_ = size.value();
   if (pager->file_size_ == 0) {  // a new database: nothing written yet
     pager->is_new_ = true;
-    pager->header_ = sqlite_format::new_database_header(sqlite_format::kDefaultPageSize, 0);
+    pager->set_header(sqlite_format::new_database_header(sqlite_format::kDefaultPageSize, 0));
     pager->header_.page_count = 0;
     pager->writability_ = pager->writability_for(pager->header_);
     return pager;
@@ -54,7 +54,7 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   if (got.value() < sqlite_format::kHeaderSize) return kShortHeader;
   const Result<sqlite_format::DatabaseHeader> header = sqlite_format::parse_header(first);
   if (!header.ok()) return header.status();
-  pager->header_ = header.value();
+  pager->set_header(header.value());
   const std::uint32_t page_size = pager->header_.page_size;
 
   // SQLite's rules (pagerPagecount, lockBtree): the file holds its size in
@@ -192,6 +192,12 @@ Pager::CacheStats Pager::cache_stats() const {
   return stats;
 }
 
+void Pager::set_header(const sqlite_format::DatabaseHeader& header) noexcept {
+  header_ = header;
+  page_size_.store(header.page_size, std::memory_order_release);
+  usable_size_.store(header.usable_size(), std::memory_order_release);
+}
+
 // --- Writing -------------------------------------------------------------------
 
 void Pager::save_state_if_clean() {
@@ -210,7 +216,7 @@ Status Pager::initialize(std::uint32_t page_size) {
   }
   std::lock_guard<std::mutex> guard(mutex_);
   save_state_if_clean();
-  header_ = sqlite_format::new_database_header(page_size, kWriterVersion);
+  set_header(sqlite_format::new_database_header(page_size, kWriterVersion));
   writability_ = writability_for(header_);
   auto page1 = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size}, std::uint8_t{0});
   (*page1)[sqlite_format::kHeaderSize] = 13;  // empty table leaf: sqlite_schema
@@ -356,7 +362,7 @@ Status Pager::flush() {
   if (!synced.ok()) return synced;
 
   std::lock_guard<std::mutex> guard(mutex_);
-  header_ = written;
+  set_header(written);
   file_size_ = std::max<std::uint64_t>(file_size_, std::uint64_t{page_count_} * page_size());
   for (auto& entry : dirty_) {  // the written pages become the cached ones
     cache_.erase(entry.first);
@@ -369,7 +375,7 @@ Status Pager::flush() {
 void Pager::discard() noexcept {
   std::lock_guard<std::mutex> guard(mutex_);
   if (dirty_.empty()) return;
-  header_ = saved_header_;
+  set_header(saved_header_);
   page_count_ = saved_page_count_;
   is_new_ = saved_is_new_;
   dirty_.clear();
@@ -413,7 +419,7 @@ Status Pager::use_wal(Wal& wal) {
     }
     std::lock_guard<std::mutex> guard(mutex_);
     page_count_ = count;
-    header_ = header.value();
+    set_header(header.value());
     writability_ = writability_for(header_);
     count_check_deferred_ = false;
   }
@@ -504,7 +510,7 @@ Status Pager::write_commit() {
   const Status appended = wal_->append_commit(pages, page_count_);
   if (!appended.ok()) return appended;
   std::lock_guard<std::mutex> guard(mutex_);
-  header_ = written;
+  set_header(written);
   for (const auto& entry : dirty_) {  // read back from the WAL from now on
     cache_.erase(entry.first);
     lru_.remove(entry.first);

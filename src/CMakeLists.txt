@@ -15,6 +15,7 @@ add_library(sqlite_mt
   storage/wal.cpp
   storage/journal.cpp
   storage/storage.cpp
+  storage/durable_table.cpp
   storage/rowid.cpp
   storage/schema.cpp
   format/compare.cpp

@@ -22,6 +22,26 @@ std::atomic<TableId> next_auto_table_id{kFirstAutoTableId};
 VersionedTable::VersionedTable()
     : id_(next_auto_table_id.fetch_add(1, std::memory_order_relaxed)) {}
 
+VersionedTable::VersionedTable(std::unique_ptr<TableBase> base)
+    : id_(next_auto_table_id.fetch_add(1, std::memory_order_relaxed)), base_(std::move(base)) {
+  SQLITE_MT_CHECK(base_ != nullptr, "a durable table needs a base");
+}
+
+Lookup VersionedTable::base_lookup(std::string_view key) const {
+  Lookup lookup;
+  if (base_ == nullptr) return lookup;
+  const Result<std::optional<std::string>> value = base_->get(key);
+  if (!value.ok()) {
+    lookup.error = value.status();
+    return lookup;
+  }
+  if (value.value().has_value()) {
+    lookup.found = true;
+    lookup.value = *value.value();
+  }
+  return lookup;  // cts kNoTimestamp: older than every snapshot that can read
+}
+
 VersionedTable::VersionedTable(TableId id) : id_(id) {
   SQLITE_MT_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
 }
@@ -47,7 +67,7 @@ Lookup VersionedTable::get(std::string_view key, Timestamp snapshot,
     return lookup;
   }
   const auto it = rows_.find(key);
-  if (it == rows_.end()) return lookup;
+  if (it == rows_.end()) return base_lookup(key);
   const Version* version = visible(it->second, snapshot);
   if (version == nullptr) return lookup;
   lookup.cts = version->cts;
@@ -94,6 +114,7 @@ VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp 
                                : rows_.upper_bound(*range.start);
   }
   const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
+  if (base_ != nullptr) return scan_with_base(range, snapshot, max_rows, it);
   for (; it != rows_.end(); ++it) {
     if (range.end.has_value() && !(it->first < *range.end)) break;
     if (batch.visited == visit_limit) {  // bound the time the latch is held
@@ -115,10 +136,73 @@ VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp 
   return batch;
 }
 
+VersionedTable::ScanBatch VersionedTable::scan_with_base(
+    const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
+    std::map<std::string, Chain, std::less<>>::const_iterator it) const {
+  // The base's keys merged with the chains' keys (a chain decides for its
+  // key). The base gives at most visit_limit keys; if it has more, this
+  // batch ends at its last key, so no chain key beyond it is skipped.
+  ScanBatch batch;
+  const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
+  const Result<TableBase::Rows> base = base_->scan(range, visit_limit);
+  if (!base.ok()) {
+    batch.error = base.status();
+    return batch;
+  }
+  const auto& base_rows = base.value().rows;
+  const std::optional<std::string> bound =
+      base.value().more && !base_rows.empty() ? std::optional<std::string>(base_rows.back().first) : std::nullopt;
+  std::size_t j = 0;
+  for (;;) {
+    const bool chain_left = it != rows_.end() && (!range.end.has_value() || it->first < *range.end) &&
+                            (!bound.has_value() || it->first <= *bound);
+    const bool base_left = j < base_rows.size();
+    if (!chain_left && !base_left) break;
+    if (batch.visited == visit_limit) {  // bound the time the latch is held
+      batch.more = true;
+      break;
+    }
+    const bool from_chain = chain_left && (!base_left || it->first <= base_rows[j].first);
+    const std::string& key = from_chain ? it->first : base_rows[j].first;
+    std::optional<Row> row;
+    if (from_chain) {
+      const Version* version = visible(it->second, snapshot);
+      if (version != nullptr && version->value.has_value()) row = Row{key, *version->value, version->cts};
+    } else {
+      row = Row{key, base_rows[j].second, kNoTimestamp};
+    }
+    if (row.has_value() && batch.rows.size() == max_rows) {  // a further visible row exists
+      batch.more = true;
+      break;
+    }
+    ++batch.visited;
+    batch.resume_key = key;
+    if (row.has_value()) batch.rows.push_back(std::move(*row));
+    if (from_chain) {
+      if (base_left && base_rows[j].first == it->first) ++j;  // the chain decides for its key
+      ++it;
+    } else {
+      ++j;
+    }
+  }
+  if (!batch.more && bound.has_value()) {  // stopped at the base batch's last key
+    batch.more = true;
+    batch.resume_key = *bound;
+  }
+  if (!batch.more) batch.resume_key.clear();
+  return batch;
+}
+
 VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
   std::shared_lock<SharedLatch> guard(latch_);
   VersionInfo info;
   const auto it = rows_.find(key);
+  if (it == rows_.end() && base_ != nullptr) {
+    const Lookup lookup = base_lookup(key);
+    info.error = lookup.error;
+    info.state = lookup.found ? VersionState::kLive : VersionState::kAbsent;
+    return info;  // cts kNoTimestamp
+  }
   if (it == rows_.end() || it->second.empty()) return info;
   const Version& newest = it->second.back();
   info.cts = newest.cts;
@@ -126,13 +210,37 @@ VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
   return info;
 }
 
-void VersionedTable::prepare_install(const StagedWrites& writes) {
+Status VersionedTable::prepare_install(const StagedWrites& writes) {
   SQLITE_MT_TEST_POINT("storage.versioned_table.prepare_install.before_latch");
   std::unique_lock<SharedLatch> guard(latch_);
   for (const auto& write : writes) {
-    Chain& chain = rows_[write.first];  // may allocate the key and its chain
+    auto it = rows_.find(write.first);
+    if (it == rows_.end()) {
+      Chain chain;
+      if (base_ != nullptr) {
+        // The base's value stays readable by older snapshots once the base
+        // changes: it becomes the chain's first version.
+        const Lookup seed = base_lookup(write.first);
+        if (!seed.error.ok()) return seed.error;
+        if (seed.found) chain.push_back(Version{kNoTimestamp, seed.value});
+      }
+      it = rows_.emplace(write.first, std::move(chain)).first;  // may throw std::bad_alloc
+    }
+    Chain& chain = it->second;
     if (chain.capacity() == chain.size()) chain.reserve(chain.size() * 2 + 1);
   }
+  if (base_ != nullptr) return base_->apply(writes);
+  return Status::Ok();
+}
+
+Status VersionedTable::begin_commit() {
+  if (base_ == nullptr) return Status::Ok();
+  std::unique_lock<SharedLatch> guard(latch_);
+  return base_->begin_commit();
+}
+
+void VersionedTable::abandon_base() noexcept {
+  if (base_ != nullptr) base_->abandon();
 }
 
 void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noexcept {
@@ -159,7 +267,8 @@ void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noex
 
 void VersionedTable::install(const StagedWrites& writes, Timestamp cts) {
   StagedWrites copy = writes;
-  prepare_install(copy);
+  const Status prepared = prepare_install(copy);
+  SQLITE_MT_CHECK(prepared.ok(), "install: preparing failed");
   install_prepared(std::move(copy), cts);
 }
 
@@ -198,7 +307,10 @@ VersionedTable::CollectBatch VersionedTable::collect(
 
     const bool deleted_for_everyone =
         chain.size() == 1 && !chain.front().value.has_value() && chain.front().cts <= horizon;
-    if (chain.empty() || deleted_for_everyone) {
+    // With a durable base, a chain whose only version every snapshot sees
+    // is what the base holds: the base serves the key from now on.
+    const bool in_base_for_everyone = base_ != nullptr && chain.size() == 1 && chain.front().cts <= horizon;
+    if (chain.empty() || deleted_for_everyone || in_base_for_everyone) {
       batch.versions_freed += chain.size();
       it = rows_.erase(it);
       continue;
