@@ -199,7 +199,7 @@ TEST(RecoveryTest, TruncatedWalsRecoverAlike) {
     }
     copy_files(live, snapshot);
   }
-  const auto wal_size = std::filesystem::file_size(snapshot + "-wal");
+  const std::uint64_t wal_size = std::filesystem::file_size(snapshot + "-wal");
   const std::uint64_t frame = sqlite_format::kWalFrameHeaderSize + 1024;
   for (const std::uint64_t cut : {std::uint64_t{0}, std::uint64_t{20}, std::uint64_t{32}, 32 + frame / 2,
                                   32 + frame * 3, 32 + frame * 3 + 100, wal_size / 2, wal_size - 1}) {
