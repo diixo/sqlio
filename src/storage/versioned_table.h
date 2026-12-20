@@ -157,8 +157,12 @@ class VersionedTable {
   // value for each key that has none, and applies the writes to the base;
   // either may fail (I/O, CORRUPT, MISUSE for a value that is not a record):
   // then the caller abandons the base's pending changes (abandon_base) and
-  // the commit fails before getting a timestamp.
-  Status prepare_install(const StagedWrites& writes);
+  // the commit fails before getting a timestamp. With `keep_latch`, a
+  // durable table's exclusive latch is moved there instead of released
+  // (also when it fails or throws): the caller holds it until the commit's
+  // pending base changes are either kept or abandoned, so that no reader is
+  // inside pages an abandon drops (an in-memory table leaves it empty).
+  Status prepare_install(const StagedWrites& writes, std::unique_lock<SharedLatch>* keep_latch = nullptr);
   Status begin_commit();  // TableBase::begin_commit; OK without a base
   void abandon_base() noexcept;
   bool durable() const noexcept { return base_ != nullptr; }
@@ -200,6 +204,7 @@ class VersionedTable {
     std::optional<std::string> value;  // nullopt: tombstone
   };
   using Chain = std::vector<Version>;  // oldest first; the newest is back()
+  Status prepare_locked(const StagedWrites& writes);  // with the exclusive latch
   ScanBatch scan_with_base(const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
                            std::map<std::string, Chain, std::less<>>::const_iterator it) const;
 

@@ -482,6 +482,149 @@ TEST(DatabaseTest, ConcurrentWritersAndReadersOnDurableTables) {
   EXPECT_EQ(rows_of(*reopened, "t"), kWriters * kCommits * 4);
 }
 
+// --- Races found by the M3-13 audit ----------------------------------------------------
+
+// Runs `body` on a new thread and parks it at the first hit of `point` on
+// that thread, until release() (or the destructor) lets it go on.
+class ParkedReader {
+ public:
+  ParkedReader(const char* point, std::function<void()> body)
+      : handler_(point, [this] {
+          if (std::this_thread::get_id() != id_.load()) return;
+          std::unique_lock<std::mutex> lock(mutex_);
+          if (parked_) return;  // park once
+          parked_ = true;
+          changed_.notify_all();
+          changed_.wait(lock, [this] { return released_; });
+        }) {
+    thread_ = std::thread([this, body] {
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        changed_.wait(lock, [this] { return started_; });
+      }
+      body();
+    });
+    id_.store(thread_.get_id());
+    std::lock_guard<std::mutex> lock(mutex_);
+    started_ = true;
+    changed_.notify_all();
+  }
+  ~ParkedReader() { join(); }
+  // Whether the thread parked within `timeout`.
+  bool wait_parked(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return changed_.wait_for(lock, timeout, [this] { return parked_; });
+  }
+  void release() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    released_ = true;
+    changed_.notify_all();
+  }
+  void join() {
+    release();
+    if (thread_.joinable()) thread_.join();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  bool started_ = false;
+  bool parked_ = false;
+  bool released_ = false;
+  std::atomic<std::thread::id> id_{};
+  test_points::ScopedHandler handler_;
+  std::thread thread_;
+};
+
+// A commit that fails after writing one table's base drops its pages while
+// no reader of that table is inside them: a reader that comes after the
+// write either waits for the drop or (before the fix) is parked inside the
+// new pages, which the drop takes away (a page beyond the database: CORRUPT).
+TEST(DatabaseTest, AFailedCommitDropsItsPagesUnderNoReader) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  require_ok(db->create_table("u", "CREATE TABLE u(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();  // opened first: the lower id, prepared first
+  VersionedTable* u = db->table("u").value();
+  {
+    auto w = db->manager().begin();
+    w->put(*t, key(1), record("committed"));
+    require_ok(db->manager().commit(*w), "commit");
+  }
+  auto reader_txn = db->manager().begin();  // sees row 1 only
+  Status read_status = Status::Ok();
+  std::size_t rows_read = 0;
+  std::unique_ptr<ParkedReader> reader;
+  int prepares = 0;
+  bool parked_inside = false;
+  {
+    test_points::ScopedHandler start_reader("storage.versioned_table.prepare_install.before_latch", [&] {
+      if (++prepares != 2) return;  // t's base is written; u's write fails next
+      reader = std::make_unique<ParkedReader>("storage.durable_table.scan.row", [&] {
+        const auto batch = reader_txn->scan(*t, KeyRange::all(), 1000);
+        read_status = batch.ok() ? batch.value().error : batch.status();
+        if (batch.ok()) rows_read = batch.value().rows.size();
+      });
+      // Fixed: the reader waits for t's latch and does not park here.
+      parked_inside = reader->wait_parked(std::chrono::milliseconds(300));
+    });
+    auto w = db->manager().begin();
+    for (int i = 2; i <= 200; ++i) w->put(*t, key(i), record(std::string(100, 'x')));  // splits t
+    w->put(*u, key(1), "not a record");
+    EXPECT_EQ(db->manager().commit(*w).code(), StatusCode::kMisuse);
+  }
+  ASSERT_NE(reader, nullptr);
+  reader->join();
+  EXPECT_FALSE(parked_inside) << "a reader was inside the failed commit's pages";
+  EXPECT_TRUE(read_status.ok()) << read_status.to_string();
+  EXPECT_EQ(rows_read, 1u);
+  db->manager().rollback(*reader_txn);
+  EXPECT_EQ(rows_of(*db, "t"), 1);
+}
+
+// The same when the failing write is in the table itself, after earlier
+// writes split it: the half-written tree is dropped under its latch.
+TEST(DatabaseTest, AHalfWrittenBaseIsDroppedUnderNoReader) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  auto db = open_db(vfs, "/db/test.db", created());
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  VersionedTable* t = db->table("t").value();
+  {
+    auto w = db->manager().begin();
+    w->put(*t, key(1), record("committed"));
+    require_ok(db->manager().commit(*w), "commit");
+  }
+  auto reader_txn = db->manager().begin();
+  Status read_status = Status::Ok();
+  std::size_t rows_read = 0;
+  std::unique_ptr<ParkedReader> reader;
+  bool parked_inside = false;
+  {
+    test_points::ScopedHandler start_reader("transaction.transaction_manager.commit.prepare_failed", [&] {
+      reader = std::make_unique<ParkedReader>("storage.durable_table.scan.row", [&] {
+        const auto batch = reader_txn->scan(*t, KeyRange::all(), 1000);
+        read_status = batch.ok() ? batch.value().error : batch.status();
+        if (batch.ok()) rows_read = batch.value().rows.size();
+      });
+      parked_inside = reader->wait_parked(std::chrono::milliseconds(300));
+    });
+    auto w = db->manager().begin();
+    for (int i = 2; i <= 200; ++i) w->put(*t, key(i), record(std::string(100, 'x')));  // splits t
+    w->put(*t, key(201), "not a record");  // applied last (key order): fails after the splits
+    EXPECT_EQ(db->manager().commit(*w).code(), StatusCode::kMisuse);
+  }
+  ASSERT_NE(reader, nullptr);
+  reader->join();
+  EXPECT_FALSE(parked_inside) << "a reader was inside the half-written tree";
+  EXPECT_TRUE(read_status.ok()) << read_status.to_string();
+  EXPECT_EQ(rows_read, 1u);
+  db->manager().rollback(*reader_txn);
+  EXPECT_EQ(rows_of(*db, "t"), 1);
+}
+
 // Group commit: while one sync runs, the commits appended meanwhile wait
 // for it and the next sync covers them all. Three commits, the first sync
 // held until the two others have appended: two syncs in all.
@@ -506,7 +649,9 @@ TEST(DatabaseTest, CommitsAppendedDuringASyncShareTheNext) {
     EXPECT_TRUE(db->manager().commit(*txn).ok());
   };
   std::thread first([&] { commit_one(1); });
-  while (leading.load() == 0) std::this_thread::yield();  // the first sync is running
+  const auto started = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (leading.load() == 0 && std::chrono::steady_clock::now() < started) std::this_thread::yield();
+  EXPECT_NE(leading.load(), 0) << "the first sync never ran";  // the first sync is running
   std::thread second([&] { commit_one(2); });
   std::thread third([&] { commit_one(3); });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);

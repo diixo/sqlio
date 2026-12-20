@@ -549,6 +549,12 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   // commit is durable); any failure, a std::bad_alloc included, drops every
   // table's pending changes, so nothing of a commit without a timestamp
   // stays in a base.
+  // Each durable table's exclusive latch is held from its prepare until all
+  // are prepared or abandoned: readers of a table never walk base pages that
+  // an abandon drops. Taken in TableOrder (ascending id); nothing else holds
+  // two table latches, so this cannot deadlock (INV-07).
+  std::vector<std::unique_lock<SharedLatch>> held;
+  held.reserve(txn.writes_.size());  // before anything is pending
   const auto abandon_all = [&txn]() noexcept {
     for (const auto& written : txn.writes_) written.first->abandon_base();
   };
@@ -562,8 +568,10 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
     }
     for (const auto& table_writes : txn.writes_) {
       if (table_writes.second.empty()) continue;
-      const Status prepared = table_writes.first->prepare_install(table_writes.second);
+      held.emplace_back();  // within the reserved capacity: cannot throw
+      const Status prepared = table_writes.first->prepare_install(table_writes.second, &held.back());
       if (!prepared.ok()) {
+        SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.prepare_failed");
         abandon_all();
         return prepared;
       }
@@ -572,6 +580,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
     abandon_all();
     throw;
   }
+  held.clear();  // prepared: the pending changes stay, readers may go on
 
   // Inside the commit mutex: a handler must not begin a commit itself.
   SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.validated");

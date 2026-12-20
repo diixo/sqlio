@@ -210,9 +210,25 @@ VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
   return info;
 }
 
-Status VersionedTable::prepare_install(const StagedWrites& writes) {
+Status VersionedTable::prepare_install(const StagedWrites& writes, std::unique_lock<SharedLatch>* keep_latch) {
   SQLITE_MT_TEST_POINT("storage.versioned_table.prepare_install.before_latch");
   std::unique_lock<SharedLatch> guard(latch_);
+  // A durable base may now hold changes that a failure would drop: hand
+  // the latch to the caller, so that no reader is inside them meanwhile.
+  const auto keep = [&]() noexcept {
+    if (keep_latch != nullptr && base_ != nullptr) *keep_latch = std::move(guard);
+  };
+  try {
+    const Status prepared = prepare_locked(writes);
+    keep();
+    return prepared;
+  } catch (...) {
+    keep();
+    throw;
+  }
+}
+
+Status VersionedTable::prepare_locked(const StagedWrites& writes) {
   for (const auto& write : writes) {
     auto it = rows_.find(write.first);
     if (it == rows_.end()) {

@@ -1,5 +1,6 @@
 #include "storage/durable_table.h"
 
+#include "core/test_points.h"
 #include "format/sqlite_codec.h"
 #include "storage/btree.h"
 #include "storage/btree_write.h"
@@ -126,6 +127,7 @@ Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t 
   const Status scanned = btree::scan_table_from(
       pager_, root_, first,
       [&](std::int64_t rowid, const std::string& payload) {
+        SQLITE_MT_TEST_POINT("storage.durable_table.scan.row");
         if (range.end.has_value() && !(encode_rowid(rowid) < *range.end)) {
           stop = true;
           return Status::Ok();
