@@ -68,10 +68,12 @@ jobs:
       - name: Configure, build and test (Windows)
         if: runner.os == 'Windows'
         shell: cmd
+        # CALL: a batch file run without it from cmd never returns, so the
+        # build and the tests after the first line never ran (since M1-2).
         run: |
-          tools\msvc.cmd cmake --preset ${{ matrix.preset }} || exit /b 1
-          tools\msvc.cmd cmake --build --preset ${{ matrix.preset }} || exit /b 1
-          tools\msvc.cmd ctest --preset ${{ matrix.preset }}
+          call tools\msvc.cmd cmake --preset ${{ matrix.preset }} || exit /b 1
+          call tools\msvc.cmd cmake --build --preset ${{ matrix.preset }} || exit /b 1
+          call tools\msvc.cmd ctest --preset ${{ matrix.preset }} || exit /b 1
 
       - name: Configure, build and test
         if: runner.os != 'Windows'
