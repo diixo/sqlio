@@ -891,6 +891,8 @@ TEST(DatabaseProcessTest, ChildOpensTheDatabase) {
     EXPECT_EQ(rows_of(*db.value(), "t"), 3);
     EXPECT_TRUE(db.value()->close().ok());
   }
+  // Proves the child ran this test (gtest's 0 would also mean "skipped").
+  test_support::exit_child(::testing::Test::HasFailure());
 }
 
 // A second sqlite-mt process cannot open a database another one has open
@@ -910,10 +912,10 @@ TEST(DatabaseProcessTest, ASecondProcessIsRefusedWhileTheDatabaseIsOpen) {
     require_ok(db->manager().commit(*w), "commit");
   }
   const std::string child = "DatabaseProcessTest.ChildOpensTheDatabase";
-  EXPECT_EQ(test_support::run_test_in_child(child, "SQLITE_MT_CHILD_OPEN", "busy:" + path), 0)
+  EXPECT_EQ(test_support::run_test_in_child(child, "SQLITE_MT_CHILD_OPEN", "busy:" + path), test_support::kChildPassed)
       << "the child opened a database this process holds";
   require_ok(db->close(), "close");
-  EXPECT_EQ(test_support::run_test_in_child(child, "SQLITE_MT_CHILD_OPEN", "ok:" + path), 0)
+  EXPECT_EQ(test_support::run_test_in_child(child, "SQLITE_MT_CHILD_OPEN", "ok:" + path), test_support::kChildPassed)
       << "the child could not open the closed database";
 }
 
@@ -935,19 +937,48 @@ TEST(DatabaseTest, ASecondOpenInTheSameProcessGetsBusy) {
   auto again = open_db(other_vfs, path);
   EXPECT_TRUE(again->table("t").ok());
 }
+// The rows of t in a database, by rowid (the table must exist).
+std::set<long long> rowids_of(Database& db) {
+  std::set<long long> out;
+  Result<VersionedTable*> t = db.table("t");
+  if (!t.ok()) throw std::runtime_error("table t: " + t.status().to_string());
+  auto r = db.manager().begin();
+  KeyRange range = KeyRange::all();
+  for (;;) {
+    const auto batch = r->scan(*t.value(), range, 500).value();
+    for (const auto& row : batch.rows) out.insert(decode_rowid(row.key).value());
+    if (!batch.more) break;
+    range = range.resume_after(batch.resume_key);
+  }
+  db.manager().rollback(*r);
+  return out;
+}
+
+std::set<long long> sqlite_rowids(OracleDb& db) {
+  std::set<long long> out;
+  for (const auto& row : db.query("SELECT a FROM t")) out.insert(std::stoll(row.at(0)));
+  return out;
+}
+
 // Crashes of the whole Database while four writers commit (each commit
 // four rows), automatic checkpoints run every few frames and a thread
-// checkpoints with TRUNCATE (WAL restarts): SQLite opens what the crash
-// left (database file and WAL, recovering the WAL itself) and finds whole
-// commits only, every acknowledged one and none never started; its
-// integrity_check accepts the file; sqlite-mt then recovers the same rows.
+// checkpoints with TRUNCATE (WAL restarts). Each crash comes once a
+// seed-chosen number of commits is acknowledged (a point in the run, not a
+// time; the interleaving of the threads still varies from run to run).
+// SQLite opens what the crash left (database file and WAL, recovering the
+// WAL itself) and finds whole commits only, every acknowledged one and none
+// never started; its integrity_check accepts the file. sqlite-mt recovers
+// the same crashed files on its own (before SQLite checkpoints anything) and
+// finds the same rows. In some crashes SQLite must find rows that only the
+// WAL holds (the database file alone has fewer), so the WAL was really read.
 TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
   TempDir dir;
   constexpr int kWriters = 4;
   constexpr int kCommits = 40;
   int recovered_commits = 0;
   int lost_unacknowledged = 0;  // started, not acknowledged, not recovered
-  int cut_short = 0;            // seeds where the crash stopped a writer
+  int cut_short = 0;            // crashes while a writer still had commits to make
+  int from_the_wal = 0;         // crashes where the WAL held rows the file did not
   for (std::uint64_t seed = 1; seed <= 20; ++seed) {
     SCOPED_TRACE("seed " + std::to_string(seed));
     MemoryVfs vfs;
@@ -957,6 +988,8 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
       require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
       VersionedTable* t = db->table("t").value();
       std::atomic<bool> stop{false};
+      std::atomic<int> acked{0};
+      std::atomic<int> finished{0};  // writers done with all their commits
       std::vector<std::thread> threads;
       threads.emplace_back([&] {
         while (!stop.load()) {
@@ -971,12 +1004,19 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
             const std::int64_t base = (w * kCommits + c) * 4 + 1;
             for (int i = 0; i < 4; ++i) txn->put(*t, key(base + i), record("w" + std::to_string(w)));
             attempted[static_cast<std::size_t>(w)].push_back(c);
-            if (!db->manager().commit(*txn).ok()) break;  // after the crash: stale handles
+            if (!db->manager().commit(*txn).ok()) return;  // after the crash: stale handles
             acknowledged[static_cast<std::size_t>(w)].push_back(c);
+            acked.fetch_add(1);
           }
+          finished.fetch_add(1);
         });
       }
-      std::this_thread::sleep_for(std::chrono::microseconds(500 * (seed % 10 + 1)));
+      const int target = 1 + static_cast<int>((seed * 37) % (kWriters * kCommits * 3 / 4));
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+      while (acked.load() < target && finished.load() < kWriters && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+      }
+      if (finished.load() < kWriters) ++cut_short;
       vfs.crash(CrashMode::kRandom, seed);  // power loss while they run
       stop = true;
       for (std::thread& thread : threads) thread.join();
@@ -984,65 +1024,57 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
     }
     const std::string copy = dir.file("crashed" + std::to_string(seed) + ".db");
     test_support::copy_out(vfs, copy);
+    const std::string alone = dir.file("alone" + std::to_string(seed) + ".db");
+    std::filesystem::copy_file(copy, alone);  // the database file without its WAL
+    // sqlite-mt recovers the crashed files first (SQLite checkpoints its
+    // copy when it closes it).
+    std::set<long long> by_us;
+    {
+      auto reopened = open_db(vfs, "/db/test.db");
+      ASSERT_TRUE(reopened->table("t").ok()) << "the table, created and synced before the writers, is lost";
+      by_us = rowids_of(*reopened);
+    }
     std::set<long long> by_sqlite;
     {
       OracleDb sqlite(copy);  // recovers the WAL as SQLite does
       EXPECT_EQ(sqlite.integrity_check(), "ok");
-      const auto tables = sqlite.query("SELECT count(*) FROM sqlite_schema WHERE name = 't'");
-      if (tables.at(0).at(0) == "1") {
-        for (const auto& row : sqlite.query("SELECT a FROM t")) by_sqlite.insert(std::stoll(row.at(0)));
+      ASSERT_EQ(sqlite.query("SELECT count(*) FROM sqlite_schema WHERE name = 't'").at(0).at(0), "1");
+      by_sqlite = sqlite_rowids(sqlite);
+    }
+    std::set<long long> without_wal;
+    {
+      OracleDb sqlite(alone);
+      if (sqlite.query("SELECT count(*) FROM sqlite_schema WHERE name = 't'").at(0).at(0) == "1") {
+        without_wal = sqlite_rowids(sqlite);
       }
     }
+    if (by_sqlite.size() > without_wal.size()) ++from_the_wal;
     for (int w = 0; w < kWriters; ++w) {
       const auto& tried = attempted[static_cast<std::size_t>(w)];
-      const auto& acked = acknowledged[static_cast<std::size_t>(w)];
+      const auto& acks = acknowledged[static_cast<std::size_t>(w)];
       for (int c = 0; c < kCommits; ++c) {
         const std::int64_t base = (w * kCommits + c) * 4 + 1;
         int present = 0;
         for (int i = 0; i < 4; ++i) present += static_cast<int>(by_sqlite.count(base + i));
         EXPECT_TRUE(present == 0 || present == 4) << "commit " << w << "." << c << " is partly there";
-        if (std::find(acked.begin(), acked.end(), c) != acked.end()) {
+        if (std::find(acks.begin(), acks.end(), c) != acks.end()) {
           EXPECT_EQ(present, 4) << "acknowledged commit " << w << "." << c << " lost";
         }
-        if (std::find(tried.begin(), tried.end(), c) == tried.end()) {
-          EXPECT_EQ(present, 0) << "commit " << w << "." << c << " was never started";
-        }
+        const bool started = std::find(tried.begin(), tried.end(), c) != tried.end();
+        if (!started) EXPECT_EQ(present, 0) << "commit " << w << "." << c << " was never started";
         if (present == 4) ++recovered_commits;
-        if (present == 0 && std::find(tried.begin(), tried.end(), c) != tried.end()) ++lost_unacknowledged;
+        if (present == 0 && started) ++lost_unacknowledged;
       }
     }
-    bool short_run = false;
-    for (const auto& acked : acknowledged) short_run = short_run || acked.size() < static_cast<std::size_t>(kCommits);
-    if (short_run) ++cut_short;
-    // sqlite-mt recovers the same rows from the same files.
-    MemoryVfs again;
-    for (const char* suffix : {"", "-wal"}) {
-      if (!std::filesystem::exists(copy + suffix)) continue;
-      const std::vector<unsigned char> bytes = test_support::read_file(copy + suffix);
-      std::unique_ptr<File> f = again.open(std::string("/db/test.db") + suffix, {true, false}).value();
-      if (!bytes.empty()) require_ok(f->write_at(0, ByteView(bytes.data(), bytes.size())), "load");
-    }
-    auto reopened = open_db(again, "/db/test.db");
-    std::set<long long> by_us;
-    if (reopened->table("t").ok()) {
-      VersionedTable* t = reopened->table("t").value();
-      auto r = reopened->manager().begin();
-      KeyRange range = KeyRange::all();
-      for (;;) {
-        const auto batch = r->scan(*t, range, 500).value();
-        for (const auto& row : batch.rows) by_us.insert(decode_rowid(row.key).value());
-        if (!batch.more) break;
-        range = range.resume_after(batch.resume_key);
-      }
-      reopened->manager().rollback(*r);
-    }
-    EXPECT_EQ(by_us, by_sqlite);
+    EXPECT_EQ(by_us, by_sqlite) << "sqlite-mt and SQLite recover different rows";
     if (::testing::Test::HasFailure()) break;
   }
-  std::cout << "[ crashes ] " << cut_short << " of 20 cut writers short; " << recovered_commits
-            << " commits recovered, " << lost_unacknowledged << " started but lost (none acknowledged)\n";
+  std::cout << "[ crashes ] " << cut_short << " of 20 cut writers short, " << from_the_wal
+            << " needed the WAL; " << recovered_commits << " commits recovered, " << lost_unacknowledged
+            << " started but lost (none acknowledged)\n";
   EXPECT_GT(recovered_commits, 0) << "no commit reached the WAL before the crashes";
-  EXPECT_GT(cut_short, 10) << "the crashes came after the writers were done";
+  EXPECT_GE(cut_short, 15) << "the crashes came after the writers were done";
+  EXPECT_GT(from_the_wal, 0) << "no crash left rows that only the WAL held: the WAL was not tested";
 }
 // Group commit: while one sync runs, the commits appended meanwhile wait
 // for it and the next sync covers them all. Three commits, the first sync
