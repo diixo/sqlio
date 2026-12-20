@@ -103,6 +103,34 @@ TEST(DatabaseHeaderTest, RejectsWhatIsNotAReadableSqliteDatabase) {
   EXPECT_EQ(code([](auto& b) { b[47] = 5; }), StatusCode::kIncompatibleFormat);  // schema format 5
 }
 
+// SQLite keeps only the low byte of the schema format (found by the
+// conformance corpus, M3-15): higher bytes neither refuse the file nor
+// change the format; such a file is read-only.
+TEST(DatabaseHeaderTest, OnlyTheSchemaFormatsLowByteCounts) {
+  auto bytes = encode_header(new_database_header(4096, 0));
+  bytes[44] = 0x00; bytes[45] = 0x05; bytes[46] = 0x00; bytes[47] = 0x04;  // 0x00050004
+  const Result<DatabaseHeader> h = parse_header(bytes.data());
+  ASSERT_TRUE(h.ok()) << h.status().to_string();
+  EXPECT_EQ(effective_schema_format(h.value()), 4u);
+  EXPECT_FALSE(classify(h.value()).writable);
+  bytes[47] = 0x01;
+  EXPECT_EQ(effective_schema_format(parse_header(bytes.data()).value()), 1u);
+  bytes[47] = 0x00;
+  EXPECT_EQ(effective_schema_format(parse_header(bytes.data()).value()), 1u);  // 0 reads as 1
+  bytes[47] = 0x05;
+  EXPECT_EQ(parse_header(bytes.data()).status().code(), StatusCode::kIncompatibleFormat);
+  // SQLite agrees: a table in a file whose field is 0x00050004 reads.
+  test_support::TempDir dir;
+  const std::string path = dir.file("format.db");
+  {
+    test_support::OracleDb db(path);
+    db.exec("CREATE TABLE t(x); INSERT INTO t VALUES (7)");
+  }
+  test_support::overwrite_file(path, 44, {0x00, 0x05, 0x00, 0x04});
+  test_support::OracleDb db(path);
+  EXPECT_EQ(db.query("SELECT x FROM t").at(0).at(0), "7");
+}
+
 // SQLite reads only the low two bits of the encoding, 0 meaning UTF-8.
 TEST(DatabaseHeaderTest, TextEncodingIsReadAsSqliteReadsIt) {
   auto bytes = encode_header(new_database_header(4096, 0));

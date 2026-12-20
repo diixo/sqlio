@@ -82,7 +82,7 @@ Option C. A conformance toolset in `tests/conformance/`, separate from the unit 
 
 ## Verification
 
-- M3-15 lands the harness and the fuzz-corpus run with its manifest: every file gives the same verdict as SQLite, or appears in the manifest with a reason.
+- M3-15 lands the harness and the fuzz-corpus run with its manifest: every file gives the same verdict as SQLite, or appears in the manifest with a reason. Three outcomes are allowed by design and only counted, with their reasons in the manifest's header: files SQLite refuses at its schema's SQL that sqlite-mt opens (it parses no SQL until M4), files SQLite's integrity_check rejects where sqlite-mt's stricter checks refuse with CORRUPT what SQLite still reads (never other data), and checks SQLite's step budget cut off.
 - Each later milestone gate lists the pass and skip counts of the suites it brings.
 - A skip whose reason no longer holds is turned back into a test.
 

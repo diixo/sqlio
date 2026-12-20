@@ -72,6 +72,13 @@ struct Writability {
 };
 Writability classify(const DatabaseHeader& header);
 
+// The schema format as SQLite uses it: the field's low byte, 0 read as 1
+// (sqlite3InitOne).
+inline std::uint32_t effective_schema_format(const DatabaseHeader& header) {
+  const std::uint32_t low = header.schema_format & 0xFF;
+  return low == 0 ? 1 : low;
+}
+
 // The page that holds SQLite's lock bytes (byte 2^30); SQLite never stores
 // anything in it, and neither may sqlite-mt (spec §11).
 std::uint32_t lock_byte_page(std::uint32_t page_size) noexcept;

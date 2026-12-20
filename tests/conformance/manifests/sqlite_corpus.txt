@@ -1,6 +1,17 @@
 # Differences from SQLite 3.55.0 on its corpus of database files (ADR-0009,
 # roadmap M3-15), each with its reason. One line per image:
 #   <image id> <category> # <reason>
-# Categories: we-refuse, we-fail-table, rows-differ (see
-# tests/conformance/differential.h). An entry whose image now gives another
-# outcome fails the test, so fixed differences leave the manifest.
+# Categories that need an entry: we-refuse, we-fail-table, rows-differ,
+# we-fail-clean-table, unsupported (see tests/conformance/differential.h).
+# An entry whose image now gives another outcome fails the test, so fixed
+# differences leave the manifest.
+#
+# Informational by design, counted and reported but needing no entry:
+# - we-open-refused: SQLite refuses the file at its schema's SQL (a syntax
+#   error, an orphan index, an invalid root page); sqlite-mt does not parse
+#   the schema's SQL until M4 (ADR-0003).
+# - stricter-on-damage: in a file SQLite's integrity_check rejects, sqlite-mt
+#   refuses with CORRUPT what SQLite still reads: its page checks (M3-8c) on
+#   the sqlite_schema tree and its decoding of whole records are stricter
+#   than SQLite's lazy reading. Never other data: rows both read are compared.
+# - sqlite-budget: SQLite's check or a scan was cut off by the step budget.

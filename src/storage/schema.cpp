@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdio>
 #include <map>
 #include <optional>
 #include <set>
@@ -22,7 +23,6 @@ constexpr Status kBadSchemaRow(StatusCode::kCorrupt, "malformed sqlite_schema ro
 using sqlite_format::Value;
 using sqlite_format::Writability;
 
-bool is_text(const Value& v) { return v.type == Value::Type::kText; }
 
 // Upper-cases ASCII letters (SQL keywords are ASCII).
 std::string upper(std::string s) {
@@ -212,41 +212,84 @@ Writability classify_index(const SchemaEntry& entry,
 Result<std::vector<SchemaEntry>> read_schema(Pager& pager) {
   std::vector<SchemaEntry> schema;
   if (pager.is_new()) return schema;
-  // A UTF-16 database stores its schema text in UTF-16; SQLite reads it as
-  // UTF-8 (read-only files, spec §8).
+  // SQLite reads sqlite_schema as C strings (sqlite3InitCallback gets the
+  // text of each value): a BLOB or a number reads as text, the text ends at
+  // its first NUL, and a missing value is NULL. A UTF-16 database's text is
+  // converted to UTF-8 (read-only files, spec §8). Rows that need any of this
+  // are marked irregular, so that the file is not written.
   const std::uint32_t encoding = pager.header().text_encoding;
-  const auto text = [encoding](const Value& v) {
-    if (encoding != 2 && encoding != 3) return v.bytes;
-    return sqlite_format::utf16_to_utf8(v.bytes, encoding == 3);
+  const bool utf16 = encoding == 2 || encoding == 3;
+  const auto text = [&](const Value& v, bool* irregular) -> std::optional<std::string> {
+    std::string s;
+    switch (v.type) {
+      case Value::Type::kNull: return std::nullopt;
+      case Value::Type::kText: s = utf16 ? sqlite_format::utf16_to_utf8(v.bytes, encoding == 3) : v.bytes; break;
+      case Value::Type::kBlob:
+        *irregular = true;
+        s = utf16 ? sqlite_format::utf16_to_utf8(v.bytes, encoding == 3) : v.bytes;
+        break;
+      case Value::Type::kInteger:
+        *irregular = true;
+        s = std::to_string(v.integer);
+        break;
+      case Value::Type::kReal: {
+        *irregular = true;
+        char buffer[40];
+        std::snprintf(buffer, sizeof buffer, "%.15g", v.real);
+        s = buffer;
+        break;
+      }
+    }
+    const std::size_t nul = s.find('\0');
+    if (nul != std::string::npos) {
+      *irregular = true;
+      s.resize(nul);
+    }
+    return s;
   };
   const Status scanned = btree::scan_table(
       pager, 1, [&schema, &text](std::int64_t, const std::string& payload) -> Status {
         const Result<std::vector<Value>> record = sqlite_format::decode_record(
             reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
         if (!record.ok()) return record.status();
-        const std::vector<Value>& v = record.value();
-        if (v.size() < 5 || !is_text(v[0]) || !is_text(v[1]) || !is_text(v[2]) ||
-            v[3].type != Value::Type::kInteger ||
-            !(is_text(v[4]) || v[4].type == Value::Type::kNull)) {
+        std::vector<Value> v = record.value();
+        SchemaEntry entry;
+        if (v.size() != 5) entry.irregular = true;
+        v.resize(5);  // missing values read as NULL
+        const std::optional<std::string> type = text(v[0], &entry.irregular);
+        const std::optional<std::string> name = text(v[1], &entry.irregular);
+        const std::optional<std::string> table_name = text(v[2], &entry.irregular);
+        bool root_irregular = false;  // an integer is the regular root page
+        const std::optional<std::string> root = text(v[3], &root_irregular);
+        const std::optional<std::string> sql = text(v[4], &entry.irregular);
+        // SQLite needs the root page (sqlite3GetUInt32 of its text) and,
+        // without SQL, a name; anything else it reads.
+        if (!root.has_value() || root->empty() || root->size() > 10 ||
+            root->find_first_not_of("0123456789") != std::string::npos ||
+            std::stoull(*root) > 0xFFFFFFFFull) {
           return kBadSchemaRow;
         }
-        SchemaEntry entry;
-        entry.type = text(v[0]);
-        entry.name = text(v[1]);
-        entry.table_name = text(v[2]);
-        entry.root_page = v[3].integer;
-        entry.sql = text(v[4]);
+        if (!name.has_value() && !(sql.has_value() && !sql->empty())) return kBadSchemaRow;
+        if (v[3].type != Value::Type::kInteger) entry.irregular = true;
+        if (!type.has_value() || !table_name.has_value()) entry.irregular = true;
+        entry.type = type.value_or("");
+        entry.name = name.value_or("");
+        entry.table_name = table_name.value_or("");
+        entry.root_page = static_cast<std::int64_t>(std::stoull(*root));
+        entry.sql = sql.value_or("");
         schema.push_back(std::move(entry));
         return Status::Ok();
       });
   if (!scanned.ok()) return scanned;
   return schema;
 }
-
 sqlite_format::Writability classify_schema(const std::vector<SchemaEntry>& schema) {
   std::map<std::string, std::set<std::string>> columns;
   for (const SchemaEntry& entry : schema) {
     if (entry.type == "table") columns[name_key(entry.name)] = table_columns(tokens(entry.sql));
+  }
+  for (const SchemaEntry& entry : schema) {
+    if (entry.irregular) return no("irregular sqlite_schema row " + entry.name);
   }
   for (const SchemaEntry& entry : schema) {
     Writability w;
@@ -426,7 +469,7 @@ Result<TableDefinition> table_definition(Pager& pager, const std::string& name) 
   TableDefinition table;
   table.name = entry->name;
   table.root = static_cast<PageNumber>(entry->root_page);
-  table.honours_desc = pager.header().schema_format >= 4;  // 0 (empty file) reads as 1
+  table.honours_desc = sqlite_format::effective_schema_format(pager.header()) >= 4;
   std::vector<Constraint> constraints;  // in order of appearance
   std::optional<Constraint> primary;
   bool primary_desc_on_column = false;

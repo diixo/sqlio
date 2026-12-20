@@ -404,6 +404,26 @@ TEST(DurableTableTest, SqliteSequenceIsNotOpenedAsATable) {
   require_ok(close_storage(vfs, s, path), "close");
 }
 
+// In a UTF-16 database (read-only) the AUTOINCREMENT counter still starts
+// after sqlite_sequence's value: its name is UTF-16 too.
+TEST(DurableTableTest, SqliteSequenceIsFoundInAUtf16Database) {
+  TempDir dir;
+  const std::string path = dir.file("utf16.db");
+  {
+    OracleDb db(path);
+    db.exec("PRAGMA encoding = 'UTF-16le';"
+            "CREATE TABLE s(a INTEGER PRIMARY KEY AUTOINCREMENT, b TEXT);"
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10)"
+            " INSERT INTO s(b) SELECT 'x' FROM n; DELETE FROM s WHERE a > 3;");
+  }
+  OsVfs vfs;
+  Storage s = test_support::open_or_throw(vfs, path);
+  EXPECT_FALSE(s.pager->writable());
+  std::unique_ptr<VersionedTable> table = open_durable_table(*s.pager, "s").value();
+  EXPECT_EQ(table->rowids().next_value(), 11);  // after sqlite_sequence's 10, not max(rowid) 3
+  require_ok(close_storage(vfs, s, path), "close");
+}
+
 // An AUTOINCREMENT table never reuses a rowid, even of rows deleted at the
 // end: the counter starts after sqlite_sequence's value, and commits keep
 // sqlite_sequence up to date, as SQLite does.

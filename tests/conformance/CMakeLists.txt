@@ -15,27 +15,31 @@ FetchContent_Declare(sqlite3_source
   URL_HASH SHA256=253298b330bb5c78035db3334610b7aad3f03f92f6079a667ab22d58e3c91a8f)
 FetchContent_MakeAvailable(sqlite3_source)  # no CMakeLists: just unpacked
 
+# The harness and SQLite's corpus.
 add_executable(sqlite_mt_conformance_tests
   differential.cpp
   corpus.cpp
-  fuzz_corpus_test.cpp
+  fuzz_corpus_test.cpp)
+# The failure sweeps, in a binary of their own: they replace the global
+# operator new, which would hide AddressSanitizer's new/delete checks from
+# the corpus run.
+add_executable(sqlite_mt_failure_sweep_tests
   failure_sweep_test.cpp)
 
-target_link_libraries(sqlite_mt_conformance_tests PRIVATE
-  sqlite_mt::sqlite_mt
-  GTest::gtest_main
-  sqlite3_oracle)
-
-target_include_directories(sqlite_mt_conformance_tests PRIVATE
-  "${PROJECT_SOURCE_DIR}/src"
-  "${PROJECT_SOURCE_DIR}/tests")
-
-target_compile_definitions(sqlite_mt_conformance_tests PRIVATE
-  SQLITE_MT_SQLITE_TEST_DIR="${sqlite3_source_SOURCE_DIR}/test"
-  SQLITE_MT_MANIFEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/manifests")
-
-sqlite_mt_configure_target(sqlite_mt_conformance_tests)
-
-gtest_discover_tests(sqlite_mt_conformance_tests
-  DISCOVERY_TIMEOUT 60
-  PROPERTIES TIMEOUT 3600 LABELS conformance)
+foreach(target sqlite_mt_conformance_tests sqlite_mt_failure_sweep_tests)
+  target_link_libraries(${target} PRIVATE
+    sqlite_mt::sqlite_mt
+    GTest::gtest_main
+    sqlite3_oracle)
+  target_include_directories(${target} PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/tests")
+  target_compile_definitions(${target} PRIVATE
+    SQLITE_MT_SQLITE_TEST_DIR="${sqlite3_source_SOURCE_DIR}/test"
+    SQLITE_MT_MANIFEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/manifests")
+  sqlite_mt_configure_target(${target})
+  # Shorter than a CI job, so that a hang names its test.
+  gtest_discover_tests(${target}
+    DISCOVERY_TIMEOUT 60
+    PROPERTIES TIMEOUT 900 LABELS conformance)
+endforeach()

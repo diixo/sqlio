@@ -70,6 +70,9 @@ class Database {
   // become durable); a commit that starts later fails with MISUSE, and so
   // do table(), create_table() and checkpoint() racing the close. No
   // transaction, cursor or table may be used once close() returned.
+  // NO_MEMORY if it ran out of memory: the WAL is kept for the next open to
+  // recover, and the file stays open (and locked) until the Database is
+  // destroyed.
   Status close();
 
  private:

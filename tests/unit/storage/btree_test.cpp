@@ -254,6 +254,52 @@ TEST(SchemaTest, ReadsTheSchemaSqliteWrote) {
   EXPECT_TRUE(w.value().writable) << w.value().reason;
 }
 
+// sqlite_schema rows SQLite reads although it never writes them so (found by
+// the conformance corpus, M3-15): SQL stored as a BLOB, SQL with a NUL (the
+// rest is not read: here it would make the table WITHOUT ROWID). Read as
+// SQLite reads them, and the file is read-only.
+TEST(SchemaTest, IrregularSchemaRowsReadAsSqliteReadsThem) {
+  TempDir dir;
+  const std::string path = dir.file("irregular.db");
+  {
+    OracleDb db(path);
+    db.exec("CREATE TABLE b(x); INSERT INTO b VALUES (1);"
+            "CREATE TABLE n(x); INSERT INTO n VALUES (2);"
+            "PRAGMA writable_schema = ON;"
+            "UPDATE sqlite_schema SET sql = CAST(sql AS BLOB) WHERE name = 'b';"
+            "UPDATE sqlite_schema SET sql = sql || char(0) || ' WITHOUT ROWID' WHERE name = 'n';"
+            "PRAGMA writable_schema = OFF;");
+  }
+  {
+    OracleDb db(path);  // SQLite reads all three as before
+    EXPECT_EQ(db.query("SELECT x FROM b").at(0).at(0), "1");
+    EXPECT_EQ(db.query("SELECT x FROM n").at(0).at(0), "2");
+    EXPECT_EQ(db.query("SELECT typeof(sql) FROM sqlite_schema WHERE name = 'b'").at(0).at(0), "blob");
+  }
+  Opened opened(path);
+  const Result<std::vector<SchemaEntry>> schema = read_schema(*opened.pager);
+  ASSERT_TRUE(schema.ok()) << schema.status().to_string();
+  std::map<std::string, SchemaEntry> by_name;
+  for (const SchemaEntry& e : schema.value()) by_name[e.name] = e;
+  ASSERT_EQ(by_name.size(), 2u);
+  EXPECT_EQ(by_name.at("b").sql, "CREATE TABLE b(x)");
+  EXPECT_EQ(by_name.at("n").sql, "CREATE TABLE n(x)");  // up to the NUL
+  for (const auto& entry : by_name) EXPECT_TRUE(entry.second.irregular) << entry.first;
+  for (const char* table : {"b", "n"}) {
+    long long rows = 0;
+    ASSERT_TRUE(btree::scan_table(*opened.pager, static_cast<PageNumber>(by_name.at(table).root_page),
+                                  [&](std::int64_t, const std::string&) {
+                                    ++rows;
+                                    return Status::Ok();
+                                  })
+                    .ok());
+    EXPECT_EQ(rows, 1) << table;
+  }
+  const Result<sqlite_format::Writability> w = classify_file(*opened.pager);
+  ASSERT_TRUE(w.ok());
+  EXPECT_FALSE(w.value().writable);
+  EXPECT_NE(w.value().reason.find("irregular"), std::string::npos) << w.value().reason;
+}
 // Spec §8: schema objects outside the subset make the file read-only.
 TEST(SchemaTest, UnsupportedSchemaObjectsMakeTheFileReadOnly) {
   TempDir dir;

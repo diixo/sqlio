@@ -196,7 +196,10 @@ class MemoryFile final : public File {
     if (state_->generation != generation_) return kStaleHandle;
     if (fault) return fault->status;
     try {
-      data_->durable = data_->current;
+      // Copied aside, then swapped in: running out of memory must keep what
+      // an earlier sync made durable (vector assignment may clear first).
+      std::vector<std::uint8_t> copy(data_->current);
+      data_->durable.swap(copy);
     } catch (const std::bad_alloc&) {
       return kOutOfMemory;
     }

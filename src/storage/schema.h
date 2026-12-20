@@ -22,10 +22,15 @@ struct SchemaEntry {
   std::string table_name;
   std::int64_t root_page = 0;  // 0 for views and triggers
   std::string sql;       // empty for automatic indexes (NULL in the file)
+  // Read as SQLite reads it, but not stored as SQLite writes it: a BLOB or a
+  // number where text belongs, text with a NUL, a missing value, a root page
+  // stored as text. The file is then read-only (classify_schema).
+  bool irregular = false;
 };
 
-// Reads every row of sqlite_schema. CORRUPT if a row is not a record of the
-// five expected columns with the expected types.
+// Reads every row of sqlite_schema as SQLite does (sqlite3InitCallback reads
+// each value as a C string): CORRUPT if a row is not a record, has no root
+// page that reads as a 32-bit unsigned number, or has neither a name nor SQL.
 Result<std::vector<SchemaEntry>> read_schema(Pager& pager);
 
 // Whether sqlite-mt may write a database with this schema (spec §8). Until

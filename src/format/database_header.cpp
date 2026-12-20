@@ -51,7 +51,8 @@ Result<DatabaseHeader> parse_header(const std::uint8_t* bytes) {
   // SQLite uses only the low two bits (sqlite3InitOne); 0 means UTF-8.
   h.text_encoding = be32(bytes + 56) & 3;
   if (h.text_encoding == 0) h.text_encoding = 1;
-  if (h.schema_format > 4) return kNewerSchema;  // SQLite: "unsupported file format"
+  // SQLite keeps only the low byte (sqlite3InitOne: (u8)meta[...]).
+  if ((h.schema_format & 0xFF) > 4) return kNewerSchema;  // SQLite: "unsupported file format"
   h.user_version = be32(bytes + 60);
   h.incremental_vacuum = be32(bytes + 64);
   h.application_id = be32(bytes + 68);
@@ -111,9 +112,11 @@ Writability classify(const DatabaseHeader& h) {
   if (h.text_encoding == 2 || h.text_encoding == 3) return no("UTF-16 text encoding");
   if (h.largest_root_page != 0) return no("auto-vacuum");
   if (h.incremental_vacuum != 0) return no("incremental vacuum");
+  if (h.schema_format > 0xFF) return no("schema format with bytes above its low byte");
   // 1-4 are readable and, for rowid tables and plain indexes, writable
   // (spec §2). 0 on a database with content is read as format 1, as SQLite
-  // does; above 4 is refused by parse_header.
+  // does; above 4 is refused by parse_header. Only the low byte counts, as
+  // in SQLite (effective_schema_format).
   return Writability{};
 }
 

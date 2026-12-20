@@ -45,6 +45,12 @@ struct SequenceRow {
 };
 Result<SequenceRow> find_sequence(Pager& pager, PageNumber root, const std::string& name) {
   SequenceRow found;
+  // Names are compared as UTF-8, as read_schema gives them (a UTF-16
+  // database stores them in UTF-16).
+  const std::uint32_t encoding = pager.header().text_encoding;
+  const auto as_utf8 = [encoding](const std::string& bytes) {
+    return encoding == 2 || encoding == 3 ? sqlite_format::utf16_to_utf8(bytes, encoding == 3) : bytes;
+  };
   const Status scanned = btree::scan_table(pager, root, [&](std::int64_t rowid, const std::string& payload) {
     const Result<std::vector<sqlite_format::Value>> values = sqlite_format::decode_record(
         reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
@@ -52,7 +58,7 @@ Result<SequenceRow> find_sequence(Pager& pager, PageNumber root, const std::stri
     // As sqlite3AutoincrementBegin: the first row whose name equals the
     // table's, compared as bytes.
     if (!found.rowid.has_value() && values.value().size() >= 2 &&
-        values.value()[0].type == sqlite_format::Value::Type::kText && values.value()[0].bytes == name &&
+        values.value()[0].type == sqlite_format::Value::Type::kText && as_utf8(values.value()[0].bytes) == name &&
         values.value()[1].type == sqlite_format::Value::Type::kInteger) {
       found.rowid = rowid;
       found.seq = values.value()[1].integer;

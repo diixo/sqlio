@@ -130,11 +130,29 @@ std::string first_text(sqlite3* db, const std::string& sql) {
   return std::string("error: ") + sqlite3_errmsg(db);
 }
 
+// SQLite's affinity of a declared type (sqlite3AffinityType): INT, then
+// CHAR/CLOB/TEXT, then BLOB or nothing, then REAL/FLOA/DOUB, else NUMERIC.
+bool is_real_affinity(const std::string& declared) {
+  const std::string type = upper(declared);
+  if (type.find("INT") != std::string::npos) return false;
+  if (type.find("CHAR") != std::string::npos || type.find("CLOB") != std::string::npos ||
+      type.find("TEXT") != std::string::npos) {
+    return false;
+  }
+  if (type.find("BLOB") != std::string::npos || type.empty()) return false;
+  return type.find("REAL") != std::string::npos || type.find("FLOA") != std::string::npos ||
+         type.find("DOUB") != std::string::npos;
+}
+
 TableReading read_sqlite_table(sqlite3* db, const std::string& name) {
   TableReading table;
-  // Column names (to pick a rowid alias no column shadows) and generated
-  // columns (hidden 2 or 3: not stored, or stored elsewhere than declared).
+  // The columns SELECT * returns (hidden 0, 2 and 3), whether a VIRTUAL
+  // generated column moves the stored values (hidden 2), the INTEGER
+  // PRIMARY KEY and the REAL columns; and the names, to pick a rowid alias
+  // no column shadows.
   std::set<std::string> columns;
+  int primary_keys = 0;
+  int integer_key = -1;
   {
     Statement info(db, "PRAGMA table_xinfo(" + quoted(name) + ")");
     if (info.get() == nullptr) {
@@ -142,16 +160,31 @@ TableReading read_sqlite_table(sqlite3* db, const std::string& name) {
       return table;
     }
     int rc;
+    int position = 0;
     while ((rc = sqlite3_step(info.get())) == SQLITE_ROW) {
       const auto* column = reinterpret_cast<const char*>(sqlite3_column_text(info.get(), 1));
+      const auto* type = reinterpret_cast<const char*>(sqlite3_column_text(info.get(), 2));
+      const int pk = sqlite3_column_int(info.get(), 5);
+      const int hidden = sqlite3_column_int(info.get(), 6);
       columns.insert(upper(column != nullptr ? column : ""));
-      if (sqlite3_column_int(info.get(), 6) >= 2) table.values_comparable = false;
+      if (hidden == 1) continue;  // a hidden column of a virtual table: not returned
+      if (hidden == 2) table.values_comparable = false;
+      if (pk > 0) {
+        ++primary_keys;
+        if (upper(type != nullptr ? type : "") == "INTEGER") integer_key = position;
+      }
+      table.real_affinity.push_back(is_real_affinity(type != nullptr ? type : ""));
+      ++position;
     }
     if (rc != SQLITE_DONE) {
       table.error = sqlite3_errmsg(db);
       return table;
     }
   }
+  // A single INTEGER PRIMARY KEY column is the rowid (the DESC quirk, where
+  // it is not, stores the value, which then reads back as stored).
+  if (primary_keys == 1) table.integer_primary_key = integer_key;
+  table.clean = first_text(db, "PRAGMA integrity_check(" + quoted(name) + ")") == "ok";
   std::string alias;
   for (const char* candidate : {"rowid", "_rowid_", "oid"}) {
     if (columns.count(upper(candidate)) == 0) {
@@ -163,7 +196,8 @@ TableReading read_sqlite_table(sqlite3* db, const std::string& name) {
     table.error = "no rowid alias";  // every alias is a column name
     return table;
   }
-  Statement rows(db, "SELECT " + alias + ", * FROM " + quoted(name));
+  // NOT INDEXED: the table's own b-tree, never a covering index.
+  Statement rows(db, "SELECT " + alias + ", * FROM " + quoted(name) + " NOT INDEXED");
   if (rows.get() == nullptr) {
     table.error = rows.error();
     return table;
@@ -179,7 +213,6 @@ TableReading read_sqlite_table(sqlite3* db, const std::string& name) {
   if (rc != SQLITE_DONE) table.error = sqlite3_errmsg(db);
   return table;
 }
-
 // --- sqlite-mt ------------------------------------------------------------------------
 
 TableReading read_our_table(Pager& pager, PageNumber root) {
@@ -198,25 +231,25 @@ TableReading read_our_table(Pager& pager, PageNumber root) {
 
 // --- Comparison -----------------------------------------------------------------------
 
-bool same_value(const Value& stored, const Value& read, std::int64_t rowid) {
-  if (stored.type == read.type) {
-    switch (stored.type) {
-      case Value::Type::kNull: return true;
-      case Value::Type::kInteger: return stored.integer == read.integer;
-      case Value::Type::kReal: return stored.real == read.real;
-      case Value::Type::kText:
-      case Value::Type::kBlob: return stored.bytes == read.bytes;
-    }
+// stored as SQLite returns it in column c: the INTEGER PRIMARY KEY
+// reads as the rowid whatever is stored (usually NULL), and a REAL column
+// reads a stored integer as a real; otherwise as stored.
+bool same_value(const Value& stored, const Value& read, std::int64_t rowid, bool integer_primary_key,
+                bool real_affinity) {
+  if (integer_primary_key) return read.type == Value::Type::kInteger && read.integer == rowid;
+  if (real_affinity && stored.type == Value::Type::kInteger) {
+    return read.type == Value::Type::kReal && static_cast<double>(stored.integer) == read.real;
   }
-  // An INTEGER PRIMARY KEY is stored as NULL and reads as the rowid.
-  if (stored.type == Value::Type::kNull && read.type == Value::Type::kInteger && read.integer == rowid) return true;
-  // A REAL column reads a stored integer as a real.
-  if (stored.type == Value::Type::kInteger && read.type == Value::Type::kReal) {
-    return static_cast<double>(stored.integer) == read.real;
+  if (stored.type != read.type) return false;
+  switch (stored.type) {
+    case Value::Type::kNull: return true;
+    case Value::Type::kInteger: return stored.integer == read.integer;
+    case Value::Type::kReal: return stored.real == read.real;
+    case Value::Type::kText:
+    case Value::Type::kBlob: return stored.bytes == read.bytes;
   }
   return false;
 }
-
 std::string describe(const Value& v) {
   switch (v.type) {
     case Value::Type::kNull: return "NULL";
@@ -244,7 +277,9 @@ std::string compare_rows(const TableReading& sqlite, const TableReading& ours, b
     // Columns added later read their default, and values stored beyond the
     // declared columns are not read: compare what both have.
     for (std::size_t c = 0; c < std::min(stored.size(), read.size()); ++c) {
-      if (!same_value(stored[c], read[c], ours.rowids[r])) {
+      const bool key = static_cast<int>(c) == sqlite.integer_primary_key;
+      const bool real = c < sqlite.real_affinity.size() && sqlite.real_affinity[c];
+      if (!same_value(stored[c], read[c], ours.rowids[r], key, real)) {
         return "rowid " + std::to_string(ours.rowids[r]) + " column " + std::to_string(c) + ": SQLite " +
                describe(read[c]) + ", ours " + describe(stored[c]);
       }
@@ -352,39 +387,62 @@ Reading read_with_sqlite_mt(const std::vector<std::uint8_t>& image) {
 
 Comparison compare(const Reading& sqlite, const Reading& ours) {
   const bool sqlite_opened = sqlite.open_error.empty();
-  const bool clean = sqlite_opened && sqlite.integrity == "ok";
   if (!sqlite_opened) {
     if (ours.open_error.empty()) return {kWeOpenWhatSqliteRefuses, "SQLite: " + sqlite.open_error};
     return {kBothRefuse, "SQLite: " + sqlite.open_error + "; ours: " + ours.open_error};
   }
-  if (!ours.open_error.empty()) {
-    if (!clean) return {kCorruptForBoth, "ours: " + ours.open_error};
-    if (ours.open_error.rfind("UNSUPPORTED", 0) == 0) return {"unsupported", ours.open_error};
-    return {kWeRefuse, ours.open_error};
+  const bool interrupted = sqlite.integrity.find("interrupted") != std::string::npos;
+  const bool clean = sqlite.integrity == "ok";
+  // A table SQLite reads to the end and checks clean on its own: we must
+  // read it too, also in a file damaged elsewhere.
+  std::string clean_table;
+  for (const auto& entry : sqlite.tables) {
+    if (entry.second.error.empty() && entry.second.clean) {
+      clean_table = entry.first;
+      break;
+    }
   }
+  if (!ours.open_error.empty()) {
+    if (clean) {
+      if (ours.open_error.rfind("UNSUPPORTED", 0) == 0) return {kUnsupported, ours.open_error};
+      return {kWeRefuse, ours.open_error};
+    }
+    if (!clean_table.empty()) {
+      const bool corrupt = ours.open_error.rfind("CORRUPT", 0) == 0;
+      return {corrupt ? kStricterOnDamage : kWeFailCleanTable, "ours: " + ours.open_error + "; SQLite reads table " + clean_table};
+    }
+    if (interrupted) return {kSqliteBudget, "ours: " + ours.open_error};
+    return {kCorruptForBoth, "ours: " + ours.open_error};
+  }
+  bool cut_off = interrupted;
   for (const auto& entry : sqlite.tables) {
     const std::string& name = entry.first;
     const TableReading& s = entry.second;
+    if (s.error.find("interrupted") != std::string::npos) cut_off = true;
     const auto it = ours.tables.find(name);
+    const bool must_read = s.error.empty() && (clean || s.clean);
     if (it == ours.tables.end()) {
-      if (clean) return {kWeFailTable, "table " + name + " missing in ours"};
+      if (must_read) return {clean ? kWeFailTable : kWeFailCleanTable, "table " + name + " missing in ours"};
       continue;
     }
     const TableReading& o = it->second;
     if (!s.error.empty()) continue;  // SQLite could not read it either
     if (!o.error.empty()) {
-      if (clean) return {kWeFailTable, "table " + name + ": " + o.error};
+      if (must_read && !clean && o.error.rfind("CORRUPT", 0) == 0) return {kStricterOnDamage, "table " + name + ": " + o.error};
+      if (must_read) return {clean ? kWeFailTable : kWeFailCleanTable, "table " + name + ": " + o.error};
       continue;
     }
     const std::string differs = compare_rows(s, o, sqlite.utf8 && s.values_comparable);
     if (!differs.empty()) return {kRowsDiffer, "table " + name + ": " + differs};
   }
-  return {clean ? kSame : kCorruptForBoth, clean ? "" : "SQLite: " + sqlite.integrity.substr(0, 120)};
+  if (clean) return {kSame, ""};
+  if (cut_off) return {kSqliteBudget, "SQLite's check or a scan was cut off"};
+  return {kCorruptForBoth, "SQLite: " + sqlite.integrity.substr(0, 120)};
 }
 
 bool is_failure(const std::string& category) {
-  return category == kWeRefuse || category == kWeFailTable || category == kRowsDiffer;
+  return category == kWeRefuse || category == kWeFailTable || category == kRowsDiffer || category == kWeFailCleanTable ||
+         category == kUnsupported;
 }
-
 }  // namespace conformance
 }  // namespace sqlite_mt

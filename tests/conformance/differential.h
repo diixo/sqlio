@@ -31,7 +31,11 @@ struct TableReading {
   std::string error;  // empty: read to the end
   std::vector<std::int64_t> rowids;
   std::vector<std::vector<sqlite_format::Value>> values;  // per row
-  bool values_comparable = true;  // false: compare rowids only
+  // SQLite's side only:
+  bool values_comparable = true;      // false: compare rowids only (VIRTUAL generated columns)
+  bool clean = true;                  // integrity_check of this table alone said "ok"
+  int integer_primary_key = -1;       // the column that reads as the rowid, if any
+  std::vector<bool> real_affinity;    // per column: stored integers read as reals
 };
 
 struct Reading {
@@ -60,6 +64,15 @@ inline constexpr const char* kCorruptForBoth = "corrupt";      // SQLite finds i
 inline constexpr const char* kWeRefuse = "we-refuse";           // SQLite reads it cleanly, we do not open it
 inline constexpr const char* kWeFailTable = "we-fail-table";    // SQLite reads a table cleanly, we fail on it
 inline constexpr const char* kRowsDiffer = "rows-differ";       // both read a table, with different rows
+inline constexpr const char* kWeFailCleanTable = "we-fail-clean-table";  // in a damaged file, SQLite reads a
+                                                                          // table it checks clean, we do not
+inline constexpr const char* kUnsupported = "unsupported";      // SQLite reads it cleanly, we refuse it as unsupported
+inline constexpr const char* kSqliteBudget = "sqlite-budget";   // informational: SQLite's check or scan was cut off
+// Informational, by design: in a file SQLite's integrity_check rejects, we
+// refuse with CORRUPT what SQLite still reads (our page checks of M3-8c and
+// whole-record decoding are stricter than SQLite's lazy reading). Never
+// different data: rows that both read are still compared.
+inline constexpr const char* kStricterOnDamage = "stricter-on-damage";
 inline constexpr const char* kWeOpenWhatSqliteRefuses = "we-open-refused";  // informational
 
 Comparison compare(const Reading& sqlite, const Reading& ours);

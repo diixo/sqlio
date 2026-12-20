@@ -2,10 +2,12 @@
 #define SQLITE_MT_TESTS_CONFORMANCE_CORPUS_H
 
 // SQLite's database files from its source tree (ADR-0009, roadmap M3-15):
-// - the database images in test/fuzzdata*.db (table db(dbid, dbcontent)),
-//   historical finds of AFL, OSS-Fuzz and dbsqlfuzz that fuzzcheck reruns;
-// - the hex dumps of damaged databases in test/*.test (the dbtotxt format
-//   SQLite's `sqlite3 db -hexdb` reads).
+// - every row of the db table in test/fuzzdata*.db (dbid, dbcontent):
+//   database files from fuzzing (AFL, OSS-Fuzz) that fuzzcheck reruns, also
+//   those whose header the fuzzers changed (dbsqlfuzz's inputs are SQL text
+//   in the xsql tables, not read here);
+// - the hex dumps of damaged databases in test/*.test and test/*.sql (the
+//   dbtotxt format, decoded as SQLite's decode_hexdb decodes it).
 // And the manifest of differences with reasons.
 
 #include <cstdint>

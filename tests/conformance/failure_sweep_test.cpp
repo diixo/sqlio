@@ -83,6 +83,15 @@ class AllocationFailure {
   bool reached() const { return allocations >= fail_at; }
 };
 
+// MSVC's iterator debugging allocates in constructors declared noexcept (an
+// empty std::string): failing those allocations terminates, so the
+// allocation sweeps run only without it (Release, RelWithDebInfo).
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+constexpr bool kIteratorDebugging = true;
+#else
+constexpr bool kIteratorDebugging = false;
+#endif
+
 const char* const kPath = "/db/test.db";  // where test_support::copy_out looks
 
 std::string record(const std::string& b) { return sqlite_format::encode_record({Value::null(), Value::of_text(b)}); }
@@ -100,8 +109,15 @@ std::unique_ptr<Database> open_or_throw(MemoryVfs& vfs, StorageOptions options =
   return std::move(db).value();
 }
 
-// Commits rows [first, last] of t, one commit per `per_commit` rows.
-Status commit_rows(Database& db, std::int64_t first, std::int64_t last, std::int64_t per_commit) {
+// Commits rows [first, last] of t, one commit per per_commit rows; counts
+// the commits started and those acknowledged (also when a later one fails
+// or throws).
+struct Commits {
+  int attempted = 0;
+  int acknowledged = 0;
+};
+Status commit_rows(Database& db, std::int64_t first, std::int64_t last, std::int64_t per_commit,
+                   Commits* commits = nullptr) {
   Result<VersionedTable*> t = db.table("t");
   if (!t.ok()) return t.status();
   for (std::int64_t start = first; start <= last; start += per_commit) {
@@ -109,13 +125,17 @@ Status commit_rows(Database& db, std::int64_t first, std::int64_t last, std::int
     for (std::int64_t i = start; i <= std::min(last, start + per_commit - 1); ++i) {
       txn->put(*t.value(), encode_rowid(i), record("row " + std::to_string(i)));
     }
+    if (commits != nullptr) ++commits->attempted;
     const Status committed = db.manager().commit(*txn);
     if (!committed.ok()) return committed;
+    if (commits != nullptr) ++commits->acknowledged;
   }
   return Status::Ok();
 }
 
-long long count_rows(Database& db) {
+// The rows of t, which must be exactly 1..n with the values commit_rows
+// wrote (so whole commits, not just their number); returns n.
+long long checked_rows(Database& db) {
   Result<VersionedTable*> t = db.table("t");
   if (!t.ok()) throw std::runtime_error("table: " + t.status().to_string());
   auto txn = db.manager().begin();
@@ -124,7 +144,12 @@ long long count_rows(Database& db) {
   for (;;) {
     const Result<VersionedTable::ScanBatch> batch = txn->scan(*t.value(), range, 500);
     if (!batch.ok()) throw std::runtime_error("scan: " + batch.status().to_string());
-    rows += static_cast<long long>(batch.value().rows.size());
+    for (const auto& row : batch.value().rows) {
+      ++rows;
+      if (row.key != encode_rowid(rows) || row.value != record("row " + std::to_string(rows))) {
+        throw std::runtime_error("row " + std::to_string(rows) + " is not the one written");
+      }
+    }
     if (!batch.value().more) break;
     range = range.resume_after(batch.value().resume_key);
   }
@@ -140,29 +165,33 @@ void make_base(MemoryVfs& vfs, std::int64_t base_rows) {
   test_support::require_ok(db->close(), "close");
 }
 
-// After a failure and a crash: our engine reopens the database, counts its
-// rows and closes it; SQLite then checks the closed file.
+// After a failure and a crash: our engine reopens the database, checks its
+// rows and closes it; SQLite then checks the closed file and the same rows.
 long long recover_and_check(MemoryVfs& vfs, const TempDir& dir, const std::string& what) {
   vfs.crash(CrashMode::kLoseUnsynced);
   long long rows = -1;
   {
     auto db = open_or_throw(vfs);
-    rows = count_rows(*db);
+    rows = checked_rows(*db);
     test_support::require_ok(db->close(), "close after recovery");
   }
   const std::string copy = dir.file("check.db");
   test_support::copy_out(vfs, copy);
   OracleDb sqlite(copy);
   EXPECT_EQ(sqlite.integrity_check(), "ok") << what;
-  EXPECT_EQ(sqlite.query("SELECT count(*) FROM t").at(0).at(0), std::to_string(rows)) << what;
+  const auto summary = sqlite.query("SELECT count(*), coalesce(min(a), 0), coalesce(max(a), 0), "
+                                    "coalesce(sum(b = 'row ' || a), 0) FROM t").at(0);
+  const std::string n = std::to_string(rows);
+  EXPECT_EQ(summary, (std::vector<std::string>{n, rows > 0 ? "1" : "0", n, n})) << what;
   return rows;
 }
 
 // Out of memory at every allocation of opening the database, committing ten
-// more rows in two commits and closing: each outcome leaves 10, 15 or 20
-// rows (whole commits), 20 if every step reported success; SQLite accepts
-// the file.
+// more rows in two commits and closing: the database afterwards holds the
+// ten old rows and whole commits only, at least every acknowledged one and
+// at most every one started; SQLite accepts the file.
 TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfACommit) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
   TempDir dir;
   std::uint64_t n = 1;
   int failed = 0;
@@ -172,12 +201,13 @@ TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfACommit) {
     make_base(vfs, 10);
     bool all_ok = false;
     bool reached = false;
+    Commits commits;
     {
       AllocationFailure failure(n);
       try {
         Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, StorageOptions());
         if (db.ok()) {
-          const Status committed = commit_rows(*db.value(), 11, 20, 5);
+          const Status committed = commit_rows(*db.value(), 11, 20, 5, &commits);
           const Status closed = db.value()->close();
           all_ok = committed.ok() && closed.ok();
         }
@@ -191,18 +221,19 @@ TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfACommit) {
     }
     ++failed;
     const long long rows = recover_and_check(vfs, dir, "allocation " + std::to_string(n));
-    EXPECT_TRUE(rows == 10 || rows == 15 || rows == 20) << rows << " rows";
-    if (all_ok) EXPECT_EQ(rows, 20) << "every step succeeded";
+    EXPECT_EQ((rows - 10) % 5, 0) << rows << " rows: not whole commits";
+    EXPECT_GE(rows, 10 + 5 * commits.acknowledged) << "an acknowledged commit was lost";
+    EXPECT_LE(rows, 10 + 5 * commits.attempted) << "rows that were never committed";
     if (::testing::Test::HasFailure()) break;
   }
   std::cout << "[ sweep ] " << failed << " allocations failed one at a time (open, two commits, close)\n";
   EXPECT_GT(failed, 50);
 }
-
 // Out of memory at every allocation of a recovery (a WAL with commits after
 // a crash): the recovery fails or succeeds, and the next one keeps every
 // acknowledged commit.
 TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfARecovery) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
   TempDir dir;
   int failed = 0;
   for (std::uint64_t n = 1;; ++n) {
@@ -219,7 +250,7 @@ TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfARecovery) {
       AllocationFailure failure(n);
       try {
         Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, StorageOptions());
-        if (db.ok()) (void)count_rows(*db.value());
+        if (db.ok()) (void)checked_rows(*db.value());
       } catch (const std::exception&) {  // std::bad_alloc, or a helper's error from it
       }
       reached = failure.reached();
@@ -256,7 +287,7 @@ TEST(FailureSweepTest, AnIoErrorDuringRecoveryThenACrashLosesNothing) {
         Result<std::unique_ptr<Database>> db = Database::open(vfs, kPath, StorageOptions());
         if (db.ok()) {
           try {
-            (void)count_rows(*db.value());
+            (void)checked_rows(*db.value());
           } catch (const std::exception&) {  // the injected error, reported as an exception by the helper
           }
           (void)db.value()->close();
