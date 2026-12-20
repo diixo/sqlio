@@ -37,3 +37,4 @@ The specification asks for a simple correct ordered key-value engine first, then
 
 - M8 (multi-process): an in-memory version store cannot serve snapshots of other processes. Before freezing the M3 format, check that it does not rule out a shared or on-disk version store later (spec §5.5).
 - Measurements show version-store memory or GC cost dominating under realistic long readers.
+- An LSM tree instead of B-trees (as SQLite4 tried, and dropped): only if the M7 benchmarks show that writing the base b-trees limits throughput. Even then, first try what keeps SQLite format 3 (ADR-0007), such as writing bases in batches less often than commits or at checkpoints; an LSM file would no longer open in SQLite. (Owner, 2026-12-20.)
