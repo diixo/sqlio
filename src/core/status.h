@@ -28,9 +28,10 @@ enum class StatusCode : std::uint8_t {
   kMisuse = 12,               // API used incorrectly by the caller
   kNoMemory = 13,             // allocation failed
   kNotFound = 14,             // file or object does not exist
+  kError = 15,                // SQL error: syntax, unknown name, function error (ADR-0008)
 };
 
-inline constexpr int kStatusCodeCount = 15;
+inline constexpr int kStatusCodeCount = 16;
 
 // Upper-case name such as "CONFLICT"; "UNKNOWN" for values outside the enum.
 const char* status_code_name(StatusCode code) noexcept;

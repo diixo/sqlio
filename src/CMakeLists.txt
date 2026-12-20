@@ -23,6 +23,7 @@ add_library(sqlite_mt
   format/database_header.cpp
   format/sqlite_codec.cpp
   scheduler/thread_pool.cpp
+  sql/functions.cpp
   sql/number.cpp
   sql/value.cpp
   storage/versioned_table.cpp

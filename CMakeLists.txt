@@ -53,5 +53,6 @@ if(SQLITE_MT_BUILD_TESTS)
 endif()
 
 if(SQLITE_MT_BUILD_FUZZERS)
+  include(SqliteOracle)  # the differential fuzz targets compare with SQLite
   add_subdirectory(tests/fuzz)
 endif()
