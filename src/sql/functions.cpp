@@ -72,69 +72,99 @@ Byte to_lower(Byte c) { return c >= 'A' && c <= 'Z' ? static_cast<Byte>(c - 'A' 
 
 // --- LIKE (patternCompare) --------------------------------------------------------------
 
-enum Match { kMatch = 0, kNoMatch = 1, kNoWildcardMatch = 2 };
-
 struct CompareInfo {
   std::uint32_t match_all;  // '%', or 0 when it is the escape
   std::uint32_t match_one;  // '_', or 0 when it is the escape
 };
 
-int pattern_compare(const Byte* pattern, const Byte* string, const CompareInfo& info, std::uint32_t match_other) {
+// patternCompare without its recursion. SQLite recurses at each '%' into
+// every candidate position, but a call that reaches a further '%' returns
+// only SQLITE_MATCH or SQLITE_NOWILDCARDMATCH, and both end every call
+// above it. So only the latest '%' ever tries another candidate: keeping
+// its search state replaces the recursion, with the same result and
+// without one stack frame per '%' (a pattern of "%a" to the length limit
+// overflows a 1 MiB stack in SQLite's recursive form).
+bool pattern_matches(const Byte* pattern, const Byte* string, const CompareInfo& info, std::uint32_t match_other) {
   const std::uint32_t match_one = info.match_one;
   const std::uint32_t match_all = info.match_all;
-  const Byte* escaped = nullptr;  // one past the last escaped pattern character
-  std::uint32_t c = 0;
-  std::uint32_t c2 = 0;
-  while ((c = utf8_read_fast(pattern)) != 0) {
-    if (c == match_all) {
-      // Skip further '%', and one input character for each '_' among them.
-      while ((c = utf8_read_fast(pattern)) == match_all || (c == match_one && match_one != 0)) {
-        if (c == match_one && utf8_read(string) == 0) return kNoWildcardMatch;
+  // The candidate search of the latest '%'.
+  bool searching = false;
+  std::uint32_t first = 0;         // the pattern character after the '%'s
+  const Byte* after = nullptr;     // the pattern after `first`
+  const Byte* resume = nullptr;    // where the search for `first` goes on
+  char stop[3] = {0, 0, 0};        // `first` in both cases, when it is ASCII
+  Byte nx = 0;                     // the next pattern byte in both cases, or 0
+  Byte ny = 0;
+  const Byte* p = pattern;
+  const Byte* s = string;
+  for (;;) {
+    // Match from p and s until the pattern ends, it fails, or a '%' starts
+    // a new search.
+    const Byte* escaped = nullptr;  // one past the last escaped pattern character
+    for (;;) {
+      std::uint32_t c = utf8_read_fast(p);
+      if (c == 0) {
+        if (*s == 0) return true;
+        break;  // SQLITE_NOMATCH
       }
-      if (c == 0) return kMatch;
+      if (c == match_all) {
+        // Skip further '%', and one input character for each '_' among them.
+        while ((c = utf8_read_fast(p)) == match_all || (c == match_one && match_one != 0)) {
+          if (c == match_one && utf8_read(s) == 0) return false;  // SQLITE_NOWILDCARDMATCH
+        }
+        if (c == 0) return true;
+        if (c == match_other) {
+          c = utf8_read(p);
+          if (c == 0) return false;
+        }
+        searching = true;
+        first = c;
+        after = p;
+        resume = s;
+        if (c < 0x80) {
+          // Candidates start with c in either case; the character after
+          // them is checked inline when it is ordinary.
+          stop[0] = static_cast<char>(to_upper(static_cast<Byte>(c)));
+          stop[1] = static_cast<char>(to_lower(static_cast<Byte>(c)));
+          nx = after[0];
+          ny = nx;
+          if (nx >= 0x80 || nx == match_all || nx == match_one || nx == match_other) nx = 0;
+          nx = to_upper(nx);
+          ny = to_lower(ny);
+        }
+        break;
+      }
       if (c == match_other) {
-        c = utf8_read(pattern);
-        if (c == 0) return kNoWildcardMatch;
+        c = utf8_read(p);
+        if (c == 0) break;  // SQLITE_NOMATCH
+        escaped = p;
       }
-      if (c < 0x80) {
-        // Candidate positions start with c in either case; the character
-        // after them is checked inline when it is ordinary.
-        Byte nx = pattern[0];
-        Byte ny = nx;
-        if (nx >= 0x80 || nx == match_all || nx == match_one || nx == match_other) nx = 0;
-        char stop[3] = {static_cast<char>(to_upper(static_cast<Byte>(c))),
-                        static_cast<char>(to_lower(static_cast<Byte>(c))), 0};
-        nx = to_upper(nx);
-        ny = to_lower(ny);
-        for (;;) {
-          string += std::strcspn(reinterpret_cast<const char*>(string), stop);
-          if (string[0] == 0) break;
-          ++string;
-          if (nx != 0 && string[0] != nx && string[0] != ny) continue;
-          const int match = pattern_compare(pattern, string, info, match_other);
-          if (match != kNoMatch) return match;
-        }
-      } else {
-        while ((c2 = utf8_read_fast(string)) != 0) {
-          if (c2 != c) continue;
-          const int match = pattern_compare(pattern, string, info, match_other);
-          if (match != kNoMatch) return match;
-        }
+      const std::uint32_t c2 = utf8_read_fast(s);
+      if (c == c2) continue;
+      if (c < 0x80 && c2 < 0x80 && to_lower(static_cast<Byte>(c)) == to_lower(static_cast<Byte>(c2))) continue;
+      if (c == match_one && p != escaped && c2 != 0) continue;
+      break;  // SQLITE_NOMATCH
+    }
+    // SQLITE_NOMATCH, or a new search: the next candidate of the latest '%'.
+    if (!searching) return false;
+    if (first < 0x80) {
+      for (;;) {
+        resume += std::strcspn(reinterpret_cast<const char*>(resume), stop);
+        if (resume[0] == 0) return false;  // SQLITE_NOWILDCARDMATCH
+        ++resume;
+        if (nx != 0 && resume[0] != nx && resume[0] != ny) continue;
+        break;
       }
-      return kNoWildcardMatch;
+    } else {
+      for (;;) {
+        const std::uint32_t c2 = utf8_read_fast(resume);
+        if (c2 == 0) return false;  // SQLITE_NOWILDCARDMATCH
+        if (c2 == first) break;
+      }
     }
-    if (c == match_other) {
-      c = utf8_read(pattern);
-      if (c == 0) return kNoMatch;
-      escaped = pattern;
-    }
-    c2 = utf8_read_fast(string);
-    if (c == c2) continue;
-    if (c < 0x80 && c2 < 0x80 && to_lower(static_cast<Byte>(c)) == to_lower(static_cast<Byte>(c2))) continue;
-    if (c == match_one && pattern != escaped && c2 != 0) continue;
-    return kNoMatch;
+    p = after;
+    s = resume;
   }
-  return *string == 0 ? kMatch : kNoMatch;
 }
 
 // The byte count sqlite3_value_bytes gives: a number's text, 0 for NULL.
@@ -167,7 +197,7 @@ Result<Value> like_impl(const Value& string, const Value& pattern, const Value* 
   if (pattern.type == Type::kNull || string.type == Type::kNull) return Value::null();
   const std::string p = to_text(pattern);
   const std::string s = to_text(string);
-  return Value::of_integer(pattern_compare(bytes_of(p), bytes_of(s), info, escape_char) == kMatch ? 1 : 0);
+  return Value::of_integer(pattern_matches(bytes_of(p), bytes_of(s), info, escape_char) ? 1 : 0);
 }
 
 // "%#!.*f" (etFLOAT with the '#' and '!' flags) for a finite r and

@@ -59,6 +59,8 @@ TEST(SqlValueTest, TypeNamesGiveSqlitesAffinity) {
     if (rng() % 4 == 0) name += "(" + std::to_string(rng() % 100) + ")";
     names.push_back(name);
   }
+  const std::size_t listed = 28;  // the names above, all valid type names
+  std::size_t compared = 0;
   for (const std::string& name : names) {
     // Words run together form one identifier; a name SQLite cannot parse
     // as a type is skipped.
@@ -69,7 +71,9 @@ TEST(SqlValueTest, TypeNamesGiveSqlitesAffinity) {
       continue;
     }
     EXPECT_EQ(affinity_of_type(name), theirs) << name;
+    ++compared;
   }
+  EXPECT_GE(compared, listed + 1000) << "too few type names compared";
 }
 
 // --- Conversion on store -------------------------------------------------------------------
@@ -146,7 +150,8 @@ TEST(SqlValueTest, ComparisonsWithColumnAffinityAreSqlites) {
   sqlite3_stmt* put_u = db.prepare("INSERT OR REPLACE INTO u(rowid, i, r, n, x, b) VALUES (1, ?1, ?1, ?1, ?1, ?1)");
   std::string sql = "SELECT ";
   for (const ColumnKind& c : kColumns) {
-    sql += std::string("t.") + c.name + " = ?1, t." + c.name + " < ?1, ?1 <= t." + c.name + ", ";
+    sql += std::string("t.") + c.name + " = ?1, t." + c.name + " < ?1, ?1 <= t." + c.name + ", t." + c.name +
+           " = ?1 COLLATE NOCASE, ?1 IS t." + c.name + ", ";
   }
   for (const ColumnKind& c : kColumns) {
     for (const ColumnKind& d : kColumns) sql += std::string("t.") + c.name + " = u." + d.name + ", t." + c.name + " > u." + d.name + ", ";
@@ -171,6 +176,11 @@ TEST(SqlValueTest, ComparisonsWithColumnAffinityAreSqlites) {
       ++k;
       EXPECT_SAME(compare(CompareOp::kLe, b, ca, comparison_affinity(Affinity::kNone, c.affinity), Collation::kBinary),
                   r[k], what + " ? <= t." + c.name);
+      ++k;
+      EXPECT_SAME(compare(CompareOp::kEq, ca, b, aff, Collation::kNocase), r[k], what + " t." + c.name + " = ? NOCASE");
+      ++k;
+      EXPECT_SAME(Value::of_integer(is_same(b, ca, comparison_affinity(Affinity::kNone, c.affinity), Collation::kBinary)),
+                  r[k], what + " ? IS t." + c.name);
       ++k;
     }
     for (const ColumnKind& c : kColumns) {

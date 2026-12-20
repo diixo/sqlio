@@ -74,7 +74,7 @@ bool multiply_int64(std::int64_t* a, std::int64_t b) noexcept {
 
 // sqlite3VdbeIntegerAffinity on a REAL: an INTEGER if the REAL is exactly
 // one, other than the largest and (from text) the smallest, and not -0.0.
-void integer_affinity(Value* v, bool from_text) noexcept {
+void integer_affinity(Value* v, bool from_text) {
   const double r = v->real;
   const std::int64_t ix = real_to_i64(r);
   if (r == static_cast<double>(ix) && ix < kLargest && (!from_text || ix > kSmallest) &&

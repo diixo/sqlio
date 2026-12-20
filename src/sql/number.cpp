@@ -433,7 +433,7 @@ IntParse text_to_int64(std::string_view text, std::int64_t* value) noexcept {
   return negative ? rc : IntParse::kPlus2Pow63;
 }
 
-FpDecode fp_decode(double r, int i_round, int mx_round) noexcept {
+FpDecode fp_decode(double r, int i_round, int mx_round) {
   FpDecode out;
   if (r < 0.0) {
     out.sign = '-';

@@ -70,7 +70,7 @@ struct FpDecode {
   int decimal_point = 0; // position of the decimal point relative to digits
   std::string digits;    // n digits, no trailing zeros
 };
-FpDecode fp_decode(double r, int i_round, int mx_round) noexcept;
+FpDecode fp_decode(double r, int i_round, int mx_round);
 
 // --- REAL to text ("%!.17g") --------------------------------------------------------
 

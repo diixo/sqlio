@@ -225,7 +225,8 @@ class RandomValues {
                                            "9223372036854775807",   "9223372036854775808",  "-9223372036854775808",
                                            "-9223372036854775809",  "18446744073709551616", "9223372036854775807.0",
                                            "-9223372036854775808.0", "-9223372036854775900.0", "2251799813685248.0",
-                                           "4503599627370497", "1e18", "abc12", "12 34", "0.0", "1e-5", "TRUE"};
+                                           "4503599627370497", "1e18", "abc12", "12 34", "0.0", "1e-5", "TRUE",
+                                           "\v12\f", "\r-3.5\r", "12\xC3\xA9", "\xA0" "5", "7\xFF", "\xC2\xA0" "1"};
     switch (rng_() % 6) {
       case 0: return kSpecial[rng_() % (sizeof kSpecial / sizeof kSpecial[0])];
       case 1: return int64_to_text(integer());
@@ -242,12 +243,13 @@ class RandomValues {
  private:
   // [spaces][sign][digits][.digits][e[sign]digits][spaces][junk]
   std::string composed() {
+    static const char* const kSpaces[] = {" ", "\t ", "  \n", "\v", "\f", "\r", "\r\n "};
     std::string s;
     const auto digits = [&](unsigned max) {
       const unsigned n = static_cast<unsigned>(rng_() % (max + 1));
       for (unsigned i = 0; i < n; ++i) s += static_cast<char>('0' + rng_() % 10);
     };
-    if (rng_() % 4 == 0) s += rng_() % 2 ? " " : "\t ";
+    if (rng_() % 4 == 0) s += kSpaces[rng_() % (sizeof kSpaces / sizeof kSpaces[0])];
     if (rng_() % 3 == 0) s += rng_() % 2 ? '-' : '+';
     digits(rng_() % 3 == 0 ? 25 : 6);
     if (rng_() % 2 == 0) {
@@ -259,8 +261,8 @@ class RandomValues {
       if (rng_() % 2) s += rng_() % 2 ? '-' : '+';
       digits(3);
     }
-    if (rng_() % 4 == 0) s += rng_() % 2 ? " " : "  \n";
-    if (rng_() % 6 == 0) s += rng_() % 2 ? "x" : " 7";
+    if (rng_() % 4 == 0) s += kSpaces[rng_() % (sizeof kSpaces / sizeof kSpaces[0])];
+    if (rng_() % 6 == 0) s += rng_() % 2 ? "x" : (rng_() % 2 ? " 7" : "\x85");
     return s;
   }
 

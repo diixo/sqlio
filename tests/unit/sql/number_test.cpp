@@ -132,8 +132,10 @@ TEST(SqlNumberTest, RealsRenderAsSqliteRendersThem) {
         } while (std::isnan(v));
         break;
       case 1:  // decimal-looking values: k / 10^m
-        v = static_cast<double>(static_cast<std::int64_t>(rng() % 2000000001) - 1000000000) /
-            std::pow(10.0, static_cast<double>(rng() % 12));
+        {
+          const auto mantissa = static_cast<double>(static_cast<std::int64_t>(rng() % 2000000001) - 1000000000);
+          v = mantissa / std::pow(10.0, static_cast<double>(rng() % 12));
+        }
         break;
       default:  // integers near and beyond 2^53
         v = static_cast<double>(static_cast<std::int64_t>(rng() >> (rng() % 40)));

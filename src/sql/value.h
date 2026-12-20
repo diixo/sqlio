@@ -78,7 +78,10 @@ enum class ArithmeticOp { kAdd, kSubtract, kMultiply, kDivide, kRemainder };
 // a division or remainder by zero and a NaN result give NULL.
 Value arithmetic(ArithmeticOp op, const Value& left, const Value& right);
 
-// Unary minus: 0 - value, as SQLite codes it.
+// Unary minus of an expression: 0 - value, as SQLite codes it. A minus in
+// front of a numeric literal is not this: SQLite folds it into the literal
+// (codeInteger, codeReal), so -0.0 is the REAL -0.0 and
+// -9223372036854775808 the INTEGER INT64_MIN; the parser must do the same.
 Value negate(const Value& value);
 
 enum class BitwiseOp { kAnd, kOr, kShiftLeft, kShiftRight };

@@ -123,7 +123,7 @@ From the declared type name, in this order: contains `INT` → INTEGER; else con
 - `x BETWEEN a AND b` is `x >= a AND x <= b` with `x` evaluated once.
 - `IS NULL`, `ISNULL`, `NOTNULL`, `IS NOT NULL`, `NOT NULL`.
 - `x IS [NOT] TRUE` and `x IS [NOT] FALSE` are truth tests: `2 IS TRUE` is 1 (while `2 IS 1` is 0); `NULL IS FALSE` is 0.
-- `x [NOT] LIKE p [ESCAPE e]`: SQLite's built-in LIKE (`%`, `_`, ASCII letters folded); a pattern over 50000 bytes is an error; an ESCAPE of NULL gives NULL, and it must be one character. `GLOB`, `REGEXP`, `MATCH`: `UNSUPPORTED`.
+- `x [NOT] LIKE p [ESCAPE e]`: SQLite's built-in LIKE (`%`, `_`, ASCII letters folded); a pattern over 50000 bytes is an error; an ESCAPE of NULL gives NULL, and it must be one character. sqlite-mt evaluates `patternCompare` without its recursion (only the latest `%` ever backtracks), so the results are SQLite's but a pattern such as `%a` repeated to the limit, which overflows a 1 MiB stack in SQLite's recursive form, does not. `GLOB`, `REGEXP`, `MATCH`: `UNSUPPORTED`.
 - `CASE [x] WHEN ... THEN ... [ELSE ...] END`, evaluating only what decides the result.
 - Unary `-`, `+`, `~`; `-INT64_MIN` is the REAL 9.223372036854775808e18.
 - Precedence and associativity are those of `parse.y` (lang_expr "Operators"); note that `NOT` binds less tightly than the comparisons.

@@ -31,6 +31,9 @@ using Type = Value::Type;
   std::abort();
 }
 
+const Affinity kColumnAffinities[] = {Affinity::kInteger, Affinity::kReal, Affinity::kNumeric, Affinity::kText,
+                                      Affinity::kBlob};
+
 // Reads the fuzzer's bytes; past the end everything is zero.
 class Input {
  public:
@@ -79,10 +82,12 @@ const char* const kSql[] = {
     "SELECT typeof(?1)", "SELECT length(?1)", "SELECT abs(?1)", "SELECT lower(?1)", "SELECT upper(?1)",
     "SELECT nullif(?1, ?2)", "SELECT substr(?1, ?2)", "SELECT substr(?1, ?2, ?3)", "SELECT round(?1)",
     "SELECT round(?1, ?2)", "SELECT ?1 LIKE ?2", "SELECT ?1 LIKE ?2 ESCAPE ?3",
+    "SELECT i = ?1, r < ?1, n >= ?1, x = ?1, b < ?1, x IS ?1, i = ?1 COLLATE NOCASE FROM t",
     "SELECT i, r, n, x, b FROM t",
 };
 constexpr int kOperations = sizeof kSql / sizeof kSql[0];
-constexpr int kStore = kOperations - 1;
+constexpr int kStore = kOperations - 1;          // a stored into a column of each affinity
+constexpr int kCompareColumns = kOperations - 2;  // stored a compared with b
 
 struct Oracle {
   sqlite3* db = nullptr;
@@ -197,17 +202,35 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   const Value b = input.value();
   const Value c = input.value();
 
-  if (op == kStore) {
+  if (op == kStore || op == kCompareColumns) {
     sqlite3_reset(oracle.insert);
     bind(oracle.insert, 1, a);
     if (sqlite3_step(oracle.insert) != SQLITE_DONE) std::abort();
-    sqlite3_stmt* select = oracle.statements[kStore];
+    sqlite3_stmt* select = oracle.statements[op];
     sqlite3_reset(select);
+    if (op == kCompareColumns) bind(select, 1, b);
     if (sqlite3_step(select) != SQLITE_ROW) std::abort();
-    const Affinity affinities[] = {Affinity::kInteger, Affinity::kReal, Affinity::kNumeric, Affinity::kText,
-                                   Affinity::kBlob};
-    for (int i = 0; i < 5; ++i) {
-      if (!same(apply_column_affinity(a, affinities[i]), column(select, i))) fail("a store into a column");
+    Value stored[5];
+    for (int i = 0; i < 5; ++i) stored[i] = apply_column_affinity(a, kColumnAffinities[i]);
+    if (op == kStore) {
+      for (int i = 0; i < 5; ++i) {
+        if (!same(stored[i], column(select, i))) fail("a store into a column");
+      }
+      return 0;
+    }
+    const auto aff = [](int i) { return comparison_affinity(kColumnAffinities[i], Affinity::kNone); };
+    const Collation binary = Collation::kBinary;
+    const Value expected[] = {
+        compare(CompareOp::kEq, stored[0], b, aff(0), binary),
+        compare(CompareOp::kLt, stored[1], b, aff(1), binary),
+        compare(CompareOp::kGe, stored[2], b, aff(2), binary),
+        compare(CompareOp::kEq, stored[3], b, aff(3), binary),
+        compare(CompareOp::kLt, stored[4], b, aff(4), binary),
+        Value::of_integer(is_same(stored[3], b, aff(3), binary) ? 1 : 0),
+        compare(CompareOp::kEq, stored[0], b, aff(0), Collation::kNocase),
+    };
+    for (int i = 0; i < 7; ++i) {
+      if (!same(expected[i], column(select, i))) fail("a comparison with a column");
     }
     return 0;
   }

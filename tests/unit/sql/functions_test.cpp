@@ -71,7 +71,7 @@ TEST(SqlFunctionTest, ScalarFunctionsAreSqlites) {
 
 TEST(SqlFunctionTest, SubstrIsSqlites) {
   Sqlite db;
-  sqlite3_stmt* stmt = db.prepare("SELECT substr(?1, ?2), substr(?1, ?2, ?3)");
+  sqlite3_stmt* stmt = db.prepare("SELECT substr(?1, ?2), substr(?1, ?2, ?3), length(?1)");
   RandomValues values(13);
   std::mt19937_64 rng(14);
   for (int round = 0; round < kRounds; ++round) {
@@ -87,6 +87,7 @@ TEST(SqlFunctionTest, SubstrIsSqlites) {
     const std::string what = describe(x) + ", " + describe(start) + ", " + describe(length);
     EXPECT_SAME(substr_function(x, start), r[0], what + " substr/2");
     EXPECT_SAME(substr_function(x, start, length), r[1], what + " substr/3");
+    EXPECT_SAME(length_function(x), r[2], what + " length");
   }
 }
 
@@ -98,8 +99,10 @@ TEST(SqlFunctionTest, RoundIsSqlites) {
   for (int round = 0; round < kRounds; ++round) {
     Value x = values.next();
     if (rng() % 2 == 0) {  // decimal values near ties
-      x = Value::of_real(static_cast<double>(static_cast<std::int64_t>(rng() % 2000001) - 1000000) /
-                         std::pow(10.0, static_cast<double>(rng() % 8)) + (rng() % 2 ? 0.0 : 0.5));
+      const auto mantissa = static_cast<double>(static_cast<std::int64_t>(rng() % 2000001) - 1000000);
+      const double scale = std::pow(10.0, static_cast<double>(rng() % 8));
+      const double half = rng() % 2 ? 0.0 : 0.5;
+      x = Value::of_real(mantissa / scale + half);
     }
     const Value digits = rng() % 4 == 0 ? values.next() : Value::of_integer(static_cast<std::int64_t>(rng() % 36) - 2);
     const std::vector<Value> r = row(stmt, {x, digits});
@@ -188,6 +191,33 @@ TEST(SqlFunctionTest, LongLikePatternsAreSqlitesError) {
     expect_same_outcome(like(Value::of_text("a"), pattern), ok, ok ? out[0] : Value::null(), error,
                         "pattern of " + std::to_string(size));
     EXPECT_EQ(ok, size == 50000);
+  }
+}
+
+// SQLite's patternCompare recurses once per '%' that reaches a candidate;
+// ours does not recurse. "%a" repeated, against 'a's (a match) and against
+// 'a's ending in 'b' (no match, every '%' searched): compared with SQLite
+// at a depth its recursion survives, and alone at the pattern limit, where
+// SQLite's recursion overflows a 1 MiB stack.
+TEST(SqlFunctionTest, DeepLikePatternsAreSqlitesWithoutRecursion) {
+  Sqlite db;
+  sqlite3_stmt* stmt = db.prepare("SELECT ?1 LIKE ?2");
+  for (const std::size_t pairs : {std::size_t{1000}, kDefaultLikePatternLength / 2}) {
+    std::string pattern;
+    for (std::size_t i = 0; i < pairs; ++i) pattern += "%a";
+    const Value p = Value::of_text(pattern);
+    const Value match = Value::of_text(std::string(pairs, 'a'));
+    const Value miss = Value::of_text(std::string(pairs, 'a') + "b");
+    const Result<Value> ours_match = like(match, p);
+    const Result<Value> ours_miss = like(miss, p);
+    ASSERT_TRUE(ours_match.ok());
+    ASSERT_TRUE(ours_miss.ok());
+    EXPECT_SAME(ours_match.value(), Value::of_integer(1), std::to_string(pairs) + " pairs, match");
+    EXPECT_SAME(ours_miss.value(), Value::of_integer(0), std::to_string(pairs) + " pairs, miss");
+    if (pairs <= 1000) {
+      EXPECT_SAME(ours_match.value(), row(stmt, {match, p})[0], "SQLite, match");
+      EXPECT_SAME(ours_miss.value(), row(stmt, {miss, p})[0], "SQLite, miss");
+    }
   }
 }
 
