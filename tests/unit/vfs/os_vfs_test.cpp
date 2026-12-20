@@ -9,16 +9,19 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <thread>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -189,6 +192,82 @@ TEST(OsVfsTest, ConcurrentOpensLocksAndClosesKeepOneLockHolder) {
   EXPECT_TRUE(std::filesystem::exists(path));
 }
 
+// Reads and writes on a handle go on while the same handle syncs (M3-14):
+// a reader of the WAL, or the next commit's append, must not wait for a
+// committer's fsync. Each round writes enough unsynced data that the sync
+// takes a while, while another thread reads (or writes) 4 KiB at a time and
+// counts the calls that began and ended within the sync. Returns the best
+// rate of such calls per millisecond over the syncs of at least 20 ms (-1
+// if none took that long), and a report.
+std::pair<double, std::string> calls_per_ms_during_syncs(File& file, bool writes) {
+  const std::string block(1 << 20, 'x');
+  constexpr int kRounds = 4;
+  constexpr int kBlocksPerRound = 48;  // MiB written before each sync
+  std::atomic<int> sequence{0};        // odd while round (sequence / 2) syncs
+  std::array<std::atomic<int>, kRounds> inside{};
+  std::array<double, kRounds> sync_ms{};
+  std::atomic<bool> stop{false};
+  std::thread other([&] {
+    std::vector<std::uint8_t> buffer(4096, 0x5A);
+    for (std::uint64_t i = 0; !stop.load(); ++i) {
+      const int before = sequence.load();
+      Status status = Status::Ok();
+      if (writes) {
+        // Past the rounds' data, within 16 MiB.
+        status = file.write_at((std::uint64_t{64} << 20) + (i % 4096) * 4096,
+                               ByteView(buffer.data(), buffer.size()));
+      } else {
+        status = file.read_at(0, buffer.data(), buffer.size()).status();
+      }
+      const int after = sequence.load();
+      if (!status.ok()) {
+        ADD_FAILURE() << status.to_string();
+        return;
+      }
+      if (before == after && before % 2 == 1) ++inside[static_cast<std::size_t>(before / 2)];
+    }
+  });
+  for (int round = 0; round < kRounds; ++round) {
+    for (int b = 0; b < kBlocksPerRound; ++b) {
+      EXPECT_TRUE(file.write_at(std::uint64_t{static_cast<unsigned>(b)} << 20, view(block)).ok());
+    }
+    sequence = round * 2 + 1;
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_TRUE(file.sync().ok());
+    sync_ms[static_cast<std::size_t>(round)] =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    sequence = round * 2 + 2;
+  }
+  stop = true;
+  other.join();
+  double best = -1;
+  std::string report;
+  for (int round = 0; round < kRounds; ++round) {
+    const auto r = static_cast<std::size_t>(round);
+    report += " " + std::to_string(static_cast<int>(sync_ms[r])) + "ms:" + std::to_string(inside[r].load());
+    if (sync_ms[r] >= 20.0) best = std::max(best, inside[r].load() / sync_ms[r]);
+  }
+  return {best, report};
+}
+
+// A synchronous Windows handle measured under 2 calls per millisecond of
+// sync (a call slips in only as the flush starts or ends); overlapped
+// handles and POSIX thousands. Syncs too fast to measure skip.
+TEST(OsVfsTest, ReadsAndWritesOnAHandleGoOnWhileItSyncs) {
+  TempDir dir;
+  OsVfs vfs;
+  auto file = open_file(vfs, dir.file("big"));
+  for (const bool writes : {false, true}) {
+    SCOPED_TRACE(writes ? "writes" : "reads");
+    const std::pair<double, std::string> measured = calls_per_ms_during_syncs(*file, writes);
+    std::cout << "[ syncs, " << (writes ? "writes" : "reads") << " (ms:calls inside) ]" << measured.second << "\n";
+    if (measured.first < 0) {
+      std::cout << "every sync took under 20 ms: nothing to measure\n";
+      continue;
+    }
+    EXPECT_GE(measured.first, 10.0) << "calls waited for the sync (ms:calls inside)" << measured.second;
+  }
+}
 // --- SQLite's exclusive lock (spec §11) -----------------------------------------
 
 #ifndef _WIN32

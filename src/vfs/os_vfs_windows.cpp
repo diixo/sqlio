@@ -71,6 +71,49 @@ OVERLAPPED at(std::uint64_t offset) {
   return overlapped;
 }
 
+// Handles are opened with FILE_FLAG_OVERLAPPED (M3-14): a synchronous
+// handle runs one call at a time, so every WAL read and append on it waited
+// for each fsync. Each call waits for its own completion on an event of
+// its thread (waiting on the handle itself is wrong with several calls in
+// flight). The event is manual-reset; ReadFile, WriteFile and LockFileEx
+// reset it when they start.
+class ThreadEvent {
+ public:
+  ThreadEvent() : event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+  ~ThreadEvent() {
+    if (event_ != nullptr) CloseHandle(event_);
+  }
+  ThreadEvent(const ThreadEvent&) = delete;
+  ThreadEvent& operator=(const ThreadEvent&) = delete;
+  HANDLE get() const noexcept { return event_; }
+
+ private:
+  HANDLE event_;
+};
+
+HANDLE thread_event() {
+  thread_local ThreadEvent event;
+  return event.get();
+}
+
+constexpr Status kNoEvent(StatusCode::kIoError, "CreateEventW failed");
+
+enum class Io { kDone, kEndOfFile, kFailed };
+
+// Completes an overlapped call that started returned for: the bytes moved
+// in moved. ERROR_HANDLE_EOF (reading at or past the end) is kEndOfFile.
+Io complete(HANDLE handle, OVERLAPPED& overlapped, BOOL started, DWORD* moved) {
+  if (!started) {
+    const DWORD error = GetLastError();
+    if (error == ERROR_HANDLE_EOF) return Io::kEndOfFile;
+    if (error != ERROR_IO_PENDING) return Io::kFailed;
+  }
+  if (!GetOverlappedResult(handle, &overlapped, moved, TRUE)) {
+    return GetLastError() == ERROR_HANDLE_EOF ? Io::kEndOfFile : Io::kFailed;
+  }
+  return Io::kDone;
+}
+
 Result<FileId> identity_of(HANDLE handle) {
   FILE_ID_INFO info{};
   if (GetFileInformationByHandleEx(handle, FileIdInfo, &info, sizeof info)) {
@@ -113,11 +156,12 @@ class WindowsFile final : public File {
       const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, kMaxChunk));
       if (!fits(offset + done)) return kTooLarge;
       OVERLAPPED overlapped = at(offset + done);
+      overlapped.hEvent = thread_event();
+      if (overlapped.hEvent == nullptr) return kNoEvent;
       DWORD got = 0;
-      if (!ReadFile(handle_, buffer + done, chunk, &got, &overlapped)) {
-        if (GetLastError() == ERROR_HANDLE_EOF) break;
-        return kReadFailed;
-      }
+      const Io io = complete(handle_, overlapped, ReadFile(handle_, buffer + done, chunk, nullptr, &overlapped), &got);
+      if (io == Io::kEndOfFile) break;
+      if (io == Io::kFailed) return kReadFailed;
       if (got == 0) break;  // end of file
       done += got;
     }
@@ -131,10 +175,11 @@ class WindowsFile final : public File {
       const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(data.size() - done, kMaxChunk));
       if (!fits(offset + done)) return kTooLarge;
       OVERLAPPED overlapped = at(offset + done);
+      overlapped.hEvent = thread_event();
+      if (overlapped.hEvent == nullptr) return kNoEvent;
       DWORD put = 0;
-      if (!WriteFile(handle_, data.data() + done, chunk, &put, &overlapped) || put == 0) {
-        return kWriteFailed;
-      }
+      const Io io = complete(handle_, overlapped, WriteFile(handle_, data.data() + done, chunk, nullptr, &overlapped), &put);
+      if (io != Io::kDone || put == 0) return kWriteFailed;
       done += put;
     }
     return Status::Ok();
@@ -169,8 +214,15 @@ class WindowsFile final : public File {
     // SQLITE_BUSY. Otherwise an exclusive lock on all of SQLite's lock bytes.
     const DWORD mode = (read_only_ ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY;
     OVERLAPPED overlapped = at(lock_start());
+    overlapped.hEvent = thread_event();
+    if (overlapped.hEvent == nullptr) return kNoEvent;
+    // LOCKFILE_FAIL_IMMEDIATELY completes at once; a pending result is
+    // waited for all the same.
     if (!LockFileEx(handle_, mode, 0, lock_length(), 0, &overlapped)) {
-      return GetLastError() == ERROR_LOCK_VIOLATION ? kLocked : kLockFailed;
+      DWORD unused = 0;
+      if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(handle_, &overlapped, &unused, TRUE)) {
+        return GetLastError() == ERROR_LOCK_VIOLATION ? kLocked : kLockFailed;
+      }
     }
     entry.lock_owner = this;
     return Status::Ok();
@@ -217,9 +269,10 @@ Result<std::unique_ptr<File>> OsVfs::open(const std::string& path, OpenOptions o
   // No SECURITY_ATTRIBUTES: the handle is not inherited by child processes.
   // No FILE_SHARE_DELETE (as in SQLite): the file cannot be deleted or
   // renamed while it is open.
+  // FILE_FLAG_OVERLAPPED: calls on the handle run at once (see thread_event).
   HANDLE handle = CreateFileW(wide.value().c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               nullptr, options.create ? OPEN_ALWAYS : OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
   if (handle == INVALID_HANDLE_VALUE) return not_found(GetLastError()) ? kNotFound : kOpenFailed;
   const Result<FileId> id = identity_of(handle);
   if (!id.ok()) {

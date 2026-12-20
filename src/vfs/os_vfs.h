@@ -13,8 +13,11 @@ namespace sqlite_mt {
 // several threads for reads and writes at different offsets.
 //
 // Platform notes:
-// - Windows: CreateFileW without handle inheritance; positional ReadFile /
-//   WriteFile; sync is FlushFileBuffers; locks are LockFileEx on SQLite's
+// - Windows: CreateFileW without handle inheritance, with
+//   FILE_FLAG_OVERLAPPED (M3-14: on a synchronous handle every call waits
+//   for the one before, so reads waited for each fsync); positional ReadFile /
+//   WriteFile, each waiting for its own completion on an event of its thread;
+//   sync is FlushFileBuffers; locks are LockFileEx on SQLite's
 //   lock bytes (per handle). sync_directory does nothing: NTFS journals
 //   name changes, and SQLite does not sync directories on Windows either.
 // - POSIX: open with O_CLOEXEC; pread / pwrite; sync is fcntl(F_FULLFSYNC)
