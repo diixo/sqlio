@@ -1,6 +1,7 @@
 #include "storage/pager.h"
 
 #include "format/sqlite_codec.h"
+#include "storage/wal.h"
 
 #include <algorithm>
 #include <utility>
@@ -22,6 +23,12 @@ constexpr Status kReadOnlyFile(StatusCode::kUnsupported, "database is read-only 
 constexpr Status kNotNew(StatusCode::kMisuse, "initialize() needs a new, empty database");
 constexpr Status kFull(StatusCode::kLimitExceeded, "database has the maximum number of pages");
 constexpr Status kBadRelease(StatusCode::kMisuse, "releasing a page outside the database");
+constexpr Status kNoWal(StatusCode::kMisuse, "no WAL in use");
+constexpr Status kWalFailed(StatusCode::kIoError,
+                            "an earlier WAL write or sync failed: reopen the database to recover");
+constexpr Status kWalNeedsPageOne(StatusCode::kMisuse,
+                                  "a WAL needs a database file that holds page 1, with nothing pending");
+constexpr Status kWalPageSize(StatusCode::kMisuse, "the WAL's page size differs from the database's");
 
 }  // namespace
 
@@ -67,6 +74,14 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
 }
 
 Result<PageRef> Pager::page(PageNumber number) {
+  Wal* wal = nullptr;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    wal = wal_;
+  }
+  // After a failed WAL write or sync nothing read is trustworthy until the
+  // database is reopened and recovered.
+  if (wal != nullptr && wal->failed()) return kWalFailed;
   if (number == 0 || number > page_count_) return kPageOutOfRange;
   if (number == sqlite_format::lock_byte_page(page_size())) return kLockBytePage;
   {
@@ -82,17 +97,20 @@ Result<PageRef> Pager::page(PageNumber number) {
     ++stats_.misses;
   }
 
-  // Read outside the lock; the part of a partial last page beyond the end
-  // of the file reads as zeros (SQLite's behaviour).
-  auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size()}, std::uint8_t{0});
-  const std::uint64_t offset = std::uint64_t{number - 1} * page_size();
-  if (offset < file_size_) {
-    const Result<std::size_t> got = file_.read_at(offset, bytes->data(), bytes->size());
-    if (!got.ok()) return got.status();
-    const std::uint64_t expected = std::min<std::uint64_t>(page_size(), file_size_ - offset);
-    if (got.value() < expected) return kShortRead;
+  // A page read here and cached after a concurrent commit evicted it would
+  // stay stale; the Pager's contract (no readers while writing) rules that
+  // out until M3-12 separates readers from the writer.
+  PageRef page;
+  if (wal != nullptr) {  // committed to the WAL: newer than the file
+    Result<PageRef> from_wal = wal->read(number);
+    if (!from_wal.ok()) return from_wal.status();
+    page = std::move(from_wal).value();
   }
-  PageRef page = std::move(bytes);
+  if (!page) {
+    Result<PageRef> from_file = read_from_file(number);
+    if (!from_file.ok()) return from_file.status();
+    page = std::move(from_file).value();
+  }
 
   std::lock_guard<std::mutex> guard(mutex_);
   const auto it = cache_.find(number);
@@ -105,6 +123,20 @@ Result<PageRef> Pager::page(PageNumber number) {
     lru_.pop_back();
   }
   return page;
+}
+
+Result<PageRef> Pager::read_from_file(PageNumber number) {
+  // The part of a partial last page beyond the end of the file reads as
+  // zeros (SQLite's behaviour).
+  auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size()}, std::uint8_t{0});
+  const std::uint64_t offset = std::uint64_t{number - 1} * page_size();
+  if (offset < file_size_) {
+    const Result<std::size_t> got = file_.read_at(offset, bytes->data(), bytes->size());
+    if (!got.ok()) return got.status();
+    const std::uint64_t expected = std::min<std::uint64_t>(page_size(), file_size_ - offset);
+    if (got.value() < expected) return kShortRead;
+  }
+  return PageRef(std::move(bytes));
 }
 
 Result<std::vector<PageNumber>> Pager::freelist() {
@@ -270,6 +302,11 @@ bool Pager::has_changes() const {
 }
 
 Status Pager::flush() {
+  if (wal_ != nullptr) {
+    const Status written = write_commit();
+    if (!written.ok()) return written;
+    return sync();
+  }
   if (!writability_.writable) return kReadOnlyFile;
   if (!has_changes()) return Status::Ok();
   // The header goes into page 1 with this transaction's counters.
@@ -314,6 +351,99 @@ void Pager::discard() noexcept {
   page_count_ = saved_page_count_;
   is_new_ = saved_is_new_;
   dirty_.clear();
+}
+
+// --- Through a WAL ------------------------------------------------------------------
+
+Status Pager::use_wal(Wal& wal) {
+  if (!writability_.writable) return kReadOnlyFile;
+  if (is_new_ || has_changes()) return kWalNeedsPageOne;  // a non-new file holds page 1
+  if (wal.page_size() != page_size()) return kWalPageSize;
+  if (header_.write_version != 2 || header_.read_version != 2) {
+    // As PRAGMA journal_mode=WAL: bytes 18 and 19 become 2 and the change
+    // counter moves on (with version-valid-for and the writer version),
+    // written in place and synced. Only those header bytes change, so a
+    // torn write leaves a readable header (a counter that disagrees with
+    // version-valid-for only makes SQLite take the size from the file).
+    std::uint8_t bytes[sqlite_format::kHeaderSize];
+    const Result<std::size_t> got = file_.read_at(0, bytes, sizeof bytes);
+    if (!got.ok()) return got.status();
+    if (got.value() != sizeof bytes) return kShortRead;
+    const std::uint32_t counter = header_.change_counter + 1;
+    bytes[18] = 2;
+    bytes[19] = 2;
+    sqlite_format::put_be(counter, 4, bytes + 24);
+    sqlite_format::put_be(counter, 4, bytes + 92);
+    sqlite_format::put_be(kWriterVersion, 4, bytes + 96);
+    const Status written = file_.write_at(18, ByteView(bytes + 18, sizeof bytes - 18));
+    if (!written.ok()) return written;
+    const Status synced = file_.sync();
+    if (!synced.ok()) return synced;
+    std::lock_guard<std::mutex> guard(mutex_);
+    header_.write_version = 2;
+    header_.read_version = 2;
+    header_.change_counter = counter;
+    header_.version_valid_for = counter;
+    header_.sqlite_version = kWriterVersion;
+    cache_.erase(1);
+    lru_.remove(1);
+  }
+  std::lock_guard<std::mutex> guard(mutex_);
+  wal_ = &wal;
+  return Status::Ok();
+}
+
+Status Pager::write_commit() {
+  if (wal_ == nullptr) return kNoWal;
+  if (!writability_.writable) return kReadOnlyFile;
+  if (!has_changes()) return Status::Ok();
+  // Page 1 goes in if it changed or its header would (page count, freelist,
+  // schema cookie, ...); then its change counter moves on, as SQLite's
+  // pager_write_changecounter does when page 1 is in a WAL commit.
+  sqlite_format::DatabaseHeader written = header_;
+  written.page_count = page_count_;
+  written.sqlite_version = kWriterVersion;
+  bool page1_dirty = false;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    page1_dirty = dirty_.count(1) != 0;
+  }
+  if (!page1_dirty) {
+    const Result<PageRef> current = page(1);
+    if (!current.ok()) return current.status();
+    sqlite_format::DatabaseHeader same_counter = written;
+    same_counter.version_valid_for = same_counter.change_counter;
+    const auto bytes = sqlite_format::encode_header(same_counter);
+    page1_dirty = !std::equal(bytes.begin(), bytes.end(), current.value()->begin());
+  }
+  if (page1_dirty) {
+    written.change_counter = header_.change_counter + 1;
+    written.version_valid_for = written.change_counter;
+    const Result<std::vector<std::uint8_t>*> page1 = modify(1);
+    if (!page1.ok()) return page1.status();
+    const auto bytes = sqlite_format::encode_header(written);
+    std::copy(bytes.begin(), bytes.end(), page1.value()->begin());
+  }
+  std::map<PageNumber, PageRef> pages;
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    for (const auto& entry : dirty_) pages.emplace(entry.first, entry.second);
+  }
+  const Status appended = wal_->append_commit(pages, page_count_);
+  if (!appended.ok()) return appended;
+  std::lock_guard<std::mutex> guard(mutex_);
+  header_ = written;
+  for (const auto& entry : dirty_) {  // read back from the WAL from now on
+    cache_.erase(entry.first);
+    lru_.remove(entry.first);
+  }
+  dirty_.clear();
+  return Status::Ok();
+}
+
+Status Pager::sync() {
+  if (wal_ == nullptr) return kNoWal;
+  return wal_->sync();
 }
 
 }  // namespace sqlite_mt

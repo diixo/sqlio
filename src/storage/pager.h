@@ -19,6 +19,8 @@
 
 namespace sqlite_mt {
 
+class Wal;
+
 using PageNumber = std::uint32_t;
 // The bytes of one page, shared and immutable once read.
 using PageRef = std::shared_ptr<const std::vector<std::uint8_t>>;
@@ -33,11 +35,12 @@ struct PagerOptions {
 // that uses something outside the supported subset opens read-only with the
 // reason; an empty file is a new database (read-write, no pages yet).
 //
-// M3-6 reads the main database file only. Frames in a WAL are applied from
-// M3-9/M3-10, so a database whose WAL is not empty is not yet read
-// correctly by this class alone; in particular SQLite can leave a WAL-mode
-// database at 0 bytes with its data in the WAL, so is_new() does not mean
-// "safe to create" until the WAL has been checked. Unsupported schema content (triggers,
+// Without a WAL it reads the main database file only. With use_wal(), pages
+// committed to the WAL are read from it and commits go to it (M3-9);
+// replaying a WAL that exists at open is M3-10, so a database whose WAL is
+// not empty is not yet read correctly at open; in particular SQLite can
+// leave a WAL-mode database at 0 bytes with its data in the WAL, so
+// is_new() does not mean "safe to create" until the WAL has been checked. Unsupported schema content (triggers,
 // WITHOUT ROWID, ...) is found from sqlite_schema in M3-7.
 //
 // Thread-safe. The File must outlive the Pager.
@@ -100,9 +103,29 @@ class Pager {
   // as a change (page 1 becomes dirty), so flush() and discard() see it.
   Result<sqlite_format::DatabaseHeader*> modify_header();
 
-  // Writes the dirty pages and the header (change counter incremented, page
-  // count valid, sqlite-mt's writer version), then syncs the file.
+  // Without a WAL: writes the dirty pages and the header (change counter
+  // incremented, page count valid, sqlite-mt's writer version) to the
+  // database file in place, then syncs it. With a WAL: write_commit(), then
+  // sync().
   Status flush();
+
+  // --- Through a WAL (roadmap M3-9) -----------------------------------------
+  // Commits go to `wal` from now on, and pages are read from it when it has
+  // them. The file switches to WAL mode (header bytes 18 and 19 = 2,
+  // written in place and synced, as PRAGMA journal_mode=WAL does). MISUSE
+  // unless the file is writable and already holds page 1 (SQLite deletes a
+  // WAL beside an empty database file), nothing is pending, and the page
+  // sizes match. `wal` must outlive the Pager.
+  Status use_wal(Wal& wal);
+
+  // Appends the dirty pages to the WAL as one commit, not yet durable.
+  // Page 1 is included only if it changed: the header (page count,
+  // freelist, schema cookie, ...) or its content; then its change counter is
+  // incremented, as SQLite does in WAL mode. After a failure the caller
+  // must discard().
+  Status write_commit();
+  // Makes the commits written so far durable (one sync for all of them).
+  Status sync();
   // Drops every change since the last flush() (or open).
   void discard() noexcept;
   bool has_changes() const;
@@ -123,6 +146,7 @@ class Pager {
 
   File& file_;
   const PagerOptions options_;
+  Wal* wal_ = nullptr;
   bool is_new_ = false;
   sqlite_format::DatabaseHeader header_;
   sqlite_format::Writability writability_;
@@ -144,6 +168,7 @@ class Pager {
   PageNumber saved_page_count_ = 0;
   bool saved_is_new_ = false;
   void save_state_if_clean();
+  Result<PageRef> read_from_file(PageNumber number);
 };
 
 }  // namespace sqlite_mt

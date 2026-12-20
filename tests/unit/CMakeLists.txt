@@ -27,7 +27,9 @@ add_executable(sqlite_mt_unit_tests
   oracle/sqlite_oracle_test.cpp
   format/sqlite_codec_test.cpp
   format/compare_test.cpp
+  format/wal_format_test.cpp
   storage/pager_test.cpp
+  storage/wal_test.cpp
   storage/btree_test.cpp
   storage/btree_write_test.cpp
   storage/index_write_test.cpp
