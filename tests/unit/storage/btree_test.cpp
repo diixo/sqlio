@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <map>
@@ -507,10 +508,15 @@ TEST(BtreeReadTest, AHugePayloadClaimIsCorruptBeforeAllocating) {
   }
   // A payload size of 2^24 - 1 (a 4-byte varint over the cell's first
   // bytes): far more than this database of a few dozen 1 KiB pages holds.
-  test_support::overwrite_file(db.first, std::size_t{leaf - 1} * 1024 + cell_at,
-                               {0x87, 0xFF, 0xFF, 0x7F});
+  // read_page would refuse such a page (the claimed cell overlaps the next
+  // one), so the claim is made in a copy of a valid page, to check that
+  // read_payload bounds the size by itself too.
   Opened opened(db.first);
-  const btree::Page page = btree::read_page(*opened.pager, leaf).value();
+  btree::Page page = btree::read_page(*opened.pager, leaf).value();
+  auto patched = std::make_shared<std::vector<std::uint8_t>>(*page.bytes);
+  const std::uint8_t claim[] = {0x87, 0xFF, 0xFF, 0x7F};
+  std::copy(std::begin(claim), std::end(claim), patched->begin() + static_cast<std::ptrdiff_t>(cell_at));
+  page.bytes = patched;
   const Result<btree::Cell> cell =
       btree::read_cell(page, static_cast<std::uint16_t>(page.cell_count - 1), opened.pager->usable_size());
   ASSERT_TRUE(cell.ok()) << cell.status().to_string();
@@ -574,6 +580,170 @@ TEST(BtreeReadTest, ABrokenOverflowChainIsCorrupt) {
               return Status::Ok();
             }).code(),
             StatusCode::kCorrupt);
+}
+
+
+// --- Page structure checks (roadmap M3-8c; SQLite's btreeComputeFreeSpace) -------
+
+std::size_t be16(const std::vector<unsigned char>& b, std::size_t at) {
+  return static_cast<std::size_t>(sqlite_format::get_be(b.data() + at, 2));
+}
+void put16(std::vector<unsigned char>& b, std::size_t at, std::size_t v) {
+  sqlite_format::put_be(v, 2, b.data() + at);
+}
+
+// The first leaf of t after SQLite deleted row 3, which leaves a freeblock
+// among the cells; `change` edits the page image before it is read.
+StatusCode leaf_after(const TempDir& dir, const std::string& name,
+                      const std::function<void(std::vector<unsigned char>&)>& change, int deleted_row = 3) {
+  const auto db = standard_database(dir, name);
+  {
+    OracleDb sqlite(db.first);
+    sqlite.exec("PRAGMA secure_delete=OFF; DELETE FROM t WHERE a = " + std::to_string(deleted_row) + ";");
+  }
+  PageNumber leaf = 0;
+  {
+    Opened opened(db.first);
+    const btree::Page root = btree::read_page(*opened.pager, db.second).value();
+    leaf = btree::read_cell(root, 0, opened.pager->usable_size()).value().left_child;
+  }
+  const std::vector<unsigned char> file = test_support::read_file(db.first);
+  std::vector<unsigned char> page(file.begin() + static_cast<std::ptrdiff_t>((leaf - 1) * 1024),
+                                  file.begin() + static_cast<std::ptrdiff_t>(leaf * 1024));
+  change(page);
+  test_support::overwrite_file(db.first, std::size_t{leaf - 1} * 1024, page);
+  Opened opened(db.first);
+  return btree::read_page(*opened.pager, leaf).status().code();
+}
+
+TEST(BtreePageCheckTest, PagesSqliteWritesWithFreeblocksAreAccepted) {
+  TempDir dir;
+  EXPECT_EQ(leaf_after(dir, "ok.db", [](std::vector<unsigned char>& p) {
+              EXPECT_NE(be16(p, 1), 0u);  // the deleted row left a freeblock
+            }),
+            StatusCode::kOk);
+}
+
+// The checks must not refuse what SQLite writes: freeblocks left by
+// deletes on leaf, interior and index pages and on page 1 (a dropped
+// table's schema row), empty pages, and 65536-byte pages, whose empty
+// content area is stored as 0.
+TEST(BtreePageCheckTest, EverythingSqliteWritesIsAccepted) {
+  TempDir dir;
+  for (const int page_size : {1024, 65536}) {
+    SCOPED_TRACE("page size " + std::to_string(page_size));
+    const std::string path = dir.file("all" + std::to_string(page_size) + ".db");
+    {
+      OracleDb db(path);
+      db.exec("PRAGMA page_size=" + std::to_string(page_size) + "; PRAGMA secure_delete=OFF;"
+              "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT, c BLOB);"
+              "CREATE INDEX t_b ON t(b); CREATE UNIQUE INDEX t_c ON t(c);"
+              "CREATE TABLE gone(x); CREATE TABLE empty(y); CREATE INDEX empty_y ON empty(y);"
+              "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)"
+              " INSERT INTO t SELECT i, printf('%0*d', 20 + i % 300, i), CAST(i AS BLOB) || randomblob(i % 50) FROM n;"
+              "DELETE FROM t WHERE a % 7 = 0 OR (a > 1000 AND a < 1400);"
+              "UPDATE t SET b = b || 'x' WHERE a % 11 = 0;"
+              "DROP TABLE gone;");
+      ASSERT_EQ(db.integrity_check(), "ok");
+    }
+    Opened opened(path);
+    const Result<std::vector<SchemaEntry>> schema = read_schema(*opened.pager);
+    ASSERT_TRUE(schema.ok()) << schema.status().to_string();
+    for (const SchemaEntry& e : schema.value()) {
+      const PageNumber root = static_cast<PageNumber>(e.root_page);
+      const Status status =
+          e.type == "table"
+              ? btree::scan_table(*opened.pager, root, [](std::int64_t, const std::string&) { return Status::Ok(); })
+              : btree::scan_index(*opened.pager, root, [](const std::string&) { return Status::Ok(); });
+      EXPECT_TRUE(status.ok()) << e.name << ": " << status.to_string();
+    }
+  }
+}
+
+TEST(BtreePageCheckTest, DamagedFreeblockChainsAreCorrupt) {
+  TempDir dir;
+  // Smaller than 4 bytes.
+  EXPECT_EQ(leaf_after(dir, "small.db", [](std::vector<unsigned char>& p) { put16(p, be16(p, 1) + 2, 3); }),
+            StatusCode::kCorrupt);
+  // Before the cell content area.
+  EXPECT_EQ(leaf_after(dir, "before.db", [](std::vector<unsigned char>& p) { put16(p, 1, be16(p, 5) - 1); }),
+            StatusCode::kCorrupt);
+  // Too close to the end of the page to hold its own header.
+  EXPECT_EQ(leaf_after(dir, "end.db", [](std::vector<unsigned char>& p) { put16(p, 1, 1021); }),
+            StatusCode::kCorrupt);
+  // Not in ascending order: the freeblock points back at itself.
+  EXPECT_EQ(leaf_after(dir, "order.db", [](std::vector<unsigned char>& p) { put16(p, be16(p, 1), be16(p, 1)); }),
+            StatusCode::kCorrupt);
+  // Running past the end of the page.
+  EXPECT_EQ(leaf_after(dir, "past.db", [](std::vector<unsigned char>& p) {
+              put16(p, be16(p, 1) + 2, 1024 - be16(p, 1) + 1);
+            }),
+            StatusCode::kCorrupt);
+  // In the free gap before the content area (where nothing else is), a
+  // valid 4-byte freeblock leading to the real one.
+  EXPECT_EQ(leaf_after(dir, "gap.db", [](std::vector<unsigned char>& p) {
+              const std::size_t gap = 8 + 2 * be16(p, 3) + 4;
+              ASSERT_LT(gap + 4, be16(p, 5));
+              put16(p, gap, be16(p, 1));  // next: the real freeblock
+              put16(p, gap + 2, 4);
+              put16(p, 1, gap);
+            }),
+            StatusCode::kCorrupt);
+  // The last thing on the page (row 1, stored at the end) running one byte
+  // past it.
+  EXPECT_EQ(leaf_after(
+                dir, "tail.db",
+                [](std::vector<unsigned char>& p) {
+                  const std::size_t block = be16(p, 1);
+                  ASSERT_EQ(block + be16(p, block + 2), 1024u);  // it ends the page
+                  put16(p, block + 2, be16(p, block + 2) + 1);
+                },
+                1),
+            StatusCode::kCorrupt);
+  // Covering the cells after it.
+  EXPECT_EQ(leaf_after(dir, "cover.db", [](std::vector<unsigned char>& p) {
+              put16(p, be16(p, 1) + 2, 1024 - be16(p, 1));
+            }),
+            StatusCode::kCorrupt);
+}
+
+TEST(BtreePageCheckTest, CellPointersMustLeaveRoomForACell) {
+  TempDir dir;
+  // SQLite allows a cell to start at most 4 bytes before the end.
+  EXPECT_EQ(leaf_after(dir, "last.db", [](std::vector<unsigned char>& p) { put16(p, 8, 1021); }),
+            StatusCode::kCorrupt);
+}
+
+TEST(BtreePageCheckTest, OverlappingCellsAreCorrupt) {
+  TempDir dir;
+  EXPECT_EQ(leaf_after(dir, "same.db", [](std::vector<unsigned char>& p) { put16(p, 10, be16(p, 8)); }),
+            StatusCode::kCorrupt);
+  // A 2-byte cell (empty payload) counts as 4 bytes, so a cell 2 bytes
+  // after it overlaps it.
+  EXPECT_EQ(leaf_after(dir, "short.db", [](std::vector<unsigned char>& p) {
+              const std::size_t first = be16(p, 8);
+              p[first] = 0x00;      // payload size 0
+              p[first + 1] = 0x01;  // rowid 1
+              put16(p, 10, first + 2);
+            }),
+            StatusCode::kCorrupt);
+  // A pointer into the middle of another cell.
+  EXPECT_EQ(leaf_after(dir, "middle.db", [](std::vector<unsigned char>& p) { put16(p, 10, be16(p, 8) + 6); }),
+            StatusCode::kCorrupt);
+}
+
+TEST(BtreePageCheckTest, MoreFreeSpaceThanThePageIsCorrupt) {
+  TempDir dir;
+  const auto db = standard_database(dir, "frag.db");
+  PageNumber one = 0;
+  {
+    Opened opened(db.first);
+    one = static_cast<PageNumber>(root_of(*opened.pager, "one"));  // a leaf with one small row
+  }
+  // Fragmented bytes that, with the free gap, add up to more than the page.
+  test_support::overwrite_file(db.first, std::size_t{one - 1} * 1024 + 7, {255});
+  Opened opened(db.first);
+  EXPECT_EQ(btree::read_page(*opened.pager, one).status().code(), StatusCode::kCorrupt);
 }
 
 }  // namespace

@@ -56,6 +56,12 @@ ByteView view(const std::string& s) {
   return ByteView(reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
 }
 
+TableDefinition btree_table(Pager& pager, const std::string& name) {
+  Result<TableDefinition> t = table_definition(pager, name);
+  if (!t.ok()) throw std::runtime_error("table: " + t.status().to_string());
+  return std::move(t).value();
+}
+
 void require_ok(const Status& status, const char* what) {
   if (!status.ok()) throw std::runtime_error(std::string(what) + ": " + status.to_string());
 }
@@ -540,6 +546,124 @@ TEST(BtreeWriteTest, WhatMayNotBeWrittenIsRefused) {
   EXPECT_EQ(btree::table_is_writable(*w.pager, "u").code(), StatusCode::kUnsupported);
   EXPECT_EQ(w.pager->allocate().status().code(), StatusCode::kUnsupported);
   EXPECT_EQ(w.pager->modify(1).status().code(), StatusCode::kUnsupported);
+}
+
+
+// --- Format hardening (roadmap M3-8c) ---------------------------------------------
+
+// SQLite gives every cell at least 4 bytes (fillInCell, cellSizePtr). A
+// cell with an empty payload is 2 bytes plus 2 bytes of padding; rewriting
+// its page must keep the padding, or SQLite finds cells overlapping.
+TEST(BtreeWriteTest, CellsShorterThanFourBytesKeepTheirPadding) {
+  TempDir dir;
+  const std::string path = dir.file("padded.db");
+  {
+    OracleDb db(path);
+    db.exec("PRAGMA page_size=1024; CREATE TABLE t(a); INSERT INTO t(rowid, a) VALUES (1, x'0102'), (2, 2), (3, 3);");
+  }
+  const PageNumber root = 2;  // t's root, a leaf, in a new database
+  // Row 1's cell (6 bytes: sizes, then the record 02 10 01 02) becomes an
+  // empty payload: 2 bytes, padded to 4, and 2 bytes of fragmentation.
+  const std::vector<unsigned char> file = test_support::read_file(path);
+  const std::size_t page = std::size_t{root - 1} * 1024;
+  const std::size_t cell = test_support::read_be(file, page + 8, 2);
+  ASSERT_EQ(file[page + cell], 4u);  // payload size 4
+  test_support::overwrite_file(path, page + cell, {0x00, 0x01, 0x00, 0x00});
+  test_support::overwrite_file(path, page + 7, {static_cast<unsigned char>(file[page + 7] + 2)});
+  {
+    OracleDb db(path);
+    ASSERT_EQ(db.integrity_check(), "ok");  // a page SQLite accepts
+  }
+  {
+    Writer w(path);
+    require_ok(btree::insert_row(*w.pager, root, 4, view(row_record("four"))), "insert");
+    require_ok(w.pager->flush(), "flush");
+    OracleDb db(path);
+    EXPECT_EQ(db.integrity_check(), "ok");
+    EXPECT_EQ(db.query("SELECT a IS NULL FROM t WHERE rowid = 1").at(0).at(0), "1");  // the empty record
+    EXPECT_EQ(db.query("SELECT count(*) FROM t").at(0).at(0), "4");
+  }
+  // sqlite-mt also reads the row (no columns, so a is NULL): an index over
+  // it is built, and the row can be deleted.
+  Writer w(path);
+  require_ok(btree::create_index_in_schema(*w.pager, "t_a", "t", "CREATE INDEX t_a ON t(a)").status(), "index");
+  const TableDefinition t = btree_table(*w.pager, "t");
+  ASSERT_TRUE(btree::erase_row(*w.pager, t, 1).value());
+  require_ok(w.pager->flush(), "flush");
+  OracleDb db(path);
+  EXPECT_EQ(db.integrity_check(), "ok");
+  EXPECT_EQ(db.query("SELECT count(*) FROM t").at(0).at(0), "3");
+}
+
+// A page holding many short (padded) cells is split by their padded size:
+// counting them without padding would overfill a page.
+TEST(BtreeWriteTest, ShortCellsAreSplitByTheirPaddedSize) {
+  TempDir dir;
+  const std::string path = dir.file("short.db");
+  {
+    OracleDb db(path);
+    db.exec("PRAGMA page_size=1024; CREATE TABLE t(a);"
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)"
+            " INSERT INTO t(rowid, a) SELECT i, x'0102' FROM n;");
+  }
+  // Every cell (6 bytes) becomes an empty payload: 2 bytes, padded to 4,
+  // and 2 bytes of fragmentation each.
+  const PageNumber root = 2;
+  const std::size_t page = std::size_t{root - 1} * 1024;
+  std::vector<unsigned char> file = test_support::read_file(path);
+  const std::size_t cells = test_support::read_be(file, page + 3, 2);
+  ASSERT_EQ(cells, 100u);  // all on the root leaf
+  for (std::size_t i = 0; i < cells; ++i) {
+    const std::size_t cell = test_support::read_be(file, page + 8 + 2 * i, 2);
+    test_support::overwrite_file(path, page + cell, {0x00, static_cast<unsigned char>(i + 1), 0x00, 0x00});
+  }
+  test_support::overwrite_file(path, page + 7, {200});
+  {
+    OracleDb db(path);
+    ASSERT_EQ(db.integrity_check(), "ok");
+  }
+  Writer w(path);
+  for (std::int64_t rowid = 101; rowid <= 160; ++rowid) {
+    require_ok(btree::insert_row(*w.pager, root, rowid, view(row_record(value_for(rowid, 40)))), "insert");
+  }
+  require_ok(w.pager->flush(), "flush");
+  OracleDb db(path);
+  EXPECT_EQ(db.integrity_check(), "ok");
+  EXPECT_EQ(db.query("SELECT count(*) FROM t").at(0).at(0), "160");
+}
+
+// A row's payload must be a record SQLite accepts: its integrity check
+// reports a header size below 2 (no columns) as "Bad cell header size".
+TEST(BtreeWriteTest, PayloadsThatAreNotRecordsAreRefused) {
+  TempDir dir;
+  Writer w(dir.file("records.db"));
+  require_ok(w.pager->initialize(1024), "initialize");
+  const PageNumber root = btree::create_table(*w.pager).value();
+  const std::string empty;
+  const std::string no_columns(1, '\x01');
+  const std::string header_only(1, '\x02');         // header size 2 in a 1-byte payload
+  const std::string short_header("\x03\x01", 2);    // header size 3 in a 2-byte payload
+  for (const std::string* payload : {&empty, &no_columns, &header_only, &short_header}) {
+    EXPECT_EQ(btree::insert_row(*w.pager, root, 1, view(*payload)).code(), StatusCode::kMisuse);
+  }
+  require_ok(btree::insert_row(*w.pager, root, 1, view(row_record("x"))), "a record");
+  w.pager->discard();
+}
+
+// Rows are limited to SQLite's SQLITE_MAX_LENGTH, so SQLite can read every
+// row sqlite-mt writes (it reports SQLITE_TOOBIG above it).
+TEST(BtreeWriteTest, RowsAreLimitedToSqlitesMaximumLength) {
+  EXPECT_EQ(btree::kMaxRecordSize, 1000000000u);
+  TempDir dir;
+  Writer w(dir.file("limit.db"));
+  require_ok(w.pager->initialize(1024), "initialize");
+  const PageNumber root = btree::create_table(*w.pager).value();
+  // A view one byte over the limit over a small buffer: the size is refused
+  // before any byte past the record header is read.
+  const std::string record = row_record("x");
+  const ByteView too_big(reinterpret_cast<const std::uint8_t*>(record.data()), btree::kMaxRecordSize + 1);
+  EXPECT_EQ(btree::insert_row(*w.pager, root, 1, too_big).code(), StatusCode::kLimitExceeded);
+  w.pager->discard();
 }
 
 }  // namespace

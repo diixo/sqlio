@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace sqlite_mt {
@@ -17,6 +18,9 @@ constexpr Status kBadPageType(StatusCode::kCorrupt, "not a b-tree page");
 constexpr Status kBadPageHeader(StatusCode::kCorrupt, "b-tree page header out of range");
 constexpr Status kBadCellPointer(StatusCode::kCorrupt, "cell pointer outside the cell content area");
 constexpr Status kBadCell(StatusCode::kCorrupt, "cell runs past the end of its page");
+constexpr Status kBadFreeblock(StatusCode::kCorrupt, "freeblock chain damaged");
+constexpr Status kBadFreeSpace(StatusCode::kCorrupt, "free space on the page out of range");
+constexpr Status kOverlap(StatusCode::kCorrupt, "cells or freeblocks overlap");
 constexpr Status kBadChild(StatusCode::kCorrupt, "child page of the wrong kind");
 constexpr Status kTooDeep(StatusCode::kCorrupt, "b-tree deeper than SQLite allows (or a cycle)");
 constexpr Status kRowidOrder(StatusCode::kCorrupt, "rowids out of order");
@@ -51,6 +55,33 @@ std::size_t page_header_size(PageType type) {
   return (type == PageType::kLeafTable || type == PageType::kLeafIndex) ? 8 : 12;
 }
 
+// The bytes the cell at `at` occupies, as SQLite's cellSizePtr counts them
+// (local payload, the overflow page number if any, and at least 4 bytes);
+// 0 if it does not fit before `end`.
+std::size_t cell_extent(const std::uint8_t* base, std::size_t at, std::size_t end, PageType type,
+                        std::uint32_t usable) {
+  std::size_t n = at;
+  const bool leaf = type == PageType::kLeafTable || type == PageType::kLeafIndex;
+  if (!leaf) n += 4;
+  if (n >= end) return 0;
+  const Result<sqlite_format::Varint> first = get_varint(base + n, end - n);
+  if (!first.ok()) return 0;
+  n += first.value().size;
+  if (type != PageType::kInteriorTable) {
+    const std::uint64_t payload = first.value().value;
+    if (type == PageType::kLeafTable) {
+      if (n >= end) return 0;
+      const Result<sqlite_format::Varint> rowid = get_varint(base + n, end - n);
+      if (!rowid.ok()) return 0;
+      n += rowid.value().size;
+    }
+    const std::size_t local = local_payload_size(payload, usable, type == PageType::kLeafTable);
+    n += local + (local < payload ? 4 : 0);
+  }
+  const std::size_t size = std::max<std::size_t>(n - at, 4);
+  return at + size <= end ? size : 0;
+}
+
 }  // namespace
 
 Result<Page> read_page(Pager& pager, PageNumber number) {
@@ -73,10 +104,49 @@ Result<Page> read_page(Pager& pager, PageNumber number) {
   if (pointers_end > usable || pointers_end > content_start || content_start > usable) {
     return kBadPageHeader;
   }
-  const std::uint8_t* pointers = page.bytes->data() + header_end;
+  const std::uint8_t* base = page.bytes->data();
+  const std::uint8_t* pointers = base + header_end;
+  // Freeblocks, as SQLite's btreeComputeFreeSpace checks them: each at
+  // least 4 bytes, inside the content area, in ascending order with gaps of
+  // at least 4 bytes; the free space they, the gap and the fragmented bytes
+  // add up to must fit between the pointer array and the end of the page.
+  std::vector<std::pair<std::size_t, std::size_t>> used;  // [start, end) of cells and freeblocks
+  used.reserve(std::size_t{page.cell_count} + 4);
+  std::size_t free_bytes = std::size_t{p[7]} + content_start;
+  std::size_t block = get_be(p + 1, 2);
+  if (block != 0) {
+    if (block < content_start) return kBadFreeblock;
+    std::size_t next = 0;
+    std::size_t size = 0;
+    for (;;) {
+      if (block > usable - 4) return kBadFreeblock;  // also keeps the reads below on the page
+      next = get_be(base + block, 2);
+      size = get_be(base + block + 2, 2);
+      if (size < 4) return kBadFreeblock;
+      free_bytes += size;
+      used.emplace_back(block, block + size);
+      if (next < block + size + 4) break;
+      block = next;
+    }
+    if (next > 0) return kBadFreeblock;
+    if (block + size > usable) return kBadFreeblock;
+  }
+  // (It cannot be below the end of the pointer array, SQLite's other bound:
+  // the content area was already checked to start after it.)
+  if (free_bytes > usable) return kBadFreeSpace;
+  // Cells: each starts in the content area, fits on the page with SQLite's
+  // 4-byte minimum (so it starts at most 4 bytes before the end), and
+  // overlaps no other cell or freeblock.
   for (std::uint16_t i = 0; i < page.cell_count; ++i) {
     const std::size_t at = get_be(pointers + 2 * i, 2);
-    if (at < content_start || at >= usable) return kBadCellPointer;
+    if (at < content_start) return kBadCellPointer;
+    const std::size_t size = cell_extent(base, at, usable, page.type, usable);
+    if (size == 0) return kBadCell;
+    used.emplace_back(at, at + size);
+  }
+  std::sort(used.begin(), used.end());
+  for (std::size_t i = 1; i < used.size(); ++i) {
+    if (used[i].first < used[i - 1].second) return kOverlap;
   }
   return page;
 }

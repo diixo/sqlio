@@ -35,7 +35,14 @@ namespace btree {
 // A new, empty table b-tree; returns its root page.
 Result<PageNumber> create_table(Pager& pager);
 
-// Inserts the row, or replaces it if `rowid` exists (an update).
+// SQLite's SQLITE_MAX_LENGTH: SQLite refuses to read a value, and to
+// write a record, longer than this (SQLITE_TOOBIG), so no row is larger.
+constexpr std::uint64_t kMaxRecordSize = 1000000000;
+
+// Inserts the row, or replaces it if `rowid` exists (an update). `payload`
+// must start with a record header of at least 2 bytes that fits in it
+// (MISUSE otherwise: SQLite's integrity check rejects a header size below
+// 2); LIMIT_EXCEEDED above kMaxRecordSize.
 Status insert_row(Pager& pager, PageNumber root, std::int64_t rowid, ByteView payload);
 
 // Deletes the row; returns whether it existed.

@@ -130,8 +130,10 @@ TEST(SqliteSerialTypeTest, Sizes) {
     ASSERT_TRUE(size.ok()) << c.first;
     EXPECT_EQ(size.value(), c.second) << c.first;
   }
-  EXPECT_EQ(serial_type_size(10).status().code(), StatusCode::kCorrupt);
-  EXPECT_EQ(serial_type_size(11).status().code(), StatusCode::kCorrupt);
+  // 10 and 11 are reserved; SQLite reads them as NULL without bytes
+  // (sqlite3VdbeSerialGet), and so must we.
+  EXPECT_EQ(serial_type_size(10).value(), 0u);
+  EXPECT_EQ(serial_type_size(11).value(), 0u);
   EXPECT_EQ(serial_type_size(13 + 2 * 100, 99).status().code(), StatusCode::kCorrupt);
 }
 
@@ -225,12 +227,9 @@ TEST(SqliteRecordTest, MalformedRecordsAreCorrupt) {
   const auto corrupt = [](const Bytes& bytes) {
     return decode_record(bytes.data(), bytes.size()).status().code() == StatusCode::kCorrupt;
   };
-  EXPECT_TRUE(corrupt({}));                           // no header size
   EXPECT_TRUE(corrupt({0x05, 0x00}));                 // header size beyond the record
-  EXPECT_TRUE(corrupt({0x00}));                       // header size smaller than itself
+  EXPECT_TRUE(corrupt({0x80, 0x01}));                 // header size 1, smaller than its 2-byte varint
   EXPECT_TRUE(corrupt({0x03, 0x00, 0x81}));           // a type varint runs past the header
-  EXPECT_TRUE(corrupt({0x02, 0x0A}));                 // reserved type 10
-  EXPECT_TRUE(corrupt({0x02, 0x0B}));                 // reserved type 11
   EXPECT_TRUE(corrupt({0x02, 0x04, 0x00, 0x01}));     // 4-byte integer, 2 bytes left
   EXPECT_TRUE(corrupt({0x02, 0x13, 'a', 'b'}));       // 3-byte text, 2 bytes left
   EXPECT_TRUE(corrupt({0x02, 0x01, 0x05, 0x00}));     // a byte after the last value
@@ -274,6 +273,48 @@ std::vector<Bytes> leaf_payloads(const std::vector<unsigned char>& file, std::si
 // Byte-for-byte agreement (FR-FMT-06): for values of every serial type,
 // the record SQLite stores equals the one encode_record builds, and
 // decode_record reads SQLite's record back to the same values.
+// SQLite never writes these, but reads an empty payload and a header size
+// of 0 as a record without columns (OP_Column, "for historical reasons").
+TEST(SqliteRecordTest, EmptyRecordsHaveNoColumns) {
+  const Bytes empty;
+  const Bytes zero = {0x00, 0x00, 0x00};  // e.g. a padded empty cell read whole
+  for (const Bytes* record : {&empty, &zero}) {
+    const Result<std::vector<Value>> values = decode_record(record->data(), record->size());
+    ASSERT_TRUE(values.ok()) << values.status().to_string();
+    EXPECT_TRUE(values.value().empty());
+  }
+}
+
+TEST(SqliteRecordTest, ReservedTypesReadAsNull) {
+  const Bytes record = {0x04, 0x0A, 0x0B, 0x01, 0x07};  // types 10, 11, 1; value 7
+  const Result<std::vector<Value>> values = decode_record(record.data(), record.size());
+  ASSERT_TRUE(values.ok()) << values.status().to_string();
+  ASSERT_EQ(values.value().size(), 3u);
+  EXPECT_EQ(values.value()[0].type, Value::Type::kNull);
+  EXPECT_EQ(values.value()[1].type, Value::Type::kNull);
+  EXPECT_EQ(values.value()[2].integer, 7);
+}
+
+// SQLite refuses a record header larger than 98307 bytes (32768 columns of
+// at most 3 bytes each, plus the size itself; sqlite3VdbeRecordCompare,
+// OP_Column), so a crafted header cannot make the decoder build a huge
+// list of types.
+TEST(SqliteRecordTest, HeaderOverTheSqliteLimitIsCorrupt) {
+  const auto record_with_header = [](std::size_t header_size) {
+    Bytes record(header_size, 0x00);  // NULL types after the size
+    record[0] = static_cast<std::uint8_t>(0x80 | (header_size >> 14));
+    record[1] = static_cast<std::uint8_t>(0x80 | ((header_size >> 7) & 0x7F));
+    record[2] = static_cast<std::uint8_t>(header_size & 0x7F);
+    return record;
+  };
+  const Bytes largest = record_with_header(98307);
+  const Result<std::vector<Value>> ok = decode_record(largest.data(), largest.size());
+  ASSERT_TRUE(ok.ok()) << ok.status().to_string();
+  EXPECT_EQ(ok.value().size(), 98304u);
+  const Bytes over = record_with_header(98308);
+  EXPECT_EQ(decode_record(over.data(), over.size()).status().code(), StatusCode::kCorrupt);
+}
+
 TEST(SqliteRecordTest, MatchesTheRecordsSqliteWrites) {
   test_support::TempDir dir;
   const std::string path = dir.file("records.db");

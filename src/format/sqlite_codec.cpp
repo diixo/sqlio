@@ -12,7 +12,6 @@ namespace {
 constexpr Status kTruncatedVarint(StatusCode::kCorrupt, "varint runs past the end of its data");
 constexpr Status kBadHeaderSize(StatusCode::kCorrupt, "record header size out of range");
 constexpr Status kHeaderOverrun(StatusCode::kCorrupt, "record serial types overrun the header");
-constexpr Status kReservedType(StatusCode::kCorrupt, "reserved serial type 10 or 11");
 constexpr Status kValueTooLong(StatusCode::kCorrupt, "record value longer than its data");
 constexpr Status kBodySizeMismatch(StatusCode::kCorrupt, "record values do not end at its size");
 
@@ -121,7 +120,7 @@ Result<std::size_t> serial_type_size(std::uint64_t type, std::size_t limit) {
   if (type <= 6) return kIntegerWidth[type];
   if (type == 7) return std::size_t{8};
   if (type == 8 || type == 9) return std::size_t{0};
-  if (type == 10 || type == 11) return kReservedType;
+  if (type == 10 || type == 11) return std::size_t{0};  // reserved: NULL, as SQLite reads them
   const std::uint64_t length = (type - 12) / 2;
   if (length > limit) return kValueTooLong;
   return static_cast<std::size_t>(length);
@@ -167,10 +166,16 @@ std::string encode_record(const std::vector<Value>& values, std::uint32_t schema
 }
 
 Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t size) {
+  // An empty payload, or a header size of 0, is a record without columns:
+  // SQLite never writes one but reads it so ("for historical reasons",
+  // OP_Column), every column taking its default.
+  if (size == 0) return std::vector<Value>();
   const Result<Varint> header = get_varint(data, size);
   if (!header.ok()) return header.status();
   const std::uint64_t header_size = header.value().value;
+  if (header_size == 0) return std::vector<Value>();
   if (header_size < header.value().size || header_size > size) return kBadHeaderSize;
+  if (header_size > kMaxRecordHeader) return kBadHeaderSize;
 
   std::vector<std::uint64_t> types;
   std::size_t at = header.value().size;
@@ -191,7 +196,7 @@ Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t s
     const std::size_t n = length.value();
     if (n > size - at) return kValueTooLong;
     Value value;
-    if (type == 0) {
+    if (type == 0 || type == 10 || type == 11) {
       value = Value::null();
     } else if (type <= 6) {
       value = Value::of_integer(sign_extend(get_be(p, n), n));

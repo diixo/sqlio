@@ -69,8 +69,9 @@ inline bool operator!=(const Value& a, const Value& b) noexcept { return !(a == 
 // for a NaN real, which SQLite stores as NULL.
 std::uint64_t serial_type(const Value& value, std::uint32_t schema_format = 4) noexcept;
 
-// Bytes the value of `serial_type` occupies; kCorrupt for the reserved
-// types 10 and 11, and for lengths beyond `limit` (to bound allocation).
+// Bytes the value of `serial_type` occupies (0 for the reserved types 10
+// and 11, which SQLite reads as NULL); kCorrupt for lengths beyond `limit`
+// (to bound allocation).
 Result<std::size_t> serial_type_size(std::uint64_t serial_type,
                                      std::size_t limit = static_cast<std::size_t>(-1));
 
@@ -79,10 +80,16 @@ Result<std::size_t> serial_type_size(std::uint64_t serial_type,
 // The record SQLite writes for `values`.
 std::string encode_record(const std::vector<Value>& values, std::uint32_t schema_format = 4);
 
-// Decodes a whole record of `size` bytes; a real with NaN bits reads as
-// NULL, as in SQLite. kCorrupt if the header size is
-// impossible, the serial types do not end exactly at the header size, a
-// reserved type appears, or the values do not end exactly at `size`.
+// SQLite's largest record header: 32768 columns of up to 3-byte types plus
+// the size itself (sqlite3VdbeRecordCompare, OP_Column).
+constexpr std::uint64_t kMaxRecordHeader = 98307;
+
+// Decodes a whole record of `size` bytes; a real with NaN bits and the
+// reserved types 10 and 11 read as NULL, and an empty record or a header
+// size of 0 as no columns, as in SQLite. kCorrupt if the
+// header size is impossible or above kMaxRecordHeader, the serial types do
+// not end exactly at the header size, or the values do not end exactly at
+// `size`.
 Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t size);
 
 }  // namespace sqlite_format

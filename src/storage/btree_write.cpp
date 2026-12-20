@@ -34,7 +34,8 @@ constexpr Status kWrongColumnCount(StatusCode::kMisuse, "wrong number of column 
 constexpr Status kShortRecord(StatusCode::kUnsupported,
                               "row predates a column with a DEFAULT (ALTER TABLE ADD COLUMN)");
 
-constexpr std::uint64_t kMaxPayload = 0x7FFFFFFF;
+constexpr std::uint64_t kMaxPayload = kMaxRecordSize;
+constexpr Status kNotARecord(StatusCode::kMisuse, "row payload is not a record with at least one column");
 
 // One page's content as cells (raw bytes, as stored) plus, for interior
 // pages, the right child. Cell bytes:
@@ -110,11 +111,17 @@ Result<Node> load(Pager& pager, PageNumber number) {
   return node;
 }
 
+// The bytes a cell takes on its page: SQLite gives every cell at least 4
+// (fillInCell, cellSizePtr), so a shorter one (a row with a payload of 0 or
+// 1 bytes, or a short index entry) is followed by padding. Cells are kept
+// without it, so they move between leaf and interior pages unchanged.
+std::size_t stored_size(const Bytes& cell) { return std::max<std::size_t>(cell.size(), 4); }
+
 // Whether `cells` fit one page with this header position and kind.
 bool fits(const std::vector<Bytes>& cells, std::size_t first, std::size_t count, bool leaf,
           std::size_t offset, std::uint32_t usable) {
   std::size_t used = offset + header_size(leaf) + 2 * count;
-  for (std::size_t i = first; i < first + count; ++i) used += cells[i].size();
+  for (std::size_t i = first; i < first + count; ++i) used += stored_size(cells[i]);
   return used <= usable;
 }
 
@@ -133,7 +140,7 @@ Status store(Pager& pager, PageNumber number, const Node& node, std::size_t firs
   std::size_t content = usable;
   for (std::size_t i = 0; i < count; ++i) {
     const Bytes& cell = node.cells[first + i];
-    content -= cell.size();
+    content -= stored_size(cell);  // padding bytes stay zero
     std::copy(cell.begin(), cell.end(), bytes.begin() + static_cast<std::ptrdiff_t>(content));
     put_be(content, 2, h + header_size(node.leaf) + 2 * i);
   }
@@ -154,7 +161,7 @@ Result<Bytes> make_payload_cell(Pager& pager, const std::int64_t* rowid, ByteVie
   if (rowid != nullptr) at += put_varint(static_cast<std::uint64_t>(*rowid), cell.data() + at);
   cell.resize(at);
   cell.insert(cell.end(), payload.data(), payload.data() + local);
-  if (local == payload.size()) return cell;
+  if (local == payload.size()) return cell;  // store() pads a cell under 4 bytes
   // Overflow pages, written front to back.
   const std::size_t per_page = usable - 4;
   std::vector<PageNumber> chain;
@@ -723,6 +730,10 @@ Result<PageNumber> create_table(Pager& pager) {
 }
 
 Status insert_row(Pager& pager, PageNumber root, std::int64_t rowid, ByteView payload) {
+  // A record with at least one column: a header size of at least 2 that
+  // fits in the payload.
+  const Result<sqlite_format::Varint> header = get_varint(payload.data(), payload.size());
+  if (!header.ok() || header.value().value < 2 || header.value().value > payload.size()) return kNotARecord;
   Node leaf;
   PageNumber leaf_page = 0;
   Result<std::vector<Step>> path = descend(pager, root, rowid, leaf, leaf_page);
