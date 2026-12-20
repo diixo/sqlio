@@ -28,6 +28,7 @@ add_executable(sqlite_mt_unit_tests
   oracle/sqlite_oracle_test.cpp
   format/sqlite_codec_test.cpp
   format/compare_test.cpp
+  sql/number_test.cpp
   format/wal_format_test.cpp
   storage/pager_test.cpp
   storage/wal_test.cpp
@@ -51,7 +52,8 @@ target_include_directories(sqlite_mt_unit_tests PRIVATE
   "${PROJECT_SOURCE_DIR}/tests")  # tests/support/
 
 target_compile_definitions(sqlite_mt_unit_tests PRIVATE
-  EXPECTED_VERSION_STRING="${PROJECT_VERSION}")
+  EXPECTED_VERSION_STRING="${PROJECT_VERSION}"
+  SQLITE_MT_SQLITE_AMALGAMATION="${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c")
 
 sqlite_mt_configure_target(sqlite_mt_unit_tests)
 
