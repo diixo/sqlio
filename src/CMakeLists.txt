@@ -26,6 +26,7 @@ add_library(sqlite_mt
   sql/functions.cpp
   sql/lexer.cpp
   sql/number.cpp
+  sql/parser.cpp
   sql/value.cpp
   storage/versioned_table.cpp
   transaction/connection.cpp

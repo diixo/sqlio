@@ -193,6 +193,7 @@ Each error carries an sqlite-mt code and the SQLite result code an application e
 | Bound parameters | 32766 | 32766 | `SQLITE_ERROR` |
 | TEXT or BLOB value | 64 MiB | 1,000,000,000 bytes | `SQLITE_TOOBIG` |
 | Expression nesting depth | 1000 | 1000 | `SQLITE_ERROR` ("Expression tree is too large") |
+| Parser nesting (constructs waiting for an expression: operators, parentheses, calls, CASE, ...) | 200 levels | 2500 entries of the parser stack (`SQLITE_LIMIT_PARSER_DEPTH`) | `SQLITE_ERROR` |
 | Columns per table and per result | 2000 | 2000 | `SQLITE_ERROR` ("too many columns") |
 
 Each is set per connection within the ceilings of `core/limits.h` (the `limit` function of ADR-0008).
@@ -208,6 +209,7 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
 
 - **New rowids.** SQLite gives a new row `max(rowid) + 1` (1 in an empty table), and random free rowids once `INT64_MAX` is used (`SQLITE_FULL` with AUTOINCREMENT). sqlite-mt allocates from a per-table counter outside validation, so concurrent inserts do not conflict (file format spec §13; compatibility matrix): after the highest row is deleted, or after a rollback or retry, its next rowid is higher than SQLite's. Once the counter has handed out `INT64_MAX` an insert without an explicit rowid fails with `SQLITE_FULL`, also without AUTOINCREMENT. The differential tests therefore compare rows by their explicit columns and do not compare automatically allocated rowids or `last_insert_rowid`.
 - **Lower default limits** for the SQL text (16 MiB) and for a value (64 MiB) than SQLite's 1,000,000,000 bytes (§7): longer ones are `SQLITE_TOOBIG` here. The tests set the oracle's limits to sqlite-mt's with `sqlite3_limit`.
+- **Parser nesting** (§7): sqlite-mt refuses a text nested more than 200 levels deep (operators waiting for an operand, parentheses, function calls, CASE, CAST, ...), where SQLite's limit is 2500 entries of its LALR parser stack, which a recursive-descent parser cannot count. Each level takes at most a few entries of SQLite's stack, so every text within sqlite-mt's limit is within SQLite's, and every text SQLite refuses for depth sqlite-mt refuses too; texts between the two limits (such as 300 nested parentheses) are refused only by sqlite-mt.
 - **Statement-level rollback** on `SQLITE_TOOBIG`, `SQLITE_FULL` and `SQLITE_NOMEM` (§2.6), where SQLite rolls the transaction back unless the statement uses a statement journal.
 - **The snapshot of a deferred transaction** is taken at `BEGIN`, not at the first read (ADR-0008).
 - **Commit conflicts** of plain transactions (`SQLITE_BUSY_SNAPSHOT`), which SQLite, with one writer, does not have (ADR-0001, ADR-0008).
