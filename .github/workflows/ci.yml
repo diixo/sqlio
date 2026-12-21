@@ -41,7 +41,7 @@ jobs:
           - { name: "Windows MSVC Release", os: windows-2022, preset: msvc-release }
           - { name: "Linux GCC", os: ubuntu-24.04, preset: linux-gcc }
           - { name: "Linux Clang", os: ubuntu-24.04, preset: linux-clang }
-          - { name: "macOS AppleClang", os: macos-15, preset: macos-clang }
+          - { name: "macOS AppleClang", os: macos-latest, preset: macos-clang }
           - { name: "Linux ASan+UBSan", os: ubuntu-24.04, preset: asan, sanitizer: true }
           - { name: "Linux TSan", os: ubuntu-24.04, preset: tsan, sanitizer: true }
           # The conformance toolset (ADR-0009): SQLite's corpus of database files
