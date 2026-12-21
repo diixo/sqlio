@@ -9,6 +9,8 @@
 
 #include "sql/parser.h"
 
+#include "support/sqlite_verdict.h"
+
 #include <sqlite3.h>
 
 #include <gtest/gtest.h>
@@ -31,39 +33,8 @@ struct Verdict {
   std::string message;
 };
 
-// Errors SQLite raises from the text alone, before looking at the schema.
-bool is_parse_error(const std::string& m) {
-  static const char* const kParseErrors[] = {"syntax error", "unrecognized token", "incomplete input",
-                                             "Expression tree is too large", "Recursion limit",
-                                             "variable number must be between", "too many SQL variables",
-                                             "too many arguments on function",
-                                             "all VALUES must have the same number of terms",
-                                             "string or blob too big", "statement too long",
-                                             "too many columns in set list"};
-  for (const char* p : kParseErrors) {
-    if (m.find(p) != std::string::npos) return true;
-  }
-  return false;
-}
-
-// Checks SQLite makes in the middle of parsing (in grammar actions, as a
-// CREATE TABLE is built): the rest of the text was never parsed, so such an
-// error says nothing about whether it is well-formed.
-bool is_mid_parse_error(const std::string& m) {
-  static const char* const kMidParse[] = {"duplicate column name", "too many columns on", "already exists",
-                                          "there is already an index named", "reserved for internal use",
-                                          "AUTOINCREMENT is only allowed", "has more than one primary key",
-                                          "unknown table option", "unknown database",
-                                          "expressions prohibited in PRIMARY KEY", "unsupported use of NULLS",
-                                          "a JOIN clause is required before",
-                                          "generated columns cannot be part of the PRIMARY KEY",
-                                          "must have at least one non-generated column", "clause should come after",
-                                          "too many terms in compound SELECT", "error in generated column", "no such collation sequence"};
-  for (const char* p : kMidParse) {
-    if (m.find(p) != std::string::npos) return true;
-  }
-  return false;
-}
+bool is_parse_error(const std::string& m) { return test_support::is_sqlite_parse_error(m); }
+bool is_mid_parse_error(const std::string& m) { return test_support::is_sqlite_mid_parse_error(m); }
 
 class Oracle {
  public:
@@ -219,6 +190,8 @@ const char* const kOther[] = {
     "SELECT", "SELECT 1 +", "SELECT * FROM", "SELECT 1 FROM t WHERE", "SELECT (1", "SELECT 1)", "SELECT a b c",
     "SELECT cast FROM t", "SELECT raise FROM t", "SELECT cast.* FROM t", "SELECT raise.* FROM t",
     "SELECT current_date.* FROM t",
+    // A name holding the words of a parse error ("no such column: ...").
+    "SELECT\"+aunrecognized tokenaa\"U", "SELECT \"near \"\"x\"\": syntax error\" FROM t",
     // SQLite stops at the unknown collation; the rest is never parsed.
     "CREATE TABLE coalesce ( GENERATED RAISE END RAISE abs /*c*/ , /*c*/ TEXT COLLATE /*c*/ VARCHAR , COMMIT TEMP VARCHAR JOIN", "SELECT 1 left", "SELECT 1 NOT 2", "SELECT 123abc",
     "SELECT 1__0", "SELECT 1_", "SELECT ?0", "SELECT ?32767", "SELECT ?99999999999999999999", "SELECT #1",

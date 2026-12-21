@@ -11,6 +11,7 @@
 
 #include "catalog/table_schema.h"
 #include "sql/parser.h"
+#include "support/sqlite_verdict.h"
 
 #include <sqlite3.h>
 
@@ -30,12 +31,6 @@ using namespace sqlite_mt::sql;  // NOLINT(google-build-using-namespace)
   std::abort();
 }
 
-bool contains_any(const std::string& m, std::initializer_list<const char*> parts) {
-  for (const char* p : parts) {
-    if (m.find(p) != std::string::npos) return true;
-  }
-  return false;
-}
 
 const char* const kTokens[] = {
     "SELECT", "FROM", "WHERE", "ORDER", "BY", "LIMIT", "OFFSET", "AS", "ALL", "DISTINCT", "INSERT", "INTO",
@@ -103,23 +98,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   const std::string message = rc == SQLITE_OK ? std::string() : sqlite3_errmsg(db);
   const ParseResult ours = parse_statement(sql);
 
-  if (rc != SQLITE_OK && contains_any(message, {"duplicate column name", "too many columns on", "already exists",
-                                                "there is already an index named", "reserved for internal use",
-                                                "AUTOINCREMENT is only allowed", "has more than one primary key",
-                                                "unknown table option", "unknown database",
-                                                "expressions prohibited in PRIMARY KEY", "unsupported use of NULLS",
-                                                "a JOIN clause is required before",
-                                                "generated columns cannot be part of the PRIMARY KEY",
-                                                "must have at least one non-generated column",
-                                                "clause should come after", "too many terms in compound SELECT", "error in generated column", "no such collation sequence"})) {
+  if (rc != SQLITE_OK && sqlite_mt::test_support::is_sqlite_mid_parse_error(message)) {
     return 0;  // SQLite stopped mid-parse: the rest of the text was never parsed
   }
-  const bool sqlite_rejects =
-      rc != SQLITE_OK &&
-      contains_any(message, {"syntax error", "unrecognized token", "incomplete input", "Expression tree is too large",
-                             "Recursion limit", "variable number must be between", "too many SQL variables",
-                             "too many arguments on function", "all VALUES must have the same number of terms",
-                             "string or blob too big", "statement too long", "too many columns in set list"});
+  const bool sqlite_rejects = rc != SQLITE_OK && sqlite_mt::test_support::is_sqlite_parse_error(message);
   if (sqlite_rejects) {
     if (ours.status.ok()) fail("SQLite rejects, sqlite-mt accepts", sql);
     return 0;

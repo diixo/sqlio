@@ -23,3 +23,4 @@ sqlite_mt_add_fuzzer(sql_value_fuzz sql_value_fuzz.cpp)
 target_link_libraries(sql_value_fuzz PRIVATE sqlite3_oracle)  # the oracle (ADR-0007)
 sqlite_mt_add_fuzzer(sql_parse_fuzz sql_parse_fuzz.cpp)
 target_link_libraries(sql_parse_fuzz PRIVATE sqlite3_oracle)  # the oracle (ADR-0007)
+target_include_directories(sql_parse_fuzz PRIVATE "${PROJECT_SOURCE_DIR}/tests")  # support/sqlite_verdict.h
