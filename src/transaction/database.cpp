@@ -17,10 +17,16 @@ namespace {
 constexpr Status kClosed(StatusCode::kMisuse, "the database is closed");
 constexpr Status kCloseNoMemory(StatusCode::kNoMemory, "out of memory while closing: the WAL is kept for the next open");
 
+// Names fold as SQLite folds them: ASCII letters only, whatever the locale.
 std::string upper(std::string s) {
-  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
   return s;
 }
+
+// The schema table's own definition (sqlite3InitOne's).
+constexpr const char* kSchemaTableSql =
+    "CREATE TABLE sqlite_master(type text,name text,tbl_name text,rootpage int,sql text)";
 
 }  // namespace
 
@@ -71,6 +77,26 @@ Result<catalog::Catalog*> Database::catalog() {
 Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, const std::string& name) {
   if (closed_) return kClosed;
   if (catalog_ == nullptr) return catalog_status_;
+  // sqlite_schema and sqlite_master name the schema table itself
+  // (sqlite3FindTable); its rows are read by the executor (M4-8).
+  if (catalog::same_name(name, "sqlite_master") || catalog::same_name(name, "sqlite_schema")) {
+    ResolvedTable schema_table;
+    schema_table.entry = {"table", "sqlite_master", "sqlite_master", 1, kSchemaTableSql};
+    std::lock_guard<std::mutex> guard(schemas_mutex_);
+    auto it = schemas_.find(kSchemaTableSql);
+    if (it == schemas_.end()) {
+      Result<catalog::TableSchema> parsed = catalog::table_schema(kSchemaTableSql);
+      if (!parsed.ok()) return parsed.status();
+      it = schemas_.emplace(kSchemaTableSql, std::make_shared<const catalog::TableSchema>(std::move(parsed).value()))
+               .first;
+    }
+    schema_table.schema = it->second;
+    schema_table.table_status = Status(StatusCode::kUnsupported, "reading sqlite_schema comes with the executor");
+    return std::optional<ResolvedTable>(std::move(schema_table));
+  }
+  if (catalog::same_name(name, "sqlite_temp_master") || catalog::same_name(name, "sqlite_temp_schema")) {
+    return Status(StatusCode::kUnsupported, "the temp schema is not supported");
+  }
   Result<std::optional<catalog::CatalogEntry>> found = find_in_catalog(txn, *catalog_, name);
   if (!found.ok()) return found.status();
   if (!found.value() || found.value()->type == "index" || found.value()->type == "trigger") {

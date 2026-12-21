@@ -51,6 +51,7 @@ enum class ExprKind : std::uint8_t {
   kIn,        // left IN (list...)
   kCase,      // CASE [left] WHEN list[0] THEN list[1] ... [ELSE list[last]] END
   kLike,      // a function call like/glob/regexp/match(list...) written infix: `text` is the operator
+  kVector,    // a row value (list...); only in schemas (ParseMode::kSchema)
 };
 
 struct Expr {

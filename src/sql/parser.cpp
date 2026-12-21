@@ -700,8 +700,22 @@ class Parser {
         const ExprId e = expr(0);
         if (failed_) return kNoExpr;
         if (at(Tk::kComma)) {
-          unsupported("row values are not supported");
-          return kNoExpr;
+          if (mode_ == ParseMode::kStatement) {
+            unsupported("row values are not supported");
+            return kNoExpr;
+          }
+          // A row value (TK_VECTOR, which SQLite leaves at height 1).
+          std::vector<ExprId> list{e};
+          while (accept(Tk::kComma)) {
+            const ExprId item = expr(0);
+            if (failed_) return kNoExpr;
+            list.push_back(item);
+          }
+          if (!expect(Tk::kRp)) return kNoExpr;
+          const ExprId vector = make_list(ExprKind::kVector, kNoExpr, std::move(list), start);
+          if (failed_) return kNoExpr;
+          node(vector).height = 1;
+          return vector;
         }
         if (!expect(Tk::kRp)) return kNoExpr;
         return e;
@@ -1220,17 +1234,27 @@ class Parser {
     // table_option_set: WITHOUT ROWID, STRICT, separated by commas.
     if (failed_ || tok_.end || !(at(Tk::kWithout) || is_nm(tok_.type))) return;
     do {
+      // The option words are compared as written (quotes count), as
+      // SQLite compares the token.
       if (accept(Tk::kWithout)) {
-        std::string word;
-        if (!name(&word)) return;
+        if (!nm_here()) {
+          syntax_error();
+          return;
+        }
+        const std::string word(token_text());
+        advance();
         if (ascii_lower(word) != "rowid") {
           fail(StatusCode::kError, "unknown table option", prev_end_);
           return;
         }
         ct.without_rowid = true;
       } else {
-        std::string word;
-        if (!name(&word)) return;
+        if (!nm_here()) {
+          syntax_error();
+          return;
+        }
+        const std::string word(token_text());
+        advance();
         if (ascii_lower(word) != "strict") {
           fail(StatusCode::kError, "unknown table option", prev_end_);
           return;
@@ -1360,8 +1384,10 @@ class Parser {
     if (!expect(Tk::kLp)) return false;
     column->generated_value = expr(0);
     if (failed_ || !expect(Tk::kRp)) return false;
-    // An ID; GENERATED would start the next constraint, so it is no word here.
-    if (!tok_.end && !failed_ && (tok_.type == Tk::kId || (falls_back_to_id(tok_.type) && tok_.type != Tk::kGenerated))) {
+    // An ID (a keyword that may be a name counts, GENERATED too: SQLite's
+    // state here shifts an ID, so GENERATED falls back to one and is a
+    // wrong word, not the next constraint).
+    if (!tok_.end && !failed_ && (tok_.type == Tk::kId || falls_back_to_id(tok_.type))) {
       column->generated_kind = std::string(token_text());
       const std::string lower = ascii_lower(column->generated_kind);
       if (lower != "stored" && lower != "virtual") {

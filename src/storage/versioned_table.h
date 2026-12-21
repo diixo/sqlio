@@ -93,6 +93,12 @@ class VersionedTable {
 
   TableId id() const noexcept { return id_; }
 
+  // Runs `update` on the durable base under the exclusive latch, so no read
+  // sees it half done (for a catalog entry committed outside transactions,
+  // M4-4). A key that has a chain keeps reading its chain. Nothing without
+  // a base.
+  void update_base(const std::function<void(TableBase&)>& update);
+
   struct Row {
     std::string key;
     std::string value;

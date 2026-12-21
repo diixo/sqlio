@@ -123,7 +123,10 @@ Result<std::unique_ptr<Catalog>> Catalog::load(const std::vector<SchemaEntry>& s
 }
 
 void Catalog::add_committed(const CatalogEntry& entry) {
-  base_->set(catalog_key(entry.type, entry.name), encode_entry(entry));
+  std::string key = catalog_key(entry.type, entry.name);
+  std::string value = encode_entry(entry);
+  CatalogBase* base = base_;
+  table_->update_base([&](TableBase&) { base->set(std::move(key), std::move(value)); });
 }
 
 }  // namespace catalog

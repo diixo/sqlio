@@ -28,7 +28,7 @@ Rules:
 - Dependencies point downwards only. `core` depends on nothing but the standard library. No cycles; CMake targets enforce this by listing only allowed dependencies.
 - Only `api` is public (`include/sqlite_mt/`). Everything else is internal and may change.
 - The runtime (`src/`) never includes Python or Django headers (CON-04).
-- Modules are created when a milestone needs them (spec §4.2). M1 creates `core`, `vfs` (skeleton), `storage` (in-memory) and the reference model; M2 adds `transaction` and `scheduler`. M4 adds `sql` (lexer, parser, values and functions) and `catalog` (table definitions and the versioned catalog; its lookups inside transactions are `transaction/catalog_lookup`, so that `catalog` depends on `storage` and `sql` only).
+- Modules are created when a milestone needs them (spec §4.2). M1 creates `core`, `vfs` (skeleton), `storage` (in-memory) and the reference model; M2 adds `transaction` and `scheduler`. M4 adds `sql` (lexer, parser, values and functions) and `catalog` (table definitions and the versioned catalog; its lookups inside transactions are `transaction/catalog_lookup`, so that `catalog` depends on `storage`, `format` and `sql` only, never on `transaction`; everything builds as one library, so this rule is kept by review, not by CMake).
 
 ## 2. Error model
 

@@ -210,6 +210,11 @@ VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
   return info;
 }
 
+void VersionedTable::update_base(const std::function<void(TableBase&)>& update) {
+  std::unique_lock<SharedLatch> guard(latch_);
+  if (base_ != nullptr) update(*base_);
+}
+
 Status VersionedTable::prepare_install(const StagedWrites& writes, std::unique_lock<SharedLatch>* keep_latch) {
   SQLITE_MT_TEST_POINT("storage.versioned_table.prepare_install.before_latch");
   std::unique_lock<SharedLatch> guard(latch_);

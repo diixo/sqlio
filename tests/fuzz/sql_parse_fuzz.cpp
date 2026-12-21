@@ -4,8 +4,12 @@
 // sqlite-mt's nesting limit, a documented difference), and when both take a
 // statement the prepare tails match. The input is either raw text or, to
 // reach deeper into the grammar, a sequence of SQL tokens picked by its
-// bytes. SQLite is the test oracle only (ADR-0007). A difference aborts.
+// bytes. A third kind of input puts the tokens in a CREATE TABLE column's
+// CHECK: whenever SQLite creates that table, the text it stores must read
+// back as a table definition (the catalog's ParseMode::kSchema, M4-4).
+// SQLite is the test oracle only (ADR-0007). A difference aborts.
 
+#include "catalog/table_schema.h"
 #include "sql/parser.h"
 
 #include <sqlite3.h>
@@ -59,8 +63,29 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     return d;
   }();
   if (size == 0) return 0;
+  if (data[0] % 3 == 2) {
+    std::string check;
+    for (std::size_t i = 1; i < size; ++i) {
+      if (!check.empty()) check += ' ';
+      check += kTokens[data[i] % kTokenCount];
+    }
+    // One statement only: sqlite3_exec would run what follows a ';' too.
+    if (check.find(';') != std::string::npos) return 0;
+    const std::string create = "CREATE TABLE x(a, b, c CHECK(" + check + "))";
+    if (sqlite3_exec(db, create.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) return 0;
+    sqlite3_stmt* stmt = nullptr;
+    std::string stored;
+    if (sqlite3_prepare_v2(db, "SELECT sql FROM sqlite_schema WHERE name = 'x'", -1, &stmt, nullptr) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+      stored = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+    }
+    sqlite3_finalize(stmt);
+    if (sqlite3_exec(db, "DROP TABLE x", nullptr, nullptr, nullptr) != SQLITE_OK) std::abort();
+    if (!sqlite_mt::catalog::table_schema(stored).ok()) fail("SQLite stored a table sqlite-mt cannot read", stored);
+    return 0;
+  }
   std::string text;
-  if (data[0] % 2 == 0) {
+  if (data[0] % 3 == 0) {
     text.assign(reinterpret_cast<const char*>(data + 1), size - 1);
   } else {
     for (std::size_t i = 1; i < size; ++i) {
@@ -86,7 +111,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                                                 "a JOIN clause is required before",
                                                 "generated columns cannot be part of the PRIMARY KEY",
                                                 "must have at least one non-generated column",
-                                                "clause should come after", "too many terms in compound SELECT", "error in generated column"})) {
+                                                "clause should come after", "too many terms in compound SELECT", "error in generated column", "no such collation sequence"})) {
     return 0;  // SQLite stopped mid-parse: the rest of the text was never parsed
   }
   const bool sqlite_rejects =

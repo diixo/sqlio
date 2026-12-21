@@ -582,8 +582,18 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   // two table latches, so this cannot deadlock (INV-07).
   std::vector<std::unique_lock<SharedLatch>> held;
   held.reserve(txn.writes_.size());  // before anything is pending
-  const auto abandon_all = [&txn]() noexcept {
-    for (const auto& written : txn.writes_) written.first->abandon_base();
+  // Only the bases this commit began are abandoned: one it did not begin
+  // (an empty write set, or a begin not reached) may still hold what it
+  // needs to undo nothing but an earlier, successful commit.
+  std::size_t begun_bases = 0;
+  const auto abandon_all = [&txn, &begun_bases]() noexcept {
+    std::size_t left = begun_bases;
+    for (const auto& written : txn.writes_) {
+      if (left == 0) break;
+      if (written.second.empty()) continue;
+      written.first->abandon_base();
+      --left;
+    }
   };
   try {
     for (const auto& table_writes : txn.writes_) {
@@ -592,6 +602,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
       // pending yet, and what is pending belongs to an earlier one.
       const Status begun = table_writes.first->begin_commit();
       if (!begun.ok()) return begun;
+      ++begun_bases;
     }
     for (const auto& table_writes : txn.writes_) {
       if (table_writes.second.empty()) continue;

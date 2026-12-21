@@ -203,9 +203,24 @@ class TableGenerator {
       s += pick({"", " AUTOINCREMENT"});
       s += ")";
     }
-    if (rng_() % 4 == 0) s += pick({", UNIQUE (c0)", ", CHECK (1)", ", CONSTRAINT k CHECK (c0 IS NOT 5)",
-                                    ", FOREIGN KEY (c0) REFERENCES u(y) ON DELETE CASCADE"});
-    return s + ")";
+    if (!pk_used && rng_() % 8 == 0) {
+      s += " /* c */ , CONSTRAINT pk PRIMARY KEY (c0)";
+      pk_used = true;
+    }
+    if (rng_() % 4 == 0) {
+      s += pick({", UNIQUE (c0)", ", CHECK (1)", ", CONSTRAINT k CHECK (c0 IS NOT 5)",
+                 ", FOREIGN KEY (c0) REFERENCES u(y) ON DELETE CASCADE", ", UNIQUE (c0) CHECK (1)",
+                 ", CHECK ((c0, 1) <> (1, 2))", ", CHECK (c0 GLOB 'x*' OR c0 IS NULL)",
+                 ", FOREIGN KEY (c0) REFERENCES u MATCH FULL ON INSERT NO ACTION NOT DEFERRABLE"});
+    }
+    s += ")";
+    switch (rng_() % 8) {
+      case 0: s += " WITHOUT ROWID"; break;
+      case 1: s += " STRICT"; break;
+      case 2: s += " STRICT, WITHOUT ROWID"; break;
+      default: break;
+    }
+    return s;
   }
 
  private:
@@ -223,14 +238,15 @@ class TableGenerator {
       } else if (choice == 1) {
         s += " NOT NULL";
       } else if (choice == 2) {
-        s += " DEFAULT " + pick({"5", "'x'", "-1", "+2.5", "(1 + 1)", "CURRENT_TIMESTAMP", "foo", "TRUE", "NULL",
-                                  "x'00'"});
+        s += " DEFAULT ";
+        s += pick({"5", "'x'", "-1", "+2.5", "(1 + 1)", "CURRENT_TIMESTAMP", "foo", "TRUE", "NULL", "x'00'",
+                   "(random())", "(CURRENT_TIME || 'x')", "(json('{}') -> '$')", "-0x10", "(abs(-1))"});
       } else if (choice == 3) {
         s += " COLLATE " + pick({"NOCASE", "rtrim", "BINARY", "\"NoCase\""});
       } else if (choice == 4) {
         s += " UNIQUE";
       } else if (choice == 5) {
-        s += " CHECK (1)";
+        s += pick({" CHECK (1)", " /* c */ CHECK (typeof(1) GLOB 'i*')", " CHECK ((1, 2) = (1, 2))"});
       } else if (choice == 6) {
         s += " REFERENCES u(y) ON UPDATE SET NULL";
       } else if (choice == 7) {
@@ -248,10 +264,12 @@ class TableGenerator {
   }
   std::string name(int i) {
     const std::string base = "c" + std::to_string(i);
-    switch (rng_() % 5) {
+    switch (rng_() % 7) {
+      case 5: return i == 0 ? base : pick({"key", "desc", "match", "generated", "replace", "glob", "no", "cascade"});
       case 0: return "\"" + base + "\"";
       case 1: return "[" + base + "]";
       case 2: return "`" + base + "`";
+      case 6: return "\"\xC3\x89" + base + "\"";  // non-ASCII: no case folding
       default: return base;
     }
   }
@@ -273,8 +291,8 @@ class TableGenerator {
 TEST(TableSchemaTest, RandomTablesAreReadAsSqliteDefinesThem) {
   TableGenerator gen(51);
   Checked checked;
-  for (int i = 0; i < 3000; ++i) check_table(gen.create(), &checked);
-  EXPECT_GT(checked.compared, 2000);
+  for (int i = 0; i < 5000; ++i) check_table(gen.create(), &checked);
+  EXPECT_GT(checked.compared, 2400);
 }
 
 TEST(TableSchemaTest, SqlitesRulesHold) {
@@ -295,6 +313,22 @@ TEST(TableSchemaTest, SqlitesRulesHold) {
   EXPECT_EQ(table_schema("CREATE TABLE x (a, b, PRIMARY KEY (a), PRIMARY KEY (b))").status().code(), StatusCode::kError);
   EXPECT_EQ(table_schema("CREATE TABLE x (a TEXT PRIMARY KEY AUTOINCREMENT)").status().code(), StatusCode::kError);
   EXPECT_EQ(table_schema("SELECT 1").status().code(), StatusCode::kError);
+  EXPECT_EQ(table_schema("CREATE TABLE x (a INTEGER PRIMARY KEY AUTOINCREMENT) WITHOUT ROWID").status().code(),
+            StatusCode::kError);
+  {
+    const TableSchema w = table_schema("CREATE TABLE x (a INTEGER PRIMARY KEY, b) WITHOUT ROWID").value();
+    EXPECT_EQ(w.rowid_alias, -1);
+    EXPECT_TRUE(w.columns[0].not_null);
+    EXPECT_FALSE(w.columns[1].not_null);
+    const TableSchema s = table_schema("CREATE TABLE x (a INTEGER PRIMARY KEY, b ANY, c TEXT, UNIQUE (c)) STRICT").value();
+    EXPECT_EQ(s.rowid_alias, 0);
+    EXPECT_FALSE(s.columns[0].not_null) << "the rowid is never NOT NULL";
+    EXPECT_EQ(s.columns[1].affinity, sql::Affinity::kBlob) << "ANY in a STRICT table";
+    const TableSchema k = table_schema("CREATE TABLE x (a TEXT, b INT, PRIMARY KEY (a, b)) STRICT").value();
+    EXPECT_TRUE(k.columns[0].not_null);
+    EXPECT_TRUE(k.columns[1].not_null);
+    EXPECT_EQ(table_schema("CREATE TABLE x (a ANY)").value().columns[0].affinity, sql::Affinity::kNumeric);
+  }
   EXPECT_EQ(table_schema("CREATE TABLE x AS SELECT 1").status().code(), StatusCode::kUnsupported);
   const TableSchema t = table_schema("CREATE TABLE x (\"A b\" INTEGER PRIMARY KEY, c) WITHOUT ROWID, STRICT").value();
   EXPECT_TRUE(t.without_rowid);

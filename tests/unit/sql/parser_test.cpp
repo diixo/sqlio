@@ -58,7 +58,7 @@ bool is_mid_parse_error(const std::string& m) {
                                           "a JOIN clause is required before",
                                           "generated columns cannot be part of the PRIMARY KEY",
                                           "must have at least one non-generated column", "clause should come after",
-                                          "too many terms in compound SELECT", "error in generated column"};
+                                          "too many terms in compound SELECT", "error in generated column", "no such collation sequence"};
   for (const char* p : kMidParse) {
     if (m.find(p) != std::string::npos) return true;
   }
@@ -218,7 +218,9 @@ const char* const kOther[] = {
     // SQLite rejects.
     "SELECT", "SELECT 1 +", "SELECT * FROM", "SELECT 1 FROM t WHERE", "SELECT (1", "SELECT 1)", "SELECT a b c",
     "SELECT cast FROM t", "SELECT raise FROM t", "SELECT cast.* FROM t", "SELECT raise.* FROM t",
-    "SELECT current_date.* FROM t", "SELECT 1 left", "SELECT 1 NOT 2", "SELECT 123abc",
+    "SELECT current_date.* FROM t",
+    // SQLite stops at the unknown collation; the rest is never parsed.
+    "CREATE TABLE coalesce ( GENERATED RAISE END RAISE abs /*c*/ , /*c*/ TEXT COLLATE /*c*/ VARCHAR , COMMIT TEMP VARCHAR JOIN", "SELECT 1 left", "SELECT 1 NOT 2", "SELECT 123abc",
     "SELECT 1__0", "SELECT 1_", "SELECT ?0", "SELECT ?32767", "SELECT ?99999999999999999999", "SELECT #1",
     "SELECT 'unterminated", "SELECT x'0'", "SELECT a BETWEEN 1 FROM t", "SELECT a BETWEEN 1 OR 2 AND 3",
     "SELECT a LIKE b ESCAPE c ESCAPE d", "SELECT CASE END", "SELECT CASE 1 END", "SELECT CAST(1)",
@@ -656,6 +658,22 @@ TEST(SqlParserTest, TreesHaveSqlitesShapes) {
     EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(cols[1].expr)].kind, ExprKind::kNotNull);
     EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(cols[2].expr)].kind, ExprKind::kCollate);
   }
+}
+
+// Errors SQLite raises while it parses, which the classifier cannot tell
+// from later checks (it skips texts that end in them), checked directly.
+TEST(SqlParserTest, MidParseErrorsAreSqlites) {
+  EXPECT_TRUE(parse_statement("CREATE TABLE x (a) WITHOUT rowid, STRICT").status.ok());
+  EXPECT_EQ(parse_statement("CREATE TABLE x (a) WITHOUT \"rowid\"").status.code(), StatusCode::kError);
+  EXPECT_EQ(parse_statement("CREATE TABLE x (a) 'strict'").status.code(), StatusCode::kError);
+  EXPECT_EQ(parse_statement("CREATE TABLE x (a) fast").status.code(), StatusCode::kError);
+  EXPECT_TRUE(parse_statement("CREATE TABLE x (b, a AS (1) STORED)").status.ok());
+  EXPECT_EQ(parse_statement("CREATE TABLE x (b, a AS (1) GENERATED ALWAYS AS (2))").status.code(), StatusCode::kError);
+  EXPECT_EQ(parse_statement("CREATE TABLE x (b, a AS (1) quickly)").status.code(), StatusCode::kError);
+  EXPECT_EQ(parse_statement("CREATE TABLE x (a REFERENCES u (b COLLATE nocase))").status.code(), StatusCode::kError);
+  // Row values are the schema's only (SQLite stores them in CHECK and generated columns).
+  EXPECT_EQ(parse_statement("SELECT (1, 2) = (1, 2)").status.code(), StatusCode::kUnsupported);
+  EXPECT_TRUE(parse_statement("CREATE TABLE x (a, CHECK ((a, 1) <> (2, 3)))", ParseLimits{}, ParseMode::kSchema).status.ok());
 }
 
 TEST(SqlParserTest, StatementsCarryTheirParts) {

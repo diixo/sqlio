@@ -13,6 +13,7 @@ const Status kNotCreateTable(StatusCode::kError, "not a CREATE TABLE statement")
 const Status kDuplicateColumn(StatusCode::kError, "duplicate column name");
 const Status kTwoPrimaryKeys(StatusCode::kError, "table has more than one primary key");
 const Status kAutoincrement(StatusCode::kError, "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+const Status kAutoincrementWithoutRowid(StatusCode::kError, "AUTOINCREMENT is not allowed on WITHOUT ROWID tables");
 
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 char upper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
@@ -132,6 +133,7 @@ Result<TableSchema> table_schema(std::string_view sql) {
   table.without_rowid = ct.without_rowid;
   table.strict = ct.strict;
   std::vector<bool> integer_type;
+  std::vector<bool> any_type;  // the standard type ANY
   for (const sql::ColumnDefinition& def : ct.columns) {
     if (table.find_column(def.name) >= 0) return kDuplicateColumn;
     ColumnSchema column;
@@ -148,6 +150,7 @@ Result<TableSchema> table_schema(std::string_view sql) {
       column.generated = kind == "STORED" ? Generated::kStored : Generated::kVirtual;
     }
     integer_type.push_back(type.integer);
+    any_type.push_back(type.declared == "ANY");
     table.columns.push_back(std::move(column));
 
     // A PRIMARY KEY on this column (sqlite3AddPrimaryKey with no list): the
@@ -156,6 +159,7 @@ Result<TableSchema> table_schema(std::string_view sql) {
       if (table.has_primary_key) return kTwoPrimaryKeys;
       table.has_primary_key = true;
       const int index = static_cast<int>(table.columns.size()) - 1;
+      table.columns.back().primary_key = true;
       if (type.integer && def.primary_key_order != sql::SortOrder::kDesc) {
         table.rowid_alias = index;
         table.autoincrement = def.autoincrement;
@@ -179,7 +183,10 @@ Result<TableSchema> table_schema(std::string_view sql) {
       const sql::Expr& target = st.exprs[static_cast<std::size_t>(e)];
       if (target.kind == sql::ExprKind::kId || target.kind == sql::ExprKind::kString) {
         const int found = table.find_column(target.text);
-        if (found >= 0) column = found;
+        if (found >= 0) {
+          column = found;
+          table.columns[static_cast<std::size_t>(found)].primary_key = true;
+        }
       }
     }
     if (c.terms.size() == 1 && column >= 0 && integer_type[static_cast<std::size_t>(column)]) {
@@ -187,6 +194,21 @@ Result<TableSchema> table_schema(std::string_view sql) {
       table.autoincrement = c.autoincrement;
     } else if (c.autoincrement) {
       return kAutoincrement;
+    }
+  }
+  // sqlite3EndTable.
+  if (table.without_rowid) {
+    if (table.autoincrement) return kAutoincrementWithoutRowid;
+    table.rowid_alias = -1;  // the key becomes an index
+    for (ColumnSchema& column : table.columns) {
+      if (column.primary_key) column.not_null = true;
+    }
+  }
+  if (table.strict) {
+    for (std::size_t i = 0; i < table.columns.size(); ++i) {
+      ColumnSchema& column = table.columns[i];
+      if (any_type[i]) column.affinity = sql::Affinity::kBlob;
+      if (column.primary_key && static_cast<int>(i) != table.rowid_alias) column.not_null = true;
     }
   }
   return table;

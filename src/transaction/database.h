@@ -80,8 +80,9 @@ class Database {
   // The table `name` as `txn` sees it, the catalog lookup recorded as a read
   // the transaction validates (D22): a concurrent commit that changes,
   // creates or drops the name makes `txn` conflict. nullopt if no table has
-  // that name (an index of that name is no table either); UNSUPPORTED for a
-  // view; the catalog's error if sqlite_schema could not be read when the
+  // that name (an index of that name is no table either); sqlite_schema and
+  // sqlite_master are the schema table (rows from M4-8); UNSUPPORTED for a
+  // view and for the temp schema's names; the catalog's error if sqlite_schema could not be read when the
   // database opened (CORRUPT), or the definition's if it cannot be parsed.
   // Whether its rows can be used is ResolvedTable::table_status.
   Result<std::optional<ResolvedTable>> resolve_table(Transaction& txn, const std::string& name);

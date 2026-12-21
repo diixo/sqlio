@@ -6,6 +6,8 @@
 
 #include "catalog/catalog.h"
 
+#include "format/sqlite_codec.h"
+#include "storage/rowid.h"
 #include "storage/staged_writes.h"
 #include "transaction/catalog_lookup.h"
 #include "transaction/database.h"
@@ -134,6 +136,17 @@ TEST(CatalogTest, ASnapshotKeepsTheCatalogItStartedWith) {
   f.manager.rollback(*later);
 }
 
+TEST(CatalogTest, OwnCatalogWritesAreReadBack) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  const CatalogEntry e{"table", "mine", "mine", 11, "CREATE TABLE mine(x)"};
+  txn->put(f.catalog->table(), catalog_key("table", "Mine"), encode_entry(e));
+  const auto found = find_in_catalog(*txn, *f.catalog, "MINE").value();
+  ASSERT_TRUE(found.has_value());
+  EXPECT_EQ(found->root_page, 11);
+  require_ok(f.manager.commit(*txn), "a transaction that made and used its own entry");
+}
+
 TEST(CatalogTest, LoadRefusesTwoObjectsWithOneName) {
   SchemaEntry index = table_entry("T", 3);
   index.type = "index";
@@ -221,6 +234,38 @@ TEST(CatalogDatabaseTest, ResolvesTheTablesOfASqliteFile) {
   EXPECT_FALSE(db->resolve_table(*txn, "nosuch").value().has_value());
   EXPECT_EQ(db->resolve_table(*txn, "cheap").status().code(), StatusCode::kUnsupported);
   db->manager().rollback(*txn);
+}
+
+TEST(CatalogDatabaseTest, TheSchemaTableResolvesByBothNames) {
+  TempDir dir;
+  OsVfs vfs;
+  auto db = Database::open(vfs, dir.file("s.db"), test_support::created_options()).value();
+  auto txn = db->manager().begin();
+  for (const char* name : {"sqlite_master", "SQLITE_SCHEMA"}) {
+    const auto r = db->resolve_table(*txn, name);
+    ASSERT_TRUE(r.ok()) << r.status().to_string();
+    ASSERT_TRUE(r.value().has_value());
+    EXPECT_EQ(r.value()->entry.root_page, 1);
+    ASSERT_EQ(r.value()->schema->columns.size(), 5u);
+    EXPECT_EQ(r.value()->schema->columns[3].name, "rootpage");
+  }
+  EXPECT_EQ(db->resolve_table(*txn, "sqlite_temp_master").status().code(), StatusCode::kUnsupported);
+  db->manager().rollback(*txn);
+}
+
+TEST(CatalogDatabaseTest, AUserOfAMissingNameConflictsWithItsCreation) {
+  TempDir dir;
+  OsVfs vfs;
+  auto db = Database::open(vfs, dir.file("c.db"), test_support::created_options()).value();
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create t");
+  auto txn = db->manager().begin();
+  const auto t = db->resolve_table(*txn, "t").value();
+  ASSERT_TRUE(t.has_value());
+  ASSERT_FALSE(db->resolve_table(*txn, "t2").value().has_value());
+  txn->put(*t->table, encode_rowid(1),
+           sqlite_format::encode_record({sqlite_format::Value::null(), sqlite_format::Value::of_text("x")}));
+  require_ok(db->create_table("t2", "CREATE TABLE t2(a)"), "create t2 meanwhile");
+  EXPECT_EQ(db->manager().commit(*txn).code(), StatusCode::kConflict);
 }
 
 TEST(CatalogDatabaseTest, ATableCreatedOutsideTransactionsIsInTheCatalog) {
