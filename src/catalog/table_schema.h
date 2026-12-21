@@ -44,6 +44,8 @@ struct TableSchema {
   bool has_primary_key = false;  // a PRIMARY KEY of any kind
   bool without_rowid = false;
   bool strict = false;
+  bool has_check = false;        // a CHECK constraint, on a column or the table
+  bool has_conflict_clause = false;  // ON CONFLICT on any constraint (keyConf and the like)
 
   // The column `name` (compared as SQLite compares names: ASCII letters in
   // any case), or -1.

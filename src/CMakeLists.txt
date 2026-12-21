@@ -25,12 +25,14 @@ add_library(sqlite_mt
   catalog/catalog.cpp
   catalog/table_schema.cpp
   scheduler/thread_pool.cpp
+  sql/binder.cpp
   sql/functions.cpp
   sql/lexer.cpp
   sql/number.cpp
   sql/parser.cpp
   sql/value.cpp
   storage/versioned_table.cpp
+  transaction/bind_table.cpp
   transaction/catalog_lookup.cpp
   transaction/connection.cpp
   transaction/database.cpp

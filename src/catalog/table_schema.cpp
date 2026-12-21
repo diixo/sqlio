@@ -144,6 +144,8 @@ Result<TableSchema> table_schema(std::string_view sql) {
     if (def.has_collation) column.collation = def.collation;
     column.not_null = def.not_null;
     column.has_default = def.has_default;
+    if (!def.checks.empty()) table.has_check = true;
+    if (def.has_conflict_clause) table.has_conflict_clause = true;
     if (def.generated) {
       std::string kind = def.generated_kind;
       std::transform(kind.begin(), kind.end(), kind.begin(), upper);
@@ -169,6 +171,8 @@ Result<TableSchema> table_schema(std::string_view sql) {
     }
   }
   for (const sql::TableConstraint& c : ct.constraints) {
+    if (c.kind == sql::ConstraintKind::kCheck) table.has_check = true;
+    if (c.has_conflict_clause) table.has_conflict_clause = true;
     if (c.kind != sql::ConstraintKind::kPrimaryKey) continue;
     if (table.has_primary_key) return kTwoPrimaryKeys;
     table.has_primary_key = true;

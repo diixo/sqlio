@@ -7,9 +7,13 @@
 // bytes. A third kind of input puts the tokens in a CREATE TABLE column's
 // CHECK: whenever SQLite creates that table, the text it stores must read
 // back as a table definition (the catalog's ParseMode::kSchema, M4-4).
+// Statements are bound too (M4-6), on the same tables as SQLite's: what
+// SQLite prepares must bind or be UNSUPPORTED, and what it refuses for any
+// reason past the grammar must not bind.
 // SQLite is the test oracle only (ADR-0007). A difference aborts.
 
 #include "catalog/table_schema.h"
+#include "sql/binder.h"
 #include "sql/parser.h"
 #include "support/sqlite_verdict.h"
 
@@ -20,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 
 namespace {
@@ -45,14 +50,50 @@ const char* const kTokens[] = {
     "GENERATED", "ALWAYS", "MATCH", "\"true\"", "false", "FROM t", "1e5", "-- x", "IS NOT DISTINCT FROM"};
 constexpr std::size_t kTokenCount = sizeof kTokens / sizeof kTokens[0];
 
+const char* const kSchema = "CREATE TABLE t(a INTEGER PRIMARY KEY, b, c TEXT); CREATE TABLE u(x, y);";
+
+BindTable bind_table_of(const char* sql) {
+  const sqlite_mt::Result<sqlite_mt::catalog::TableSchema> schema = sqlite_mt::catalog::table_schema(sql);
+  if (!schema.ok()) std::abort();
+  BindTable t;
+  t.name = schema.value().name;
+  t.rowid_alias = schema.value().rowid_alias;
+  for (const sqlite_mt::catalog::ColumnSchema& c : schema.value().columns) {
+    BindColumn column;
+    column.name = c.name;
+    column.affinity = c.affinity;
+    column.collation = c.collation;
+    t.columns.push_back(column);
+  }
+  return t;
+}
+
+// The tables of kSchema, and the schema table, as sqlite-mt's lookup gives them.
+sqlite_mt::Result<std::optional<BindTable>> lookup(const std::string& name) {
+  static const BindTable t = bind_table_of("CREATE TABLE t(a INTEGER PRIMARY KEY, b, c TEXT)");
+  static const BindTable u = bind_table_of("CREATE TABLE u(x, y)");
+  static const BindTable schema = [] {
+    BindTable s = bind_table_of("CREATE TABLE sqlite_master(type text, name text, tbl_name text, rootpage int, sql text)");
+    s.schema_table = true;
+    return s;
+  }();
+  const auto is = [&name](const char* other) { return sqlite_mt::catalog::same_name(name, other); };
+  if (is("t")) return std::optional<BindTable>(t);
+  if (is("u")) return std::optional<BindTable>(u);
+  if (is("sqlite_master") || is("sqlite_schema")) return std::optional<BindTable>(schema);
+  if (is("sqlite_temp_master") || is("sqlite_temp_schema")) {
+    return sqlite_mt::Status(sqlite_mt::StatusCode::kUnsupported, "the temp schema is not supported");
+  }
+  return std::optional<BindTable>();
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
   static sqlite3* db = [] {
     sqlite3* d = nullptr;
     if (sqlite3_open(":memory:", &d) != SQLITE_OK ||
-        sqlite3_exec(d, "CREATE TABLE t(a INTEGER PRIMARY KEY, b, c TEXT); CREATE TABLE u(x, y);", nullptr, nullptr,
-                     nullptr) != SQLITE_OK) {
+        sqlite3_exec(d, kSchema, nullptr, nullptr, nullptr) != SQLITE_OK) {
       std::abort();
     }
     return d;
@@ -99,8 +140,19 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   const ParseResult ours = parse_statement(sql);
 
   const bool sqlite_rejects = rc != SQLITE_OK && sqlite_mt::test_support::is_sqlite_parse_error(message);
-  // Any other error of SQLite's says nothing about the syntax (sqlite_verdict.h).
-  if (rc != SQLITE_OK && !sqlite_rejects) return 0;
+  // Any other error of SQLite's says nothing about the syntax (sqlite_verdict.h),
+  // but a statement we parse must then not bind.
+  if (rc != SQLITE_OK && !sqlite_rejects) {
+    // DDL and transaction statements are the executor's to refuse (a table
+    // that exists, M4-5), not the binder's.
+    const bool binds = ours.status.ok() && ours.has_statement &&
+                       (ours.statement.kind == StatementKind::kSelect || ours.statement.kind == StatementKind::kInsert ||
+                        ours.statement.kind == StatementKind::kUpdate || ours.statement.kind == StatementKind::kDelete);
+    if (binds && bind_statement(ours.statement, sql, lookup).ok()) {
+      fail("SQLite refuses, sqlite-mt binds", sql + " (" + message + ")");
+    }
+    return 0;
+  }
   if (sqlite_rejects) {
     if (ours.status.ok()) fail("SQLite rejects, sqlite-mt accepts", sql);
     return 0;
@@ -114,6 +166,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   if (ours.status.ok() && rc == SQLITE_OK) {
     if (ours.has_statement != prepared) fail("statement or none differs", sql);
     if (prepared && ours.tail != static_cast<std::size_t>(tail - sql.c_str())) fail("prepare tail differs", sql);
+    if (prepared) {
+      const sqlite_mt::Result<BoundStatement> bound = bind_statement(ours.statement, sql, lookup);
+      if (!bound.ok() && bound.status().code() != sqlite_mt::StatusCode::kUnsupported) {
+        fail("SQLite prepares, sqlite-mt does not bind", sql);
+      }
+    }
   }
   return 0;
 }

@@ -47,6 +47,7 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 - Columns left out get NULL (there are no DEFAULT clauses in M4). Each value is converted by the column's affinity (§3.3).
 - **The rowid:** a value for the INTEGER PRIMARY KEY or the rowid must be an integer after INTEGER affinity, or NULL for a new rowid; anything else is `datatype mismatch` (`SQLITE_MISMATCH`). An existing rowid is a constraint error: `SQLITE_CONSTRAINT_PRIMARYKEY` if the table has an INTEGER PRIMARY KEY, else `SQLITE_CONSTRAINT_ROWID` (`sqlite3RowidConstraint`). New rowids: §9.
 - A table with indexes (SQLite's files may have them, `sqlite_autoindex_*` included) is `UNSUPPORTED` for INSERT, UPDATE and DELETE until M6; `sqlite_schema` (`sqlite_master`) cannot be written (`SQLITE_ERROR`, "table sqlite_master may not be modified"); writes to `sqlite_sequence` and the `sqlite_stat` tables, which SQLite allows, are `UNSUPPORTED` until M6.
+- Tables SQLite created may have constraints a new table cannot (§2.1): INSERT and UPDATE of a table with `NOT NULL` (other than on the INTEGER PRIMARY KEY) or `CHECK`, and an INSERT that leaves out a column with a `DEFAULT`, are `UNSUPPORTED` until M6, which enforces them; a table with generated columns is `UNSUPPORTED` for every statement. DELETE needs none of this.
 - `OR REPLACE`/`OR IGNORE`/other conflict clauses, `REPLACE INTO`, upsert (`ON CONFLICT`), `RETURNING`, `WITH`: `UNSUPPORTED`.
 
 ### 2.4 SELECT ([lang_select](https://www.sqlite.org/lang_select.html), `src/select.c`, `src/resolve.c`)
@@ -108,7 +109,7 @@ From the declared type name, in this order: contains `INT` → INTEGER; else con
 
 - **Affinity before comparing** (`=`, `<`, `BETWEEN`, ...): if one operand is a column with INTEGER, REAL or NUMERIC affinity and the other has TEXT, BLOB or no affinity, NUMERIC affinity is applied to the other; if one has TEXT affinity and the other none, TEXT affinity is applied to the other (datatype3 §4.2). Column references, `CAST` and the rowid (INTEGER) have affinity; `COLLATE` keeps its operand's affinity; other expressions have none.
 - **Order across classes:** NULL < INTEGER and REAL (compared by value, exactly also when an integer is beyond 2^53) < TEXT < BLOB. BLOBs compare with `memcmp`, then by length.
-- **Collations:** BINARY (bytes), NOCASE (ASCII letters folded) or RTRIM (trailing spaces ignored); another name is an error. The left operand's `COLLATE` (anywhere inside it) wins, else the right one's, else BINARY (columns have no COLLATE clause in M4). The comparator is the one sqlite-mt's index writer uses (M3-8b), checked against SQLite.
+- **Collations:** BINARY (bytes), NOCASE (ASCII letters folded) or RTRIM (trailing spaces ignored), named in any case; another name after `COLLATE` is `UNSUPPORTED` wherever it is written, except under the outermost `COLLATE` of an ORDER BY term that names a result column, which SQLite drops (`resolveAlias`) (SQLite reports `no such collation sequence` only where it compares or sorts with it; both refuse such a comparison). A comparison uses the left operand's `COLLATE` (anywhere inside it, `sqlite3ExprCollSeq`) if it has one, else the right one's, else the left operand's column collation, else the right one's, else BINARY (`sqlite3BinaryCompareCollSeq`): a column has the collation of its definition (BINARY unless a table SQLite created says otherwise), the rowid and the INTEGER PRIMARY KEY have none, and unary `+` and `CAST` keep their operand's collation while `+` drops its affinity (M4-6 binds these, `sql/binder`). The comparator is the one sqlite-mt's index writer uses (M3-8b), checked against SQLite.
 - `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=` give NULL if either operand is NULL. `IS`, `IS NOT`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM` treat two NULLs as equal and give 0 or 1.
 - **IN** (`exprINAffinity`, `sqlite3ExprCodeIN`): `x IN (list)` applies only the left operand's affinity (REAL as NUMERIC) to the comparisons and uses only the left operand's collation; a list of one constant without COLLATE is the same as `x = +c`; `x IN ()` is 0 and `x NOT IN ()` is 1, even when `x` is NULL; otherwise NULL if nothing matched and the list or `x` holds a NULL.
 
@@ -145,7 +146,7 @@ From the declared type name, in this order: contains `INT` → INTEGER; else con
 
 ### 3.8 TRUE and FALSE
 
-`TRUE` and `FALSE` are names: a column, the rowid or a result alias of that name wins (§2.4); otherwise, unquoted, they are the INTEGERs 1 and 0 (a quoted `"true"` is never the boolean). Comparisons and logic give 1, 0 or NULL.
+`TRUE` and `FALSE` are names: a column, the rowid or a result alias of that name wins (§2.4); otherwise, unquoted, they are the INTEGERs 1 and 0 (a quoted `"true"` is never the boolean). Where SQLite's parse-time constant test has already met them (as in `x IN (true)`, which is `x = +true`), they are the booleans whatever names exist (`exprNodeIsConstant`). `x IS [NOT] TRUE` and `x IS [NOT] FALSE`, with the boolean (or an alias of one) on the right, under `COLLATE` if any, test x for truth (`TK_TRUTH`): `2 IS TRUE` is 1, while `2 IS 1` and `2 IS +TRUE` are 0. Comparisons and logic give 1, 0 or NULL.
 
 ## 4. Functions of M4 ([lang_corefunc](https://www.sqlite.org/lang_corefunc.html), `src/func.c`)
 
@@ -163,7 +164,7 @@ Each as SQLite defines it, including argument-count errors and NULL handling:
 | `substr(X, Y [, Z])`, `substring` | characters of TEXT, bytes of a BLOB; SQLite's rules for a start of 0, a negative start and a negative length |
 | `round(X [, Y])` | a REAL; Y clamped to 0…30; a NULL X or Y gives NULL; a value whose magnitude is above 2^52 is returned unchanged; otherwise rounded half away from zero on SQLite's decimal digits of X (it formats with `%#!.*f` and reads the text back), so `round(0.25, 1)` is 0.3 |
 
-Any other function name is `UNSUPPORTED` (named in the message). These functions are deterministic, so they do not stop an autocommit retry (ADR-0008).
+Any other function name is `UNSUPPORTED` (a fixed message, without the name: NFR-SEC-03). These functions are deterministic, so they do not stop an autocommit retry (ADR-0008).
 
 ## 5. Rows and the rowid
 
