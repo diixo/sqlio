@@ -71,6 +71,7 @@ class Evaluator {
   enum class Use : std::uint8_t { kValue, kIfFalse, kIfTrue };
 
   struct Frame {
+    explicit Frame(sql::ExprId node) : id(node) {}
     sql::ExprId id;
     Use use = Use::kValue;
     bool null_jumps = false;
