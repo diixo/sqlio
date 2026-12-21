@@ -28,6 +28,12 @@ class StagedWrites {
     writes_.insert_or_assign(std::move(key), std::optional<std::string>());
   }
 
+  // Forgets the key's staged write, as if it had never been written.
+  void forget(std::string_view key) {
+    const auto it = writes_.find(key);
+    if (it != writes_.end()) writes_.erase(it);
+  }
+
   // nullptr if the key was not written; otherwise the staged value, or an
   // empty optional for a staged delete.
   const std::optional<std::string>* find(std::string_view key) const {

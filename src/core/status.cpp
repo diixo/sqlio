@@ -20,6 +20,7 @@ const char* status_code_name(StatusCode code) noexcept {
     case StatusCode::kNoMemory: return "NO_MEMORY";
     case StatusCode::kNotFound: return "NOT_FOUND";
     case StatusCode::kError: return "ERROR";
+    case StatusCode::kMismatch: return "MISMATCH";
   }
   return "UNKNOWN";
 }

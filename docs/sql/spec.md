@@ -55,7 +55,7 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 `SELECT [ALL] result-column [, result-column]* [FROM name [[AS] alias]] [WHERE expr] [ORDER BY ordering-term [, ordering-term]*] [LIMIT expr [{OFFSET | ,} expr]]`
 
 - **Result columns:** `*`, `name.*` or `expr [[AS] alias]`. `*` lists the declared columns in order; the rowid is not included unless named. Without FROM, the expressions are evaluated once (`SELECT 1 + 1`).
-- **Tables:** one table only. Besides user tables, `sqlite_schema` (also `sqlite_master`) can be read; `sqlite_sequence` and the `sqlite_stat` tables are `UNSUPPORTED` until M6.
+- **Tables:** one table only. Besides user tables, `sqlite_schema` (also `sqlite_master`) can be read, from the catalog as the transaction sees it (its own DDL included; a table it created has root page 0 until commit); its rowids are not kept, so naming them is `UNSUPPORTED`; `sqlite_sequence` and the `sqlite_stat` tables are `UNSUPPORTED` until M6.
 - **Not in M4:** joins, subqueries, compound selects (`UNION`, ...), `DISTINCT`, `GROUP BY`, `HAVING`, aggregate and window functions, `WITH`, `VALUES` as a select, `INDEXED BY`/`NOT INDEXED`, table-valued functions: `UNSUPPORTED`.
 - **Names in WHERE and ORDER BY** (`lookupName`): a name is first a column of the table, then the rowid (`rowid`, `oid`, `_rowid_`), then a result alias (SQLite allows aliases in WHERE this way), and only then `TRUE` or `FALSE` (§3.8). In ORDER BY an alias matches first, before a column of the same name; then an integer constant (also `+k` or `-k`) that fits 32 bits means the k-th result column and is an error outside 1…N ("1st ORDER BY term out of range"); larger integer literals are ordinary constants.
 - `ordering-term`: `expr [COLLATE name] [ASC | DESC] [NULLS {FIRST | LAST}]`. NULLs sort first in ascending order, last in descending, unless `NULLS` says otherwise. Without ORDER BY the order of rows is undefined; the tests compare such results as multisets.
@@ -147,6 +147,18 @@ From the declared type name, in this order: contains `INT` → INTEGER; else con
 ### 3.8 TRUE and FALSE
 
 `TRUE` and `FALSE` are names: a column, the rowid or a result alias of that name wins (§2.4); otherwise, unquoted, they are the INTEGERs 1 and 0 (a quoted `"true"` is never the boolean). Where SQLite's parse-time constant test has already met them (as in `x IN (true)`, which is `x = +true`), they are the booleans whatever names exist (`exprNodeIsConstant`). `x IS [NOT] TRUE` and `x IS [NOT] FALSE`, with the boolean (or an alias of one) on the right, under `COLLATE` if any, test x for truth (`TK_TRUTH`): `2 IS TRUE` is 1, while `2 IS 1` and `2 IS +TRUE` are 0. Comparisons and logic give 1, 0 or NULL.
+
+### 3.9 What is evaluated (M4-7)
+
+Function errors (such as `abs` overflow) arise where SQLite's code evaluates the function:
+
+- In a value (a result column, a `SET`, an argument), `AND`, `OR` and `BETWEEN` evaluate all their operands. In a condition (`WHERE`, a `CASE WHEN`) they are jumps (`sqlite3ExprIfFalse`, `sqlite3ExprIfTrue`): the first operand decides alone when it can, `NOT` turns one kind of jump into the other, and NULL stays apart from false under `NOT` (`a NOT BETWEEN 1 AND 5` never matches a NULL `a`). `x IS [NOT] TRUE/FALSE` in a condition tests x by jumps too.
+- `AND` and `OR` with an operand that is always true or always false (an integer literal of 32 bits, `TRUE`, `FALSE`, or an alias of one) stand for their other operand or for that constant, which is then the only one evaluated (`sqlite3ExprSimplifiedAndOr`); so `x IN ()`, which is `0 AND x`, never evaluates x.
+- `CASE`, `coalesce`, `ifnull` and `IN` evaluate only what they need. An `IN` of up to two elements, or with a non-constant one, evaluates the left operand and then each element until one matches (all of them for a NULL left operand); an `IN` of more than two constants is a lookup whose values are all evaluated first. A constant with a function is evaluated once, where it is first reached.
+- The `WHERE` terms (joined by `AND`) that use no column, and every bound of the rowid, are evaluated before the first row, so their errors occur also on an empty table. `LIMIT` is evaluated first; `LIMIT 0` ends the statement there, before `OFFSET` and before any row is read.
+- An `UPDATE` computes a row's new rowid before its other `SET` values; an `INSERT` writes each row as it is computed (an `INSERT ... SELECT` from the table it writes reads all its rows first).
+
+SQL on a database whose text encoding is UTF-16 is `UNSUPPORTED` in M4.
 
 ## 4. Functions of M4 ([lang_corefunc](https://www.sqlite.org/lang_corefunc.html), `src/func.c`)
 

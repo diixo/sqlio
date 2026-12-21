@@ -199,6 +199,68 @@ void Transaction::use_table(const VersionedTable& table) {
 
 void Transaction::discard_writes(VersionedTable& table) { writes_.erase(&table); }
 
+void Transaction::begin_statement() {
+  check_active();
+  SQLITE_MT_CHECK(!in_statement_, "statements do not nest");
+  undo_.clear();
+  in_statement_ = true;
+}
+
+void Transaction::end_statement() noexcept {
+  undo_.clear();
+  in_statement_ = false;
+}
+
+void Transaction::remember(VersionedTable& table, const std::string& key) {
+  if (!in_statement_) return;
+  Undo undo{&table, key, false, std::nullopt, inserted(&table, key)};
+  const StagedWrites* own = own_writes(&table);
+  const std::optional<std::string>* staged = own == nullptr ? nullptr : own->find(key);
+  if (staged != nullptr) {
+    undo.was_staged = true;
+    undo.old = *staged;
+  }
+  undo_.push_back(std::move(undo));
+}
+
+void Transaction::rollback_statement() {
+  SQLITE_MT_CHECK(in_statement_, "no statement to roll back");
+  try {
+    undo_statement();
+  } catch (...) {
+    // Out of memory while taking the statement back: what is left is half a
+    // statement, which must never commit. The transaction keeps nothing and
+    // its commit fails (kNoMemory); it can only roll back.
+    writes_.clear();
+    inserts_.clear();
+    broken_ = true;
+    undo_.clear();
+    in_statement_ = false;
+    throw;
+  }
+}
+
+void Transaction::undo_statement() {
+  for (auto it = undo_.rbegin(); it != undo_.rend(); ++it) {
+    StagedWrites& writes = writes_for(*it->table);
+    if (!it->was_staged) {
+      writes.forget(it->key);
+    } else if (it->old.has_value()) {
+      writes.put(it->key, *it->old);
+    } else {
+      writes.erase(it->key);
+    }
+    std::set<std::string, std::less<>>& inserted_keys = inserts_for(*it->table);
+    if (it->was_inserted) {
+      inserted_keys.insert(it->key);
+    } else {
+      inserted_keys.erase(it->key);
+    }
+  }
+  undo_.clear();
+  in_statement_ = false;
+}
+
 StagedWrites& Transaction::writes_for(VersionedTable& table) {
   auto it = writes_.find(&table);
   if (it == writes_.end()) it = writes_.emplace(&table, StagedWrites()).first;
@@ -253,6 +315,7 @@ Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& ta
 void Transaction::put(VersionedTable& table, std::string key, std::string value) {
   check_active();
   use_table(table);
+  remember(table, key);
   writes_for(table).put(std::move(key), std::move(value));
   // No lock is held here: concurrent writers may all stand at this point.
   SQLITE_MT_TEST_POINT("transaction.transaction.put.staged");
@@ -270,6 +333,7 @@ void Transaction::erase(VersionedTable& table, std::string key) {
     flag = inserts->second.find(key);
     if (flag != inserts->second.end()) inserted_keys = &inserts->second;
   }
+  remember(table, key);
   writes_for(table).erase(std::move(key));
   if (inserted_keys != nullptr) inserted_keys->erase(flag);
 }
@@ -321,6 +385,7 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   }
 
   // Bookkeeping with the strong guarantee: undo on std::bad_alloc.
+  remember(table, key);
   reads_.push_back(ReadEntry{&table, key, false, at_snapshot.cts});  // absent-key read
   try {
     std::set<std::string, std::less<>>& inserted_keys = inserts_for(table);
@@ -383,6 +448,8 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) noex
   }
   txn.cursors_.clear();
   txn.state_ = state;
+  txn.in_statement_ = false;
+  txn.undo_.clear();
   if (state != Transaction::State::kCommitted) {
     // Also after COMMIT_OUTCOME_UNKNOWN: the caller is not told it committed.
     txn.commit_ts_ = kNoTimestamp;
@@ -405,6 +472,10 @@ void TransactionManager::rollback(Transaction& txn) {
 
 Status TransactionManager::commit(Transaction& txn) {
   txn.check_active();
+  if (txn.broken_) {  // a statement could not be taken back
+    finish(txn, Transaction::State::kAborted);
+    return Status(StatusCode::kNoMemory, "a failed statement could not be taken back");
+  }
   if (!txn.has_writes() && !txn.observed_beyond_snapshot_) {
     txn.serialized_at_ = txn.snapshot();
     finish(txn, Transaction::State::kCommitted);  // serialized at its snapshot

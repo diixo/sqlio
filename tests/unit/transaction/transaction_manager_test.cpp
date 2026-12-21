@@ -76,6 +76,58 @@ TEST(TransactionManagerTest, ReadYourOwnWritesInsideATransaction) {
   EXPECT_EQ(read_committed(manager, table, "k"), "<absent>");
 }
 
+// A statement's rollback (M4-7) takes back exactly its writes: puts over
+// earlier writes and over nothing, deletes, inserts and their insert flags;
+// the earlier writes and the transaction stay.
+TEST(TransactionManagerTest, AStatementRollbackTakesBackOnlyItsWrites) {
+  TransactionManager manager;
+  VersionedTable table;
+  seed(manager, table, "committed", "c");
+  auto txn = manager.begin();
+  txn->put(table, "earlier", "e1");
+  ASSERT_TRUE(txn->insert(table, "inserted", "i").ok());
+  txn->begin_statement();
+  txn->put(table, "earlier", "e2");
+  txn->put(table, "new", "n");
+  txn->erase(table, "committed");
+  txn->erase(table, "inserted");
+  ASSERT_TRUE(txn->insert(table, "fresh", "f").ok());
+  txn->put(table, "fresh", "f2");
+  txn->rollback_statement();
+  EXPECT_EQ(txn->get(table, "earlier").value().value, "e1");
+  EXPECT_FALSE(txn->get(table, "new").value().found);
+  EXPECT_EQ(txn->get(table, "committed").value().value, "c");
+  EXPECT_EQ(txn->get(table, "inserted").value().value, "i");
+  EXPECT_FALSE(txn->get(table, "fresh").value().found);
+  EXPECT_EQ(txn->insert(table, "inserted", "again").code(), StatusCode::kConstraint) << "still inserted";
+  ASSERT_TRUE(txn->insert(table, "fresh", "f3").ok()) << "no longer there";
+  txn->begin_statement();  // a statement that succeeds keeps its writes
+  txn->put(table, "kept", "k");
+  txn->end_statement();
+  ASSERT_TRUE(manager.commit(*txn).ok());
+  EXPECT_EQ(read_committed(manager, table, "earlier"), "e1");
+  EXPECT_EQ(read_committed(manager, table, "new"), "<absent>");
+  EXPECT_EQ(read_committed(manager, table, "committed"), "c");
+  EXPECT_EQ(read_committed(manager, table, "fresh"), "f3");
+  EXPECT_EQ(read_committed(manager, table, "kept"), "k");
+}
+
+// The insert flag comes back too: an insert a statement deleted and then
+// lost by rolling back still loses the race as an insert (CONSTRAINT).
+TEST(TransactionManagerTest, AStatementRollbackKeepsAnInsertAnInsert) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  ASSERT_TRUE(txn->insert(table, "k", "mine").ok());
+  txn->begin_statement();
+  txn->erase(table, "k");
+  txn->rollback_statement();
+  auto other = manager.begin();
+  ASSERT_TRUE(other->insert(table, "k", "theirs").ok());
+  ASSERT_TRUE(manager.commit(*other).ok());
+  EXPECT_EQ(manager.commit(*txn).code(), StatusCode::kConstraint);
+}
+
 TEST(TransactionManagerTest, RollbackDiscardsWritesAndReleasesTheSnapshot) {
   TransactionManager manager;
   VersionedTable table;

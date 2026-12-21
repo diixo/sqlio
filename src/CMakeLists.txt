@@ -24,6 +24,9 @@ add_library(sqlite_mt
   format/sqlite_codec.cpp
   catalog/catalog.cpp
   catalog/table_schema.cpp
+  exec/evaluator.cpp
+  exec/executor.cpp
+  exec/planner.cpp
   scheduler/thread_pool.cpp
   sql/binder.cpp
   sql/functions.cpp

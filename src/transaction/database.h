@@ -120,6 +120,10 @@ class Database final : private catalog::CatalogFiles {
   // The catalog, or why sqlite_schema could not be read at open.
   Result<catalog::Catalog*> catalog();
 
+  // OK if statements may write (the database is open for writing and its
+  // file writable for sqlite-mt); UNSUPPORTED otherwise.
+  Status writable() const { return check_writable(); }
+
   // A checkpoint, between commits.
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
 

@@ -1,0 +1,85 @@
+#ifndef SQLITE_MT_EXEC_EXECUTOR_H
+#define SQLITE_MT_EXEC_EXECUTOR_H
+
+// The executor of the M4 SQL subset (roadmap M4-7; docs/sql/spec.md §2.3 to
+// §2.6, §5; ADR-0003): runs a bound statement in a transaction, one row at
+// a time, every read through the transaction (validated at commit,
+// ADR-0001).
+//
+// - SELECT: the rows of the planner's access path (exec/planner) that pass
+//   WHERE, sorted by ORDER BY (collations, DESC, NULLS FIRST/LAST; ties in
+//   rowid order), then OFFSET and LIMIT, which must be integers after
+//   NUMERIC affinity (else MISMATCH; a negative LIMIT means none, a
+//   negative OFFSET 0). Without ORDER BY rows stream, and a LIMIT stops the
+//   reading, so only what was read is validated. sqlite_schema is read
+//   from the catalog as the transaction sees it (its rowids are not kept:
+//   UNSUPPORTED).
+// - INSERT: values converted by their column's affinity; the rowid's value
+//   NULL for a new rowid, else an integer (a lossless conversion, else
+//   MISMATCH); an existing rowid is CONSTRAINT (kPrimaryKeyConflict or
+//   kRowidConflict). INSERT ... SELECT reads all its rows first.
+// - UPDATE: the matching rowids first, then each row in ascending order,
+//   read again, its SET values computed from the row as it was; a new
+//   rowid moves the row (an integer, else MISMATCH; CONSTRAINT if taken by
+//   another row).
+// - DELETE: the matching rowids first, then each row.
+// A statement that fails takes back its own writes and only them
+// (Transaction::rollback_statement); the transaction stays active.
+// Between rows the interrupt flag is checked (INTERRUPTED).
+// Text must be UTF-8: a UTF-16 database is UNSUPPORTED here.
+
+#include "core/result.h"
+#include "core/status.h"
+#include "exec/evaluator.h"
+#include "sql/ast.h"
+#include "sql/binder.h"
+#include "transaction/database.h"
+#include "transaction/transaction_manager.h"
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace sqlite_mt {
+namespace exec {
+
+// The messages of a taken rowid (SQLITE_CONSTRAINT_PRIMARYKEY and
+// SQLITE_CONSTRAINT_ROWID, sqlite3RowidConstraint).
+inline constexpr Status kPrimaryKeyConflict(StatusCode::kConstraint, "UNIQUE constraint failed: INTEGER PRIMARY KEY");
+inline constexpr Status kRowidConflict(StatusCode::kConstraint, "UNIQUE constraint failed: rowid");
+
+// What a statement works with. The statement, its binding and the
+// parameters must outlive the run (and a Query).
+struct Context {
+  Database* db = nullptr;
+  Transaction* txn = nullptr;
+  const sql::Statement* statement = nullptr;
+  const sql::BoundStatement* bound = nullptr;
+  const std::vector<Value>* parameters = nullptr;  // ?1, ?2, ...; nullptr for none
+  const std::atomic<bool>* interrupted = nullptr;   // checked between rows
+};
+
+// A running SELECT.
+class Query {
+ public:
+  virtual ~Query() = default;
+  // The next row into `row`: true, or false once there are no more.
+  virtual Result<bool> next(std::vector<Value>* row) = 0;
+};
+
+Result<std::unique_ptr<Query>> run_select(const Context& context);
+
+struct WriteResult {
+  std::int64_t changes = 0;   // rows inserted, updated or deleted
+  std::int64_t last_rowid = 0;  // the rowid of the last row an INSERT inserted
+  bool inserted = false;        // whether last_rowid is set
+};
+
+// INSERT, UPDATE or DELETE, to its end.
+Result<WriteResult> run_write(const Context& context);
+
+}  // namespace exec
+}  // namespace sqlite_mt
+
+#endif  // SQLITE_MT_EXEC_EXECUTOR_H

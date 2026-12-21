@@ -1,0 +1,581 @@
+#include "exec/executor.h"
+
+#include "catalog/catalog.h"
+#include "catalog/table_schema.h"
+#include "exec/planner.h"
+#include "format/compare.h"
+#include "format/database_header.h"
+#include "format/sqlite_codec.h"
+#include "sql/value.h"
+#include "storage/key_range.h"
+#include "storage/rowid.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace sqlite_mt {
+namespace exec {
+namespace {
+
+using sql::ExprId;
+
+constexpr Status kMismatch(StatusCode::kMismatch, "datatype mismatch");
+constexpr Status kInterrupted(StatusCode::kInterrupted, "interrupted");
+constexpr Status kUtf16(StatusCode::kUnsupported, "SQL on a UTF-16 database is not supported");
+constexpr Status kSchemaRowid(StatusCode::kUnsupported, "the rowids of sqlite_schema are not kept");
+constexpr Status kDefaultColumn(StatusCode::kUnsupported, "a row without a value for a column with a DEFAULT");
+constexpr Status kNoRows(StatusCode::kMisuse, "the table has no rows to read");
+constexpr std::size_t kBatch = 64;
+
+Status check_interrupt(const Context& c) {
+  if (c.interrupted != nullptr && c.interrupted->load(std::memory_order_acquire)) return kInterrupted;
+  return Status::Ok();
+}
+
+// OP_MustBeInt: the value as an integer after NUMERIC affinity, if it is one.
+std::optional<std::int64_t> must_be_int(Value v) {
+  v = sql::apply_column_affinity(std::move(v), sql::Affinity::kInteger);
+  if (v.type != Value::Type::kInteger) return std::nullopt;
+  return v.integer;
+}
+
+// The table's rows, as the transaction sees them: what the statement's
+// table needs to be read and written.
+struct TableRows {
+  const sql::BindTable* table = nullptr;
+  VersionedTable* rows = nullptr;  // nullptr for sqlite_schema
+  std::uint32_t schema_format = 4;
+};
+
+Result<TableRows> open_rows(const Context& c, const sql::BindTable& table) {
+  TableRows t;
+  t.table = &table;
+  if (c.db->pager().header().text_encoding != 1) return kUtf16;
+  t.schema_format = sqlite_format::effective_schema_format(c.db->pager().header());
+  if (table.schema_table) return t;
+  Result<std::optional<ResolvedTable>> resolved = c.db->resolve_table(*c.txn, table.name);
+  if (!resolved.ok()) return resolved.status();
+  if (!resolved.value()) return kNoRows;
+  if (resolved.value()->table == nullptr) return resolved.value()->table_status;
+  t.rows = resolved.value()->table;
+  return t;
+}
+
+// A stored row as the statement sees it: columns past the record's end are
+// NULL, the INTEGER PRIMARY KEY is the rowid, a REAL column's integers
+// read as REAL (OP_RealAffinity).
+Status decode_row(const sql::BindTable& table, std::int64_t rowid, const std::string& record, Row* row) {
+  Result<std::vector<Value>> values =
+      sqlite_format::decode_record(reinterpret_cast<const std::uint8_t*>(record.data()), record.size());
+  if (!values.ok()) return values.status();
+  row->rowid = rowid;
+  row->columns.assign(table.columns.size(), Value::null());
+  for (std::size_t j = 0; j < table.columns.size(); ++j) {
+    if (static_cast<std::int32_t>(j) == table.rowid_alias) {
+      row->columns[j] = Value::of_integer(rowid);
+      continue;
+    }
+    if (j >= values.value().size()) {
+      if (table.columns[j].has_default) return kDefaultColumn;  // added by ALTER TABLE ... DEFAULT
+      continue;
+    }
+    Value v = std::move(values.value()[j]);
+    if (table.columns[j].affinity == sql::Affinity::kReal && v.type == Value::Type::kInteger) {
+      v = Value::of_real(static_cast<double>(v.integer));
+    }
+    row->columns[j] = std::move(v);
+  }
+  return Status::Ok();
+}
+
+// The record of a row: each column with its affinity, the INTEGER PRIMARY
+// KEY as NULL (its value is the rowid).
+std::string encode_row(const TableRows& t, std::vector<Value> columns) {
+  for (std::size_t j = 0; j < columns.size(); ++j) {
+    if (static_cast<std::int32_t>(j) == t.table->rowid_alias) {
+      columns[j] = Value::null();
+    } else {
+      columns[j] = sql::apply_column_affinity(std::move(columns[j]), t.table->columns[j].affinity);
+    }
+  }
+  return sqlite_format::encode_record(columns, t.schema_format);
+}
+
+// The rows of an access path, one at a time: a point is a read, a range a
+// scan in batches (each validated, ADR-0001); sqlite_schema's from the
+// catalog.
+class Scanner {
+ public:
+  Scanner(const Context& c, const TableRows& t, const Access& access) : c_(c), t_(t), access_(access) {
+    if (access.all()) {
+      range_ = KeyRange::all();
+    } else {
+      range_.start = encode_rowid(access.low);
+      if (access.high != std::numeric_limits<std::int64_t>::max()) range_.end = encode_rowid(access.high + 1);
+    }
+  }
+
+  // The next row: true, or false at the end.
+  Result<bool> next(Row* row) {
+    for (;;) {
+      if (index_ < rows_.size()) {
+        const VersionedTable::Row& r = rows_[index_++];
+        if (t_.rows == nullptr) {
+          const Result<catalog::CatalogEntry> entry = catalog::decode_entry(r.value);
+          if (!entry.ok()) return entry.status();
+          schema_row(entry.value(), row);
+          return true;
+        }
+        const Result<std::int64_t> rowid = decode_rowid(r.key);
+        if (!rowid.ok()) return rowid.status();
+        const Status decoded = decode_row(*t_.table, rowid.value(), r.value, row);
+        if (!decoded.ok()) return decoded;
+        return true;
+      }
+      if (done_ || access_.empty) return false;
+      const Status loaded = load();
+      if (!loaded.ok()) return loaded;
+    }
+  }
+
+ private:
+  Status load() {
+    rows_.clear();
+    index_ = 0;
+    if (t_.rows == nullptr) {  // sqlite_schema: the catalog's entries
+      Result<catalog::Catalog*> catalog = c_.db->catalog();
+      if (!catalog.ok()) return catalog.status();
+      catalog_ = catalog.value();
+      return scan_batch(catalog_->table());
+    }
+    if (access_.low == access_.high) {  // a point: one read
+      done_ = true;
+      const std::string key = encode_rowid(access_.low);
+      Result<Lookup> found = c_.txn->get(*t_.rows, key);
+      if (!found.ok()) return found.status();
+      if (found.value().found) rows_.push_back(VersionedTable::Row{key, std::move(found.value().value), 0});
+      return Status::Ok();
+    }
+    return scan_batch(*t_.rows);
+  }
+
+  Status scan_batch(VersionedTable& table) {
+    Result<VersionedTable::ScanBatch> batch = c_.txn->scan(table, range_, kBatch);
+    if (!batch.ok()) return batch.status();
+    rows_ = std::move(batch.value().rows);
+    if (batch.value().more) {
+      range_ = range_.resume_after(batch.value().resume_key);
+    } else {
+      done_ = true;
+    }
+    return Status::Ok();
+  }
+
+  void schema_row(const catalog::CatalogEntry& e, Row* row) const {
+    std::int64_t root = e.root_page;
+    if (root == 0) root = catalog_->created_root(e.object_id).value_or(0);
+    row->rowid = 0;
+    row->columns = {Value::of_text(e.type), Value::of_text(e.name), Value::of_text(e.table_name),
+                    Value::of_integer(root), e.sql.empty() ? Value::null() : Value::of_text(e.sql)};
+  }
+
+  const Context& c_;
+  const TableRows& t_;
+  Access access_;
+  KeyRange range_;
+  catalog::Catalog* catalog_ = nullptr;
+  std::vector<VersionedTable::Row> rows_;
+  std::size_t index_ = 0;
+  bool done_ = false;
+};
+
+const std::vector<Value>& no_parameters() {
+  static const std::vector<Value> none;
+  return none;
+}
+
+// --- SELECT -----------------------------------------------------------------------------------
+
+class SelectQuery final : public Query {
+ public:
+  SelectQuery(const Context& c, const sql::BoundSelect& select)
+      : c_(c),
+        select_(select),
+        evaluator_(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters(), &select.results) {}
+
+  Status start() {
+    // computeLimitRegisters: LIMIT then OFFSET, before any row.
+    if (select_.limit != sql::kNoExpr) {
+      Result<Value> v = evaluator_.evaluate(select_.limit, nullptr);
+      if (!v.ok()) return v.status();
+      const std::optional<std::int64_t> n = must_be_int(std::move(v).value());
+      if (!n) return kMismatch;
+      limit_ = *n;  // negative: none
+      if (limit_ == 0) return Status::Ok();  // LIMIT 0 ends there: no OFFSET, no reading
+    }
+    if (select_.offset != sql::kNoExpr) {
+      Result<Value> v = evaluator_.evaluate(select_.offset, nullptr);
+      if (!v.ok()) return v.status();
+      const std::optional<std::int64_t> n = must_be_int(std::move(v).value());
+      if (!n) return kMismatch;
+      offset_ = *n;  // negative: as 0
+    }
+    if (select_.table) {
+      for (const sql::BoundExpr& b : c_.bound->exprs) {
+        if (select_.table->schema_table && b.ref == sql::Ref::kRowid) return kSchemaRowid;
+      }
+      Result<TableRows> t = open_rows(c_, *select_.table);
+      if (!t.ok()) return t.status();
+      table_ = t.value();
+      const Result<Access> access = plan_access(*c_.statement, *c_.bound, &select_.results, select_.where, evaluator_);
+      if (!access.ok()) return access.status();
+      scanner_ = std::make_unique<Scanner>(c_, table_, access.value());
+    }
+    if (!select_.order_by.empty()) return sort();
+    return Status::Ok();
+  }
+
+  Result<bool> next(std::vector<Value>* out) override {
+    if (sorted_) {
+      for (;;) {
+        if (limit_ == 0 || index_ >= rows_.size()) return false;
+        Sorted& s = rows_[index_++];
+        if (offset_ > 0) {
+          --offset_;
+          continue;
+        }
+        if (limit_ > 0) --limit_;
+        *out = std::move(s.values);
+        return true;
+      }
+    }
+    for (;;) {
+      if (limit_ == 0) return false;
+      Row row;
+      Result<bool> found = next_row(&row);
+      if (!found.ok()) return found.status();
+      if (!found.value()) return false;
+      if (offset_ > 0) {  // codeOffset: before the result is computed
+        --offset_;
+        continue;
+      }
+      const Status computed = results(row, out);
+      if (!computed.ok()) return computed;
+      if (limit_ > 0) --limit_;
+      return true;
+    }
+  }
+
+ private:
+  struct Sorted {
+    std::vector<Value> keys;
+    std::vector<Value> values;
+  };
+
+  // The next row that passes WHERE.
+  Result<bool> next_row(Row* row) {
+    for (;;) {
+      const Status interrupted = check_interrupt(c_);
+      if (!interrupted.ok()) return interrupted;
+      if (!scanner_) {  // no FROM: one row, if WHERE lets it
+        if (single_done_) return false;
+        single_done_ = true;
+      } else {
+        Result<bool> found = scanner_->next(row);
+        if (!found.ok() || !found.value()) return found;
+      }
+      if (select_.where == sql::kNoExpr) return true;
+      Result<bool> keep = evaluator_.test(select_.where, scanner_ ? row : nullptr);
+      if (!keep.ok()) return keep.status();
+      if (keep.value()) return true;
+    }
+  }
+
+  Status results(const Row& row, std::vector<Value>* out) {
+    out->clear();
+    for (const sql::ResultItem& item : select_.results) {
+      Result<Value> v = evaluator_.result(item, scanner_ ? &row : nullptr);
+      if (!v.ok()) return v.status();
+      out->push_back(std::move(v).value());
+    }
+    return Status::Ok();
+  }
+
+  // Every row first (pushOntoSorter computes the result of each), then
+  // sorted; ties keep the order rows were read in.
+  Status sort() {
+    for (;;) {
+      Row row;
+      Result<bool> found = next_row(&row);
+      if (!found.ok()) return found.status();
+      if (!found.value()) break;
+      Sorted s;
+      Status status = results(row, &s.values);
+      if (!status.ok()) return status;
+      for (const sql::OrderItem& item : select_.order_by) {
+        if (item.result >= 0) {
+          s.keys.push_back(s.values[static_cast<std::size_t>(item.result)]);
+          continue;
+        }
+        Result<Value> v = evaluator_.evaluate(item.expr, scanner_ ? &row : nullptr);
+        if (!v.ok()) return v.status();
+        s.keys.push_back(std::move(v).value());
+      }
+      rows_.push_back(std::move(s));
+    }
+    const std::vector<sql::OrderItem>& order = select_.order_by;
+    std::stable_sort(rows_.begin(), rows_.end(), [&order](const Sorted& a, const Sorted& b) {
+      for (std::size_t i = 0; i < order.size(); ++i) {
+        const Value& x = a.keys[i];
+        const Value& y = b.keys[i];
+        const bool desc = order[i].order == sql::SortOrder::kDesc;
+        const bool nulls_first = order[i].nulls == sql::NullsOrder::kFirst ||
+                                 (order[i].nulls == sql::NullsOrder::kUndefined && !desc);
+        const bool xn = x.type == Value::Type::kNull;
+        const bool yn = y.type == Value::Type::kNull;
+        if (xn || yn) {
+          if (xn && yn) continue;
+          return xn == nulls_first;
+        }
+        int c = sqlite_format::compare_values(x, y, order[i].collation);
+        if (desc) c = -c;
+        if (c != 0) return c < 0;
+      }
+      return false;
+    });
+    sorted_ = true;
+    return Status::Ok();
+  }
+
+  Context c_;
+  const sql::BoundSelect& select_;
+  Evaluator evaluator_;
+  TableRows table_;
+  std::unique_ptr<Scanner> scanner_;
+  std::int64_t limit_ = -1;  // negative: none
+  std::int64_t offset_ = 0;
+  bool single_done_ = false;
+  bool sorted_ = false;
+  std::vector<Sorted> rows_;
+  std::size_t index_ = 0;
+};
+
+// --- INSERT, UPDATE, DELETE ---------------------------------------------------------------------
+
+Status rowid_conflict(const sql::BindTable& t) { return t.rowid_alias >= 0 ? kPrimaryKeyConflict : kRowidConflict; }
+
+// One row of values into the table.
+Status insert_row(const Context& c, const TableRows& t, const std::vector<Value>& values, WriteResult* out) {
+  const sql::BoundInsert& ins = c.bound->insert;
+  const Status interrupted = check_interrupt(c);
+  if (!interrupted.ok()) return interrupted;
+  std::vector<Value> columns(t.table->columns.size(), Value::null());
+  for (std::size_t j = 0; j < columns.size(); ++j) {
+    const std::int32_t place = ins.column_values[j];
+    if (place >= 0) columns[j] = values[static_cast<std::size_t>(place)];
+  }
+  std::optional<std::int64_t> rowid;
+  if (ins.rowid_value >= 0) {
+    const Value& v = values[static_cast<std::size_t>(ins.rowid_value)];
+    if (v.type != Value::Type::kNull) {
+      rowid = must_be_int(v);
+      if (!rowid) return kMismatch;
+    }
+  }
+  std::string record = encode_row(t, std::move(columns));
+  if (rowid) {
+    const Status inserted = c.txn->insert_with_rowid(*t.rows, *rowid, std::move(record));
+    if (inserted.code() == StatusCode::kConstraint) return rowid_conflict(*t.table);
+    if (!inserted.ok()) return inserted;
+    out->last_rowid = *rowid;
+  } else {
+    Result<std::int64_t> id = c.txn->insert_with_new_rowid(*t.rows, std::move(record));
+    if (!id.ok()) return id.status();
+    out->last_rowid = id.value();
+  }
+  out->inserted = true;
+  ++out->changes;
+  return Status::Ok();
+}
+
+// Row by row, as SQLite inserts: each row of VALUES as it is computed, each
+// row of a SELECT as it is read, except from the table written itself,
+// whose rows are all read first (SQLite's temporary table).
+Status insert_rows(const Context& c, WriteResult* out) {
+  const sql::BoundInsert& ins = c.bound->insert;
+  const sql::Insert& source = c.statement->insert;
+  const std::vector<Value>& parameters = c.parameters != nullptr ? *c.parameters : no_parameters();
+  Result<TableRows> opened = open_rows(c, ins.table);
+  if (!opened.ok()) return opened.status();
+  const TableRows t = opened.value();
+  if (source.source == sql::Insert::Source::kDefaultValues) return insert_row(c, t, {}, out);
+  if (source.source == sql::Insert::Source::kValues) {
+    Evaluator evaluator(*c.statement, *c.bound, parameters);
+    for (const std::vector<ExprId>& exprs : source.rows) {
+      std::vector<Value> values;
+      for (const ExprId e : exprs) {
+        Result<Value> v = evaluator.evaluate(e, nullptr);
+        if (!v.ok()) return v.status();
+        values.push_back(std::move(v).value());
+      }
+      const Status inserted = insert_row(c, t, values, out);
+      if (!inserted.ok()) return inserted;
+    }
+    return Status::Ok();
+  }
+  SelectQuery query(c, ins.select);
+  Status status = query.start();
+  if (!status.ok()) return status;
+  const bool same_table = ins.select.table && !ins.select.table->schema_table &&
+                          catalog::same_name(ins.select.table->name, ins.table.name);
+  std::vector<std::vector<Value>> buffered;
+  for (;;) {
+    std::vector<Value> values;
+    Result<bool> found = query.next(&values);
+    if (!found.ok()) return found.status();
+    if (!found.value()) break;
+    if (same_table) {
+      buffered.push_back(std::move(values));
+      continue;
+    }
+    status = insert_row(c, t, values, out);
+    if (!status.ok()) return status;
+  }
+  for (const std::vector<Value>& values : buffered) {
+    status = insert_row(c, t, values, out);
+    if (!status.ok()) return status;
+  }
+  return Status::Ok();
+}
+
+// The rowids of the rows WHERE matches, in ascending order.
+Status matching_rowids(const Context& c, const TableRows& t, ExprId where, Evaluator& evaluator,
+                       std::vector<std::int64_t>* out) {
+  const Result<Access> access = plan_access(*c.statement, *c.bound, nullptr, where, evaluator);
+  if (!access.ok()) return access.status();
+  Scanner scanner(c, t, access.value());
+  for (;;) {
+    const Status interrupted = check_interrupt(c);
+    if (!interrupted.ok()) return interrupted;
+    Row row;
+    Result<bool> found = scanner.next(&row);
+    if (!found.ok()) return found.status();
+    if (!found.value()) return Status::Ok();
+    if (where != sql::kNoExpr) {
+      Result<bool> keep = evaluator.test(where, &row);
+      if (!keep.ok()) return keep.status();
+      if (!keep.value()) continue;
+    }
+    out->push_back(row.rowid);
+  }
+}
+
+Status update_rows(const Context& c, WriteResult* out) {
+  const sql::BoundUpdate& up = c.bound->update;
+  Result<TableRows> opened = open_rows(c, up.table);
+  if (!opened.ok()) return opened.status();
+  const TableRows t = opened.value();
+  Evaluator evaluator(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters());
+  std::vector<std::int64_t> rowids;
+  Status status = matching_rowids(c, t, up.where, evaluator, &rowids);
+  if (!status.ok()) return status;
+  for (const std::int64_t rowid : rowids) {
+    status = check_interrupt(c);
+    if (!status.ok()) return status;
+    const std::string key = encode_rowid(rowid);
+    Result<Lookup> found = c.txn->get(*t.rows, key);
+    if (!found.ok()) return found.status();
+    if (!found.value().found) continue;
+    Row row;
+    status = decode_row(*t.table, rowid, found.value().value, &row);
+    if (!status.ok()) return status;
+    // The new rowid first (update.c: OP_MustBeInt before the columns), then
+    // every SET value, all from the row as it was.
+    std::int64_t new_rowid = rowid;
+    if (up.rowid_value != sql::kNoExpr) {
+      Result<Value> v = evaluator.evaluate(up.rowid_value, &row);
+      if (!v.ok()) return v.status();
+      const std::optional<std::int64_t> n =
+          v.value().type == Value::Type::kNull ? std::nullopt : must_be_int(std::move(v).value());
+      if (!n) return kMismatch;
+      new_rowid = *n;
+    }
+    std::vector<Value> columns = row.columns;
+    for (std::size_t j = 0; j < columns.size(); ++j) {
+      if (up.column_values[j] == sql::kNoExpr) continue;
+      Result<Value> v = evaluator.evaluate(up.column_values[j], &row);
+      if (!v.ok()) return v.status();
+      columns[j] = std::move(v).value();
+    }
+    std::string record = encode_row(t, std::move(columns));
+    if (new_rowid == rowid) {
+      c.txn->put(*t.rows, key, std::move(record));
+    } else {
+      c.txn->erase(*t.rows, key);
+      const Status moved = c.txn->insert_with_rowid(*t.rows, new_rowid, std::move(record));
+      if (moved.code() == StatusCode::kConstraint) return rowid_conflict(*t.table);
+      if (!moved.ok()) return moved;
+    }
+    ++out->changes;
+  }
+  return Status::Ok();
+}
+
+Status delete_rows(const Context& c, WriteResult* out) {
+  const sql::BoundDelete& del = c.bound->del;
+  Result<TableRows> opened = open_rows(c, del.table);
+  if (!opened.ok()) return opened.status();
+  const TableRows t = opened.value();
+  Evaluator evaluator(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters());
+  std::vector<std::int64_t> rowids;
+  Status status = matching_rowids(c, t, del.where, evaluator, &rowids);
+  if (!status.ok()) return status;
+  for (const std::int64_t rowid : rowids) {
+    status = check_interrupt(c);
+    if (!status.ok()) return status;
+    c.txn->erase(*t.rows, encode_rowid(rowid));
+    ++out->changes;
+  }
+  return Status::Ok();
+}
+
+}  // namespace
+
+Result<std::unique_ptr<Query>> run_select(const Context& context) {
+  auto query = std::make_unique<SelectQuery>(context, context.bound->select);
+  const Status started = query->start();
+  if (!started.ok()) return started;
+  return std::unique_ptr<Query>(std::move(query));
+}
+
+Result<WriteResult> run_write(const Context& context) {
+  Status writable = context.db->writable();
+  if (!writable.ok()) return writable;
+  WriteResult result;
+  context.txn->begin_statement();
+  Status status = Status::Ok();
+  try {
+    switch (context.bound->kind) {
+      case sql::StatementKind::kInsert: status = insert_rows(context, &result); break;
+      case sql::StatementKind::kUpdate: status = update_rows(context, &result); break;
+      case sql::StatementKind::kDelete: status = delete_rows(context, &result); break;
+      default: status = Status(StatusCode::kMisuse, "not a statement that writes"); break;
+    }
+  } catch (...) {  // std::bad_alloc: the statement's writes go, then it propagates
+    context.txn->rollback_statement();
+    throw;
+  }
+  if (!status.ok()) {
+    context.txn->rollback_statement();
+    return status;
+  }
+  context.txn->end_statement();
+  return result;
+}
+
+}  // namespace exec
+}  // namespace sqlite_mt

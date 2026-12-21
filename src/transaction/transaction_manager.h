@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <optional>
 #include <vector>
 
 namespace sqlite_mt {
@@ -114,6 +115,18 @@ class Transaction {
   // wrote, M4-5: the dropped table's pages are freed at commit, so nothing
   // may be written to them).
   void discard_writes(VersionedTable& table);
+  // A statement's own changes (docs/sql/spec.md §2.6, roadmap M4-7): from
+  // begin_statement() the transaction remembers what each write replaced,
+  // so rollback_statement() takes back exactly the writes since then and
+  // the transaction stays active with the earlier ones; end_statement()
+  // keeps them. The reads the statement recorded stay recorded (a commit
+  // may then conflict on a row the failed statement only looked at). Row
+  // ids it allocated are not given back. Statements do not nest. If memory
+  // runs out during rollback_statement(), the exception propagates and the
+  // transaction keeps no writes: its commit fails with kNoMemory.
+  void begin_statement();
+  void end_statement() noexcept;
+  void rollback_statement();
 
   // Inserts with the next implicit row id from the table's counter (keys are
   // encode_rowid(id)); ids already live are skipped. Returns the id.
@@ -197,6 +210,20 @@ class Transaction {
   std::map<VersionedTable*, StagedWrites, TableOrder> writes_;
   // Keys written by insert() (and not deleted since), per table.
   std::map<VersionedTable*, std::set<std::string, std::less<>>, TableOrder> inserts_;
+  // While a statement runs: what each of its writes replaced, oldest first.
+  struct Undo {
+    VersionedTable* table;
+    std::string key;
+    bool was_staged;                 // the key had a staged write...
+    std::optional<std::string> old;  // ...this one (empty: a staged delete)
+    bool was_inserted;               // it was in inserts_
+  };
+  bool in_statement_ = false;
+  std::vector<Undo> undo_;
+  bool broken_ = false;  // a statement's rollback failed: commit refuses
+  void undo_statement();
+  // Remembers `key`'s staged state before a write changes it, in a statement.
+  void remember(VersionedTable& table, const std::string& key);
   // Every table the transaction used, by id; each operation registers its
   // table first and aborts if another table with the same id is there.
   std::map<TableId, const VersionedTable*> tables_;

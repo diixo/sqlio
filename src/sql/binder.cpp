@@ -23,6 +23,21 @@ constexpr Status kValuesForTable(StatusCode::kError, "the number of values diffe
 constexpr Status kValuesForList(StatusCode::kError, "the number of values differs from the column list");
 constexpr Status kDefault(StatusCode::kUnsupported, "an INSERT leaving out a column with a DEFAULT is not supported");
 constexpr Status kCollation(StatusCode::kUnsupported, "collations other than BINARY, NOCASE and RTRIM are not supported");
+constexpr Status kHexTooBig(StatusCode::kError, "hex literal too big");
+
+bool is_hex(const std::string& text) { return text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'); }
+
+// codeInteger: a hexadecimal literal of more than 16 significant digits,
+// or -0x8000000000000000, is an error when SQLite prepares the statement.
+bool hex_too_big(const std::string& text, bool negated) {
+  if (!is_hex(text)) return false;
+  std::size_t i = 2;
+  while (i < text.size() && text[i] == '0') ++i;
+  const std::size_t digits = text.size() - i;
+  if (digits > 16) return true;
+  return negated && digits == 16 && (text[i] == '8') &&
+         text.find_first_not_of('0', i + 1) == std::string::npos;
+}
 
 char lower_ascii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -247,6 +262,14 @@ class Binder {
           break;
         case ExprKind::kCollate:
           if (!collation_named(e.text)) return kCollation;
+          break;
+        case ExprKind::kInteger:
+          if (hex_too_big(e.text, false)) return kHexTooBig;
+          break;
+        case ExprKind::kUnary:
+          if (e.op == Tk::kMinus && node(e.left).kind == ExprKind::kInteger && hex_too_big(node(e.left).text, true)) {
+            return kHexTooBig;
+          }
           break;
         default:
           break;
