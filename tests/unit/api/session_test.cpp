@@ -25,6 +25,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -534,6 +536,58 @@ TEST(SessionTest, PointAndSchemaReadsGoOnAfterCommit) {
     ASSERT_TRUE(row.ok()) << row.status().to_string();
     if (!row.value()) break;
   }
+}
+
+// busy_timeout bounds the waits of a statement in an explicit transaction:
+// an INSERT meeting a key whose commit is accepted but not yet durable
+// waits for it (nothing a crash could take back is reported) only that
+// long, then fails with BUSY_TIMEOUT and the transaction stays.
+TEST(SessionTest, BusyTimeoutBoundsWaitsInAnExplicitTransaction) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  Pair p(kSetup);
+  SessionOptions options;
+  options.timeout = std::chrono::milliseconds(200);
+  Session a(p.db(), options);
+  ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+  auto insert = std::move(a.prepare("INSERT INTO t VALUES (50, 'a', 0)")).value();
+
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool held = false;
+  bool release = false;
+  std::thread::id writer_thread;
+  test_points::ScopedHandler hold("transaction.transaction_manager.make_durable.before_sync", [&] {
+    if (std::this_thread::get_id() != writer_thread) return;
+    std::unique_lock<std::mutex> guard(mutex);
+    held = true;
+    changed.notify_all();
+    changed.wait_for(guard, std::chrono::seconds(5), [&] { return release; });  // a bound, should the test fail
+  });
+  std::thread writer([&] {
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      writer_thread = std::this_thread::get_id();
+    }
+    Session b(p.db());
+    EXPECT_TRUE(std::move(b.prepare("INSERT INTO t VALUES (50, 'b', 0)")).value()->step().ok());
+  });
+  {
+    std::unique_lock<std::mutex> guard(mutex);
+    ASSERT_TRUE(changed.wait_for(guard, std::chrono::seconds(10), [&] { return held; }));
+  }
+  const auto started = std::chrono::steady_clock::now();
+  EXPECT_EQ(insert->step().status().code(), StatusCode::kBusyTimeout);
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(4)) << "the session's timeout, not the writer's";
+  EXPECT_FALSE(a.autocommit()) << "the transaction stays";
+  {
+    std::lock_guard<std::mutex> guard(mutex);
+    release = true;
+  }
+  changed.notify_all();
+  writer.join();
+  insert->reset();
+  EXPECT_EQ(insert->step().status().code(), StatusCode::kConstraint) << "durable now: the key is taken";
+  ASSERT_TRUE(std::move(a.prepare("ROLLBACK")).value()->step().ok());
 }
 
 }  // namespace
