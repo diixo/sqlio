@@ -67,8 +67,9 @@ struct ParseResult {
 
 // kStatement: the M4 subset; functions other than the M4 ones, CURRENT_*,
 // GLOB/REGEXP/MATCH and -> are UNSUPPORTED. kSchema: the CREATE TABLE text
-// of a schema SQLite wrote, whose DEFAULT, CHECK and generated-column
-// expressions may use them (catalog, M4-4).
+// of a schema SQLite wrote: the expressions inside DEFAULT (...), CHECK
+// (...) and AS (...) are passed over (anything SQLite stored there reads),
+// and the rest may use them (catalog, M4-4).
 enum class ParseMode : std::uint8_t { kStatement, kSchema };
 
 // Parses the first statement of `sql`, which ends at its first NUL byte if

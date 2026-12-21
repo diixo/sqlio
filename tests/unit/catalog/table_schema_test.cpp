@@ -246,7 +246,8 @@ class TableGenerator {
       } else if (choice == 4) {
         s += " UNIQUE";
       } else if (choice == 5) {
-        s += pick({" CHECK (1)", " /* c */ CHECK (typeof(1) GLOB 'i*')", " CHECK ((1, 2) = (1, 2))"});
+        s += pick({" CHECK (1)", " /* c */ CHECK (typeof(1) GLOB 'i*')", " CHECK ((1, 2) = (1, 2))",
+                   " CHECK (:p AND 0)"});
       } else if (choice == 6) {
         s += " REFERENCES u(y) ON UPDATE SET NULL";
       } else if (choice == 7) {
@@ -303,10 +304,14 @@ TEST(TableSchemaTest, SqlitesRulesHold) {
         "CREATE TABLE x (a INT PRIMARY KEY)", "CREATE TABLE x (a integer primary key autoincrement)",
         "CREATE TABLE x (a INTEGER, b INTEGER, PRIMARY KEY (a, b))", "CREATE TABLE x (a INTEGER, PRIMARY KEY ('a'))",
         "CREATE TABLE x (a INTEGER GENERATED ALWAYS, b)", "CREATE TABLE x (a VARCHAR(5) GENERATED ALWAYS AS (1), b)",
-        "CREATE TABLE x (a, b DEFAULT (1), c TEXT COLLATE NOCASE COLLATE RTRIM)", "CREATE TABLE x (a 'TEXT', b ``)"}) {
+        "CREATE TABLE x (a, b DEFAULT (1), c TEXT COLLATE NOCASE COLLATE RTRIM)", "CREATE TABLE x (a 'TEXT', b ``)",
+        // SQLite prohibits parameters in CHECK, but x AND 0 folds to 0 while
+        // parsing, so these pass and their text is stored (found by the fuzzer).
+        "CREATE TABLE x(a, b, c CHECK(:a AND 1_0 ISNULL AND 1_0 ISNULL ISNULL ISNULL ISNULL ISNULL))",
+        "CREATE TABLE x(a, CHECK ((? IS NULL OR $v IS NOT @w) AND 0))"}) {
     check_table(create, &checked);
   }
-  EXPECT_EQ(checked.compared, 12);
+  EXPECT_EQ(checked.compared, 14);
   EXPECT_EQ(table_schema("CREATE TABLE x (a, A)").status().code(), StatusCode::kError);
   EXPECT_EQ(table_schema("CREATE TABLE x (a PRIMARY KEY, b PRIMARY KEY)").status().code(), StatusCode::kError);
   EXPECT_EQ(table_schema("CREATE TABLE x (a PRIMARY KEY, b, PRIMARY KEY (b))").status().code(), StatusCode::kError);

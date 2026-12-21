@@ -1264,6 +1264,32 @@ class Parser {
     } while (accept(Tk::kComma));
   }
 
+  // The expression inside the parentheses of DEFAULT (...), CHECK (...)
+  // and AS (...), the opening one consumed and the closing one left. In a
+  // schema SQLite wrote, it was valid when SQLite created the table and a
+  // table definition needs nothing of it, so it is passed over token by
+  // token (nested parentheses counted): whatever SQLite stores there
+  // (parameters, which it reads as NULL; subqueries; window functions)
+  // reads. kNoExpr then.
+  ExprId constraint_expression() {
+    if (mode_ == ParseMode::kStatement) return expr(0);
+    int depth = 0;
+    for (;;) {
+      if (failed_) return kNoExpr;
+      if (tok_.end) {
+        syntax_error();
+        return kNoExpr;
+      }
+      if (tok_.type == Tk::kLp) {
+        ++depth;
+      } else if (tok_.type == Tk::kRp) {
+        if (depth == 0) return kNoExpr;
+        --depth;
+      }
+      advance();
+    }
+  }
+
   // ON CONFLICT ROLLBACK|ABORT|FAIL|IGNORE|REPLACE (onconf).
   bool conflict_clause(bool* present) {
     if (!accept(Tk::kOn)) return true;
@@ -1339,7 +1365,7 @@ class Parser {
     const std::uint32_t start = tok_.offset;
     column->has_default = true;
     if (accept(Tk::kLp)) {
-      column->default_value = expr(0);
+      column->default_value = constraint_expression();
       return !failed_ && expect(Tk::kRp);
     }
     Tk sign = Tk::kIllegal;
@@ -1382,7 +1408,7 @@ class Parser {
   bool generated(ColumnDefinition* column) {
     column->generated = true;
     if (!expect(Tk::kLp)) return false;
-    column->generated_value = expr(0);
+    column->generated_value = constraint_expression();
     if (failed_ || !expect(Tk::kRp)) return false;
     // An ID (a keyword that may be a name counts, GENERATED too: SQLite's
     // state here shifts an ID, so GENERATED falls back to one and is a
@@ -1454,7 +1480,7 @@ class Parser {
         case Tk::kCheck: {
           advance();
           if (!expect(Tk::kLp)) return false;
-          const ExprId check = expr(0);
+          const ExprId check = constraint_expression();
           if (failed_ || !expect(Tk::kRp)) return false;
           column.checks.push_back(check);
           continue;
@@ -1550,7 +1576,7 @@ class Parser {
         advance();
         c.kind = ConstraintKind::kCheck;
         if (!expect(Tk::kLp)) return false;
-        c.check = expr(0);
+        c.check = constraint_expression();
         if (failed_ || !expect(Tk::kRp) || !conflict_clause(&c.has_conflict_clause)) return false;
         break;
       case Tk::kForeign:

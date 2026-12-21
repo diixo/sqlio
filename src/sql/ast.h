@@ -122,10 +122,10 @@ struct ColumnDefinition {
   bool not_null = false;
   bool unique = false;
   bool has_default = false;
-  ExprId default_value = kNoExpr;  // DEFAULT term, -term, +term, (expr) or a name (a string)
+  ExprId default_value = kNoExpr;  // DEFAULT term, -term, +term, (expr) or a name (a string); kNoExpr for (expr) in ParseMode::kSchema
   bool has_collation = false;
   std::string collation;
-  std::vector<ExprId> checks;
+  std::vector<ExprId> checks;      // kNoExpr each in ParseMode::kSchema, which passes over them
   bool references = false;         // REFERENCES (a foreign key)
   bool generated = false;          // [GENERATED ALWAYS] AS (expr) [STORED|VIRTUAL]
   ExprId generated_value = kNoExpr;
@@ -140,7 +140,7 @@ enum class ConstraintKind : std::uint8_t { kPrimaryKey, kUnique, kCheck, kForeig
 struct TableConstraint {
   ConstraintKind kind = ConstraintKind::kPrimaryKey;
   std::vector<OrderingTerm> terms;   // PRIMARY KEY and UNIQUE: their sortlist
-  ExprId check = kNoExpr;            // CHECK
+  ExprId check = kNoExpr;            // CHECK (kNoExpr in ParseMode::kSchema)
   std::vector<std::string> columns;  // FOREIGN KEY: its columns
   bool autoincrement = false;        // PRIMARY KEY (... AUTOINCREMENT)
   bool has_conflict_clause = false;
