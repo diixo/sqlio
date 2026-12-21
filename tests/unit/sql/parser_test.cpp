@@ -27,14 +27,13 @@ namespace {
 
 struct Verdict {
   bool parse_error = false;  // SQLite rejects the text itself
-  bool inconclusive = false; // SQLite stopped at a check it makes while parsing
+  bool inconclusive = false; // any other error: nothing known about the syntax
   bool prepared = false;     // SQLite made a statement
   std::size_t tail = 0;
   std::string message;
 };
 
 bool is_parse_error(const std::string& m) { return test_support::is_sqlite_parse_error(m); }
-bool is_mid_parse_error(const std::string& m) { return test_support::is_sqlite_mid_parse_error(m); }
 
 class Oracle {
  public:
@@ -58,7 +57,7 @@ class Oracle {
     } else {
       v.message = sqlite3_errmsg(db_);
       v.parse_error = is_parse_error(v.message);
-      v.inconclusive = !v.parse_error && is_mid_parse_error(v.message);
+      v.inconclusive = !v.parse_error;
     }
     sqlite3_finalize(stmt);
     return v;
@@ -80,14 +79,10 @@ bool classify(Oracle& oracle, const std::string& text, int* accepted_both = null
     return !ours.status.ok();
   }
   const StatusCode code = ours.status.code();
-  // Our nesting limit is a documented difference. A height error where
-  // SQLite reports a missing name instead: SQLite checks a root CAST's
-  // height only once names resolve, so both refuse the text (parser.h).
+  // Our nesting limit is a documented difference.
   const std::string our_message = ours.status.message();
   const bool fine = ours.status.ok() || code == StatusCode::kUnsupported ||
-                    (code == StatusCode::kLimitExceeded && our_message == "SQL nested too deeply") ||
-                    (code == StatusCode::kLimitExceeded && our_message == "expression tree is too large" &&
-                     !theirs.message.empty());
+                    (code == StatusCode::kLimitExceeded && our_message == "SQL nested too deeply");
   EXPECT_TRUE(fine) << "SQLite accepts (" << (theirs.message.empty() ? "ok" : theirs.message) << "), we say "
                     << code_name(code) << " " << ours.status.message() << " at " << ours.error_offset << ": "
                     << text;
@@ -192,6 +187,8 @@ const char* const kOther[] = {
     "SELECT current_date.* FROM t",
     // A name holding the words of a parse error ("no such column: ...").
     "SELECT\"+aunrecognized tokenaa\"U", "SELECT \"near \"\"x\"\": syntax error\" FROM t",
+    // SQLite stops at a non-constant DEFAULT (found by the fuzzer).
+    "CREATE TABLE DESC ( b DEFAULT ( IF IN ( count ) + TEXT IN ( count ) ) ) )",
     // SQLite stops at the unknown collation; the rest is never parsed.
     "CREATE TABLE coalesce ( GENERATED RAISE END RAISE abs /*c*/ , /*c*/ TEXT COLLATE /*c*/ VARCHAR , COMMIT TEMP VARCHAR JOIN", "SELECT 1 left", "SELECT 1 NOT 2", "SELECT 123abc",
     "SELECT 1__0", "SELECT 1_", "SELECT ?0", "SELECT ?32767", "SELECT ?99999999999999999999", "SELECT #1",

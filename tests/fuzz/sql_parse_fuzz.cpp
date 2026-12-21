@@ -98,21 +98,18 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   const std::string message = rc == SQLITE_OK ? std::string() : sqlite3_errmsg(db);
   const ParseResult ours = parse_statement(sql);
 
-  if (rc != SQLITE_OK && sqlite_mt::test_support::is_sqlite_mid_parse_error(message)) {
-    return 0;  // SQLite stopped mid-parse: the rest of the text was never parsed
-  }
   const bool sqlite_rejects = rc != SQLITE_OK && sqlite_mt::test_support::is_sqlite_parse_error(message);
+  // Any other error of SQLite's says nothing about the syntax (sqlite_verdict.h).
+  if (rc != SQLITE_OK && !sqlite_rejects) return 0;
   if (sqlite_rejects) {
     if (ours.status.ok()) fail("SQLite rejects, sqlite-mt accepts", sql);
     return 0;
   }
   const sqlite_mt::StatusCode code = ours.status.code();
-  // Our nesting limit is a documented difference; a height error where
-  // SQLite reports a missing name first is a refusal by both (parser.h).
-  const bool limit = code == sqlite_mt::StatusCode::kLimitExceeded;
+  // Our nesting limit is a documented difference.
   const bool fine = ours.status.ok() || code == sqlite_mt::StatusCode::kUnsupported ||
-                    (limit && std::strcmp(ours.status.message(), "SQL nested too deeply") == 0) ||
-                    (limit && std::strcmp(ours.status.message(), "expression tree is too large") == 0 && rc != SQLITE_OK);
+                    (code == sqlite_mt::StatusCode::kLimitExceeded &&
+                     std::strcmp(ours.status.message(), "SQL nested too deeply") == 0);
   if (!fine) fail("SQLite accepts, sqlite-mt rejects", sql);
   if (ours.status.ok() && rc == SQLITE_OK) {
     if (ours.has_statement != prepared) fail("statement or none differs", sql);

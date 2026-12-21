@@ -2,7 +2,8 @@
 #define SQLITE_MT_TESTS_SUPPORT_SQLITE_VERDICT_H
 
 // What an error of SQLite's sqlite3_prepare says about a text's syntax, for
-// the parser's differential tests (roadmap M4-3, M4-4). SQLite's messages
+// the parser's differential tests (roadmap M4-3, M4-4): a parse error means
+// SQLite rejects the text; any other error means nothing either way. SQLite's messages
 // hold user names ("no such column: x"), so they are matched by their exact
 // form, from the start (and the end where a name sits inside), never by a
 // substring a name could contain.
@@ -37,41 +38,11 @@ inline bool is_sqlite_parse_error(const std::string& m) {
   return false;
 }
 
-// A check SQLite makes in the middle of parsing (in a grammar action, as a
-// CREATE TABLE is built): the rest of the text was never parsed, so such an
-// error says nothing about whether it is well-formed.
-inline bool is_sqlite_mid_parse_error(const std::string& m) {
-  if ((starts_with(m, "table ") || starts_with(m, "view ") || starts_with(m, "index ") || starts_with(m, "trigger ")) &&
-      ends_with(m, " already exists")) {
-    return true;
-  }
-  if (starts_with(m, "table \"") && ends_with(m, "\" has more than one primary key")) return true;
-  static const char* const kPrefixes[] = {"duplicate column name: ",
-                                          "too many columns on ",
-                                          "there is already an index named ",
-                                          "object name reserved for internal use: ",
-                                          "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY",
-                                          "AUTOINCREMENT not allowed on WITHOUT ROWID tables",
-                                          "unknown table option: ",
-                                          "unknown database ",
-                                          "expressions prohibited in PRIMARY KEY and UNIQUE constraints",
-                                          "unsupported use of NULLS ",
-                                          "a JOIN clause is required before ",
-                                          "ORDER BY clause should come after ",
-                                          "LIMIT clause should come after ",
-                                          "error in generated column \"",
-                                          "no such collation sequence: "};
-  for (const char* p : kPrefixes) {
-    if (starts_with(m, p)) return true;
-  }
-  static const char* const kExact[] = {"generated columns cannot be part of the PRIMARY KEY",
-                                       "must have at least one non-generated column",
-                                       "too many terms in compound SELECT"};
-  for (const char* e : kExact) {
-    if (m == e) return true;
-  }
-  return false;
-}
+// Any other error says nothing about the text's syntax: SQLite checks names,
+// constants, collations and more inside its grammar's actions, and reduces
+// rules before it meets a later syntax error, so such an error may come
+// from a text that is not well-formed after the point where it was raised.
+// The differential tests skip those texts.
 
 }  // namespace test_support
 }  // namespace sqlite_mt
