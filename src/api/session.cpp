@@ -16,7 +16,6 @@ namespace {
 constexpr Status kNested(StatusCode::kError, "cannot start a transaction within a transaction");
 constexpr Status kNoCommit(StatusCode::kError, "cannot commit - no transaction is active");
 constexpr Status kNoRollback(StatusCode::kError, "cannot rollback - no transaction is active");
-constexpr Status kExclusive(StatusCode::kUnsupported, "BEGIN IMMEDIATE and BEGIN EXCLUSIVE come with M4-9");
 constexpr Status kRolledBack(StatusCode::kAbort, "the transaction was rolled back");
 constexpr Status kRunning(StatusCode::kMisuse, "the statement is running: reset it first");
 constexpr Status kBindRange(StatusCode::kLimitExceeded, "bind index out of range");
@@ -92,6 +91,7 @@ Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::s
 
 TxnState Session::txn_state() const {
   if (!txn_) return TxnState::kNone;
+  if (txn_->exclusive()) return TxnState::kWrite;  // BEGIN IMMEDIATE: a write transaction from the start
   return txn_->written_tables().empty() ? TxnState::kRead : TxnState::kWrite;
 }
 
@@ -100,6 +100,12 @@ TxnState Session::txn_state() const {
 // rolled the transaction back, so such a SELECT fails with ABORT.
 Status Session::commit() {
   const Status committed = db_.manager().commit(*txn_);
+  // Timed out waiting for the exclusive writer: nothing changed, the
+  // transaction stays and COMMIT may run again (ADR-0008, SQLITE_BUSY).
+  if (txn_->active()) {
+    if (committed.code() == StatusCode::kBusyTimeout) db_.manager().metrics().add(Counter::kBusyTimeouts);
+    return committed;
+  }
   for (Statement* s : statements_) {
     if (s->reading_ != txn_.get()) continue;
     if (committed.ok()) {
@@ -229,12 +235,23 @@ Result<bool> Statement::start() {
   // busy_timeout bounds the waits in an explicit transaction too.
   if (session_.txn_) session_.txn_->set_wait_deadline(deadline_after(session_.options_.timeout));
   switch (st.kind) {
-    case sql::StatementKind::kBegin:
-      if (st.mode != sql::TransactionMode::kDeferred) return kExclusive;
+    case sql::StatementKind::kBegin: {
       if (session_.txn_) return kNested;
-      session_.txn_ = db.manager().begin();
+      if (st.mode == sql::TransactionMode::kDeferred) {
+        session_.txn_ = db.manager().begin();
+      } else {
+        // IMMEDIATE and EXCLUSIVE: the exclusive-writer token (ADR-0008).
+        Result<std::unique_ptr<Transaction>> txn =
+            db.manager().begin_exclusive(deadline_after(session_.options_.timeout));
+        if (!txn.ok()) {
+          if (txn.status().code() == StatusCode::kBusyTimeout) db.manager().metrics().add(Counter::kBusyTimeouts);
+          return txn.status();
+        }
+        session_.txn_ = std::move(txn).value();
+      }
       state_ = State::kDone;
       return false;
+    }
     case sql::StatementKind::kCommit: {
       if (!session_.txn_) return kNoCommit;
       const Status committed = session_.commit();
@@ -329,6 +346,7 @@ Status Statement::run_autocommit() {
   const bool dml = writes(parsed_.statement.kind);
   const auto deadline = deadline_after(options.timeout);
   std::chrono::microseconds pause = options.backoff;
+  bool exclusive_tried = false;
   // A statement that fails changes nothing; only an attempt of its own (not
   // one discarded for a retry) sets last_insert_rowid (sqlite3VdbeHalt).
   const auto failed = [&](const Status& status, const exec::WriteResult* attempt) {
@@ -351,12 +369,31 @@ Status Statement::run_autocommit() {
       return failed(status, &result);
     }
     status = manager.commit(*txn);
+    if (txn->active()) manager.rollback(*txn);  // timed out waiting for the exclusive writer
     if (status.ok()) {
       if (dml) session_.count(result);  // the attempt that committed
       return status;
     }
     if (status.code() != StatusCode::kConflict) return failed(status, &result);
-    if (attempt > options.max_autocommit_retries) return failed(status, nullptr);
+    if (attempt > options.max_autocommit_retries) {
+      // DDL that keeps conflicting runs once more as an exclusive
+      // transaction, which cannot conflict (ADR-0008 "DDL starvation").
+      if (!dml && !exclusive_tried) {
+        exclusive_tried = true;
+        Result<std::unique_ptr<Transaction>> exclusive = manager.begin_exclusive(deadline);
+        if (!exclusive.ok()) return failed(exclusive.status(), nullptr);
+        exclusive.value()->set_wait_deadline(deadline);
+        status = run_in(*exclusive.value(), &result);
+        if (!status.ok()) {
+          manager.rollback(*exclusive.value());
+          return failed(status, &result);
+        }
+        status = manager.commit(*exclusive.value());
+        if (status.ok()) manager.metrics().add(Counter::kAutocommitRetries);
+        return status.ok() ? status : failed(status, &result);
+      }
+      return failed(status, nullptr);
+    }
     const Result<bool> visible = manager.wait_published(txn->conflict_timestamp(), deadline);
     if (!visible.ok()) return failed(visible.status(), nullptr);
     if ((!visible.value() && !manager.snapshots().wait_visible(txn->conflict_timestamp(), deadline)) ||

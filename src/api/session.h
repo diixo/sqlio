@@ -20,8 +20,11 @@
 //   at reset or when the statement goes.
 // - BEGIN (DEFERRED) opens a transaction whose snapshot is taken then;
 //   COMMIT and ROLLBACK end it. A failed COMMIT rolls it back (CONFLICT is
-//   SQLite's SQLITE_BUSY_SNAPSHOT). BEGIN IMMEDIATE and EXCLUSIVE are
-//   UNSUPPORTED until M4-9. A SELECT still reading when its transaction
+//   SQLite's SQLITE_BUSY_SNAPSHOT), except one that timed out waiting for
+//   an exclusive transaction (BUSY_TIMEOUT): it may run again. BEGIN
+//   IMMEDIATE and EXCLUSIVE take the exclusive-writer token (ADR-0008,
+//   M4-9): such a transaction never conflicts. Autocommit DDL that keeps
+//   conflicting runs once more as an exclusive transaction. A SELECT still reading when its transaction
 //   commits reads on (a cursor, ADR-0001); one whose transaction rolls
 //   back fails with ABORT (SQLITE_ABORT_ROLLBACK).
 // - A failed statement takes back only its own writes (spec §2.6); an

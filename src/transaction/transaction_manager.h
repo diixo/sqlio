@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -59,6 +60,8 @@ class Transaction {
 
   Timestamp snapshot() const noexcept { return snapshot_.timestamp(); }
   bool active() const noexcept { return state_ == State::kActive; }
+  // Begun with TransactionManager::begin_exclusive (ADR-0008).
+  bool exclusive() const noexcept { return exclusive_; }
   // The snapshot was expired by a long-reader limit (ADR-0001): reads fail
   // with kSnapshotTooOld, and so does commit if the transaction wrote.
   bool expired() const noexcept { return snapshot_.expired(); }
@@ -205,6 +208,7 @@ class Transaction {
   // (a failed insert on a key committed after it); then even a read-only
   // commit must validate its reads.
   bool observed_beyond_snapshot_ = false;
+  bool exclusive_ = false;  // holds the exclusive-writer token while active
   std::vector<ReadEntry> reads_;
   std::vector<ScanEntry> scans_;
   std::map<VersionedTable*, StagedWrites, TableOrder> writes_;
@@ -389,6 +393,22 @@ class TransactionManager {
   TransactionManager& operator=(const TransactionManager&) = delete;
 
   std::unique_ptr<Transaction> begin();
+
+  // An exclusive transaction (ADR-0008, BEGIN IMMEDIATE / EXCLUSIVE): it
+  // takes the engine-wide exclusive-writer token, waiting while another
+  // holds it (waiting BEGINs in arrival order, and ahead of commits with
+  // writes that have not entered their critical section), then waits until
+  // every commit accepted before is visible (durable) and only then takes
+  // its snapshot. So no write is accepted under it: its commit never
+  // reports CONFLICT. While it is active, a commit with writes of another
+  // transaction waits for the token, up to that transaction's wait
+  // deadline (then BUSY_TIMEOUT, the transaction staying active); reads and
+  // read-only commits do not wait (nor while an exclusive BEGIN is
+  // queued, which goes first). The token goes once its commit is accepted
+  // (before the sync), or at rollback. BUSY_TIMEOUT at `deadline` (the
+  // token given back), IO_ERROR if the log has failed or fails meanwhile.
+  Result<std::unique_ptr<Transaction>> begin_exclusive(
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
   Status commit(Transaction& txn);
 
   // Rolls back an active transaction. Rolling back one that a failed
@@ -460,6 +480,17 @@ class TransactionManager {
   std::size_t log_users_ = 0;
   bool log_closed_ = false;
   std::condition_variable log_idle_;
+  // The exclusive-writer token (ADR-0008), guarded by commit_mutex_: taken
+  // (by `token_`, or by a BEGIN still waiting for visibility), and the
+  // tickets of the BEGINs waiting for it, in arrival order.
+  bool token_taken_ = false;
+  const Transaction* token_ = nullptr;
+  std::deque<std::uint64_t> exclusive_queue_;
+  std::uint64_t next_ticket_ = 0;
+  std::condition_variable token_changed_;
+  friend class Transaction;
+  void release_token(const Transaction& txn) noexcept;
+  Status commit_impl(Transaction& txn);
 };
 
 }  // namespace sqlite_mt

@@ -260,8 +260,10 @@ TEST(SessionTest, ReadonlyAndTransactionState) {
   EXPECT_EQ(session.txn_state(), TxnState::kWrite);
   ASSERT_TRUE(prepared("COMMIT")->step().ok());
   EXPECT_EQ(session.txn_state(), TxnState::kNone);
-  EXPECT_EQ(prepared("BEGIN IMMEDIATE")->step().status().code(), StatusCode::kUnsupported) << "M4-9";
-  EXPECT_EQ(prepared("BEGIN EXCLUSIVE")->step().status().code(), StatusCode::kUnsupported);
+  ASSERT_TRUE(prepared("BEGIN IMMEDIATE")->step().ok());
+  EXPECT_EQ(session.txn_state(), TxnState::kWrite) << "a write transaction from the start";
+  EXPECT_EQ(prepared("BEGIN EXCLUSIVE")->step().status().code(), StatusCode::kError) << "nested";
+  ASSERT_TRUE(prepared("ROLLBACK")->step().ok());
 }
 
 TEST(SessionTest, ASelectReadsOnAfterCommitAndAbortsAfterRollback) {
@@ -588,6 +590,76 @@ TEST(SessionTest, BusyTimeoutBoundsWaitsInAnExplicitTransaction) {
   insert->reset();
   EXPECT_EQ(insert->step().status().code(), StatusCode::kConstraint) << "durable now: the key is taken";
   ASSERT_TRUE(std::move(a.prepare("ROLLBACK")).value()->step().ok());
+}
+
+// BEGIN IMMEDIATE (ADR-0008): concurrent autocommit writers wait for it
+// (or time out), and its own COMMIT never conflicts; a plain COMMIT that
+// timed out waiting stays and commits later.
+TEST(SessionTest, BeginImmediateMakesOthersWaitAndNeverConflicts) {
+  Pair p(kSetup);
+  SessionOptions quick;
+  quick.timeout = std::chrono::milliseconds(100);
+  Session exclusive(p.db());
+  Session writer(p.db(), quick);
+  Session plain(p.db(), quick);
+  ASSERT_TRUE(std::move(plain.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(std::move(plain.prepare("UPDATE t SET v = 'plain' WHERE id = 3")).value()->step().ok());
+  ASSERT_TRUE(std::move(exclusive.prepare("BEGIN IMMEDIATE")).value()->step().ok());
+  ASSERT_TRUE(std::move(exclusive.prepare("UPDATE t SET v = 'x' WHERE id = 1")).value()->step().ok());
+  EXPECT_EQ(std::move(writer.prepare("UPDATE t SET v = 'w' WHERE id = 1")).value()->step().status().code(),
+            StatusCode::kBusyTimeout)
+      << "an autocommit write waits for the exclusive transaction";
+  auto commit_plain = std::move(plain.prepare("COMMIT")).value();
+  EXPECT_EQ(commit_plain->step().status().code(), StatusCode::kBusyTimeout);
+  EXPECT_FALSE(plain.autocommit()) << "SQLITE_BUSY: the transaction stays";
+  auto read = std::move(writer.prepare("SELECT v FROM t WHERE id = 1")).value();
+  ASSERT_TRUE(read->step().value()) << "readers are not blocked";
+  EXPECT_EQ(read->column(0).bytes, "a");
+  read->reset();
+  ASSERT_TRUE(std::move(exclusive.prepare("COMMIT")).value()->step().ok());
+  EXPECT_TRUE(commit_plain->step().ok()) << "COMMIT again, once the token is free";
+  ASSERT_TRUE(std::move(writer.prepare("UPDATE t SET v = 'w' WHERE id = 1")).value()->step().ok());
+}
+
+// A BEGIN IMMEDIATE that cannot get the token in time is SQLITE_BUSY and
+// leaves no transaction.
+TEST(SessionTest, BeginImmediateTimesOutWhileAnotherHoldsTheToken) {
+  Pair p(kSetup);
+  SessionOptions quick;
+  quick.timeout = std::chrono::milliseconds(50);
+  Session holder(p.db());
+  Session waiter(p.db(), quick);
+  ASSERT_TRUE(std::move(holder.prepare("BEGIN EXCLUSIVE")).value()->step().ok());
+  const std::uint64_t timeouts = p.db().manager().metrics().get(Counter::kBusyTimeouts);
+  EXPECT_EQ(std::move(waiter.prepare("BEGIN IMMEDIATE")).value()->step().status().code(), StatusCode::kBusyTimeout);
+  EXPECT_EQ(waiter.txn_state(), TxnState::kNone);
+  EXPECT_TRUE(waiter.autocommit());
+  EXPECT_EQ(p.db().manager().metrics().get(Counter::kBusyTimeouts), timeouts + 1);
+  ASSERT_TRUE(std::move(holder.prepare("COMMIT")).value()->step().ok());
+  EXPECT_TRUE(std::move(waiter.prepare("BEGIN IMMEDIATE")).value()->step().ok());
+}
+
+// Autocommit DDL that keeps conflicting runs once more as an exclusive
+// transaction (ADR-0008 "DDL starvation").
+TEST(SessionTest, StarvedDdlCompletesAsAnExclusiveTransaction) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  Pair p(kSetup);
+  SessionOptions no_retries;
+  no_retries.max_autocommit_retries = 0;
+  Session a(p.db(), no_retries);
+  Session b(p.db());
+  auto create = std::move(a.prepare("CREATE TABLE x(a)")).value();
+  int injected = 0;
+  test_points::ScopedHandler during("transaction.transaction.put.staged", [&] {
+    if (injected++ > 0) return;  // in a's first attempt: x created and dropped meanwhile
+    ASSERT_TRUE(std::move(b.prepare("CREATE TABLE x(b)")).value()->step().ok());
+    ASSERT_TRUE(std::move(b.prepare("DROP TABLE x")).value()->step().ok());
+  });
+  const Result<bool> done = create->step();
+  ASSERT_TRUE(done.ok()) << done.status().to_string();
+  auto read = std::move(a.prepare("SELECT sql FROM sqlite_master WHERE name = 'x'")).value();
+  ASSERT_TRUE(read->step().value());
+  EXPECT_EQ(read->column(0).bytes, "CREATE TABLE x(a)");
 }
 
 }  // namespace

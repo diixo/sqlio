@@ -111,8 +111,8 @@ Status Connection::commit() {
   if (!entry) return kConcurrentUse;
   if (txn_ == nullptr) return kNoTransaction;
   txn_->set_wait_deadline(deadline_after(options_.timeout));
-  const Status status = manager_.commit(*txn_);  // rolled back if it failed
-  txn_.reset();
+  const Status status = manager_.commit(*txn_);  // rolled back if it failed...
+  if (!txn_->active()) txn_.reset();  // ...unless it timed out waiting for the exclusive writer (ADR-0008)
   count_timeout(status);
   return status;
 }
@@ -171,6 +171,7 @@ Status Connection::execute_autocommit(const Body& body) {
       return status;
     }
     status = manager_.commit(*txn);
+    if (txn->active()) manager_.rollback(*txn);  // timed out waiting for the exclusive writer
     if (status.code() != StatusCode::kConflict) {
       count_timeout(status);
       return status;

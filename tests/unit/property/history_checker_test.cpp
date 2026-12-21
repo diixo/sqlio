@@ -339,6 +339,9 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats, bool durable = fal
 // all along and some commits fail after writing a base (a value that is not
 // a record, staged last and not recorded: the commit aborts with MISUSE and
 // drops its pages while the others read).
+// Exclusive transactions run by threaded histories, across all of them.
+std::atomic<int> g_exclusive_transactions{0};
+
 std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false) {
   World world(durable);
   TransactionManager& manager = *world.manager;
@@ -348,6 +351,8 @@ std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false)
   std::vector<std::thread> threads;
   std::atomic<int> ready{0};
   std::atomic<int> running{kThreads};
+  std::atomic<int> exclusive_transactions{0};
+  std::atomic<int> exclusive_conflicts{0};
   threads.emplace_back([&] {  // garbage collection, then checkpoints, all along
     std::uint64_t round = 0;
     while (running.load() > 0) {
@@ -367,7 +372,10 @@ std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false)
       for (int i = 0; i < kPerThread; ++i) {
         TxnRecord record;
         record.id = t * kPerThread + i + 1;
-        auto txn = manager.begin();
+        // Some are exclusive (ADR-0008, M4-9): they take the token, and
+        // other commits with writes wait for them.
+        const bool exclusive = rng() % 6 == 0;
+        std::unique_ptr<Transaction> txn = exclusive ? std::move(manager.begin_exclusive()).value() : manager.begin();
         record.snapshot = txn->snapshot();
         const std::size_t ops = 1 + rng() % 5;
         for (std::size_t k = 0; k < ops; ++k) runner.step(*txn, record, false, kNoTimestamp);
@@ -378,6 +386,10 @@ std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false)
           txn->put(*world.tables[kTables - 1], world.key("e"), "not a record");
         }
         finish(manager, *txn, record, commit, nullptr);
+        if (exclusive) {
+          ++exclusive_transactions;
+          if (record.end == End::kAborted && record.commit_code == StatusCode::kConflict) ++exclusive_conflicts;
+        }
         per_thread[static_cast<std::size_t>(t)].push_back(std::move(record));
       }
       --running;
@@ -390,6 +402,8 @@ std::string run_threaded(std::uint64_t seed, Stats* stats, bool durable = false)
     for (TxnRecord& record : list) records.push_back(std::move(record));
   }
   if (stats != nullptr) stats->add(records);
+  g_exclusive_transactions += exclusive_transactions.load();
+  if (exclusive_conflicts.load() != 0) return "an exclusive transaction conflicted\nthreaded seed " + std::to_string(seed);
   const std::string error = check_history(kTables, records, final_rows(world));
   if (error.empty()) return "";
   return error + (durable ? "\ndurable" : "") + "\nthreaded seed " + std::to_string(seed) + "\n" +
@@ -434,6 +448,7 @@ TEST(HistoryCheckTest, RandomThreadedHistoriesAreSerializableInCommitOrder) {
   std::cout << "[ outcomes ] " << stats.str() << "\n";
   EXPECT_GT(stats.committed_read_write, 0) << stats.str();
   EXPECT_GT(stats.conflicts, 0) << stats.str();  // the threads did overlap
+  EXPECT_GT(g_exclusive_transactions.load(), 0) << "exclusive transactions ran among them";
 }
 
 // The same random histories on durable tables (M3-12b): SQLite b-trees as

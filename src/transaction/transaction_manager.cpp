@@ -3,6 +3,7 @@
 #include "core/check.h"
 #include "core/test_points.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -86,6 +87,7 @@ std::vector<VersionedTable::Row> overlay(std::vector<VersionedTable::Row> commit
 
 Transaction::~Transaction() {
   if (state_ == State::kActive) metrics_->add(Counter::kRollbacks);  // implicit rollback
+  if (state_ == State::kActive && exclusive_ && manager_ != nullptr) manager_->release_token(*this);
   for (Cursor* cursor : cursors_) cursor->end(Cursor::State::kAborted);
 }
 
@@ -468,9 +470,99 @@ void TransactionManager::rollback(Transaction& txn) {
   SQLITE_MT_CHECK(txn.state_ == Transaction::State::kActive, "rollback after commit");
   finish(txn, Transaction::State::kAborted);
   metrics_.add(Counter::kRollbacks);
+  if (txn.exclusive_) release_token(txn);
 }
 
+namespace {
+
+// Waits on `cv` for `ready` until `deadline` (time_point::max(): no limit).
+template <typename Ready>
+bool wait_until(std::condition_variable& cv, std::unique_lock<std::mutex>& lock,
+                std::chrono::steady_clock::time_point deadline, Ready ready) {
+  if (deadline == std::chrono::steady_clock::time_point::max()) {
+    cv.wait(lock, ready);
+    return true;
+  }
+  return cv.wait_until(lock, deadline, ready);
+}
+
+constexpr Status kTokenTimeout(StatusCode::kBusyTimeout, "timed out waiting for the exclusive writer");
+
+}  // namespace
+
+Result<std::unique_ptr<Transaction>> TransactionManager::begin_exclusive(std::chrono::steady_clock::time_point deadline) {
+  Timestamp accepted = kNoTimestamp;
+  {
+    std::unique_lock<std::mutex> lock(commit_mutex_);
+    const std::uint64_t ticket = next_ticket_++;
+    exclusive_queue_.push_back(ticket);
+    SQLITE_MT_TEST_POINT("transaction.transaction_manager.begin_exclusive.queued");  // under the mutex
+    const bool turn = wait_until(token_changed_, lock, deadline,
+                                 [&] { return !token_taken_ && exclusive_queue_.front() == ticket; });
+    if (!turn) {
+      exclusive_queue_.erase(std::find(exclusive_queue_.begin(), exclusive_queue_.end(), ticket));
+      token_changed_.notify_all();  // the queue changed
+      return kTokenTimeout;
+    }
+    exclusive_queue_.pop_front();
+    token_taken_ = true;
+    token_ = nullptr;
+    accepted = commit_counter_;  // no write is accepted from here on
+    token_changed_.notify_all();
+  }
+  // Every commit accepted before is visible (durable) before the snapshot,
+  // waited for holding no mutex.
+  const auto give_back = [this] {
+    std::lock_guard<std::mutex> lock(commit_mutex_);
+    token_taken_ = false;
+    token_changed_.notify_all();
+  };
+  if (log_ != nullptr && failed()) {  // read-only until reopen: no write lock (SQLite refuses it too)
+    give_back();
+    return kLogFailed;
+  }
+  if (accepted != kNoTimestamp) {
+    const Result<bool> published = wait_published(accepted, deadline);
+    if (!published.ok()) {
+      give_back();
+      return published.status();
+    }
+    if (!published.value() || !snapshots_.wait_visible(accepted, deadline)) {
+      give_back();
+      return kTokenTimeout;
+    }
+  }
+  std::unique_ptr<Transaction> txn;
+  try {
+    txn = begin();
+  } catch (...) {  // std::bad_alloc: the token must not stay taken by nobody
+    give_back();
+    throw;
+  }
+  txn->exclusive_ = true;
+  std::lock_guard<std::mutex> lock(commit_mutex_);
+  token_ = txn.get();
+  return txn;
+}
+
+void TransactionManager::release_token(const Transaction& txn) noexcept {
+  std::lock_guard<std::mutex> lock(commit_mutex_);
+  if (!token_taken_ || token_ != &txn) return;
+  token_taken_ = false;
+  token_ = nullptr;
+  token_changed_.notify_all();
+}
+
+// An exclusive transaction gives the token back in its commit, once it is
+// accepted (ADR-0008, under the commit mutex); if the commit failed
+// before, which rolled the transaction back, it is given back here.
 Status TransactionManager::commit(Transaction& txn) {
+  const Status status = commit_impl(txn);
+  if (txn.exclusive_ && !txn.active()) release_token(txn);
+  return status;
+}
+
+Status TransactionManager::commit_impl(Transaction& txn) {
   txn.check_active();
   if (txn.broken_) {  // a statement could not be taken back
     finish(txn, Transaction::State::kAborted);
@@ -502,6 +594,7 @@ Status TransactionManager::commit(Transaction& txn) {
   std::vector<StagedWrites> frozen;
   Status outcome = Status::Ok();
   if (log_ != nullptr && failed()) outcome = kLogFailed;
+  const std::size_t scans_before = txn.scans_.size();
   if (outcome.ok()) {
     try {
       outcome = txn.extend_open_cursors(frozen);
@@ -510,7 +603,19 @@ Status TransactionManager::commit(Transaction& txn) {
     }
   }
   if (outcome.ok()) {
-    std::lock_guard<std::mutex> guard(commit_mutex_);
+    std::unique_lock<std::mutex> guard(commit_mutex_);
+    // A commit with writes waits while an exclusive transaction holds the
+    // token or a BEGIN waits for it (ADR-0008); on timeout it changes
+    // nothing and the transaction stays active.
+    if (txn.has_writes() && !txn.exclusive_) {
+      const auto free = [this] { return !token_taken_ && exclusive_queue_.empty(); };
+      if (!wait_until(token_changed_, guard, txn.wait_deadline_, free)) {
+        // The transaction stays: its cursors' ranges are added again by
+        // the next COMMIT, so the ones added now go.
+        txn.scans_.erase(txn.scans_.begin() + static_cast<std::ptrdiff_t>(scans_before), txn.scans_.end());
+        return kTokenTimeout;
+      }
+    }
     const auto entered = std::chrono::steady_clock::now();
     // Validation and preparation allocate; running out of memory there is
     // harmless (nothing is installed yet). install_and_publish cannot throw.
@@ -518,6 +623,14 @@ Status TransactionManager::commit(Transaction& txn) {
       outcome = validate_and_install(txn, snapshot);
     } catch (const std::bad_alloc&) {
       outcome = kNoMemory;
+    }
+    // Accepted (or refused, which rolls it back): the exclusive transaction
+    // gives the token back now, under the mutex, so that other writers'
+    // commits join this one's sync (group commit).
+    if (txn.exclusive_ && token_ == &txn) {
+      token_taken_ = false;
+      token_ = nullptr;
+      token_changed_.notify_all();
     }
     // Accepted with a timestamp: it uses the log (and the manager) until commit() returns.
     if (outcome.ok() && log_ != nullptr && txn.commit_ts_ != kNoTimestamp) {

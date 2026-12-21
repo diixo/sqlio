@@ -24,6 +24,7 @@ add_executable(sqlite_mt_unit_tests
   transaction/cursor_test.cpp
   transaction/database_test.cpp
   transaction/ddl_test.cpp
+  transaction/exclusive_test.cpp
   transaction/connection_test.cpp
   scheduler/thread_pool_test.cpp
   core/metrics_test.cpp
