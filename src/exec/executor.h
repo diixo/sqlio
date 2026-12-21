@@ -60,7 +60,12 @@ struct Context {
   const std::atomic<bool>* interrupted = nullptr;   // checked between rows
 };
 
-// A running SELECT.
+// A running SELECT. It may outlive its transaction once that commits (a
+// session's SELECT reading on after COMMIT, M4-8): all its reads through
+// the transaction itself happen in run_select and its first next() (the
+// plan's point read; ORDER BY reads every row in run_select), and the
+// range scans after that go through a cursor, which detaches from the
+// transaction at commit (ADR-0001). Keep it so.
 class Query {
  public:
   virtual ~Query() = default;
@@ -76,8 +81,10 @@ struct WriteResult {
   bool inserted = false;        // whether last_rowid is set
 };
 
-// INSERT, UPDATE or DELETE, to its end.
-Result<WriteResult> run_write(const Context& context);
+// INSERT, UPDATE or DELETE, to its end. `*result` counts what it did;
+// after a failure its changes are 0 (all taken back) while last_rowid
+// still names the last row it inserted, as SQLite's last_insert_rowid does.
+Status run_write(const Context& context, WriteResult* result);
 
 }  // namespace exec
 }  // namespace sqlite_mt

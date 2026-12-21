@@ -233,6 +233,15 @@ Status Database::create_table(Transaction& txn, std::string_view sql) {
 }
 
 Status Database::create_table(Transaction& txn, const sql::CreateTable& create, std::string_view text) {
+  return create_table_impl(txn, create, text, true);
+}
+
+Status Database::check_create_table(Transaction& txn, const sql::CreateTable& create, std::string_view text) {
+  return create_table_impl(txn, create, text, false);
+}
+
+Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& create, std::string_view text,
+                                   bool apply) {
   if (closed_) return kClosed;
   if (catalog_ == nullptr) return catalog_status_;
   const std::string& name = create.table.name;
@@ -287,6 +296,7 @@ Status Database::create_table(Transaction& txn, const sql::CreateTable& create, 
     return Status(StatusCode::kUnsupported, "a PRIMARY KEY that is not the rowid needs an index (M6)");
   }
 
+  if (!apply) return Status::Ok();
   catalog::CatalogEntry entry{"table", name, name, 0, stored, catalog_->new_object_id()};
   std::string key = catalog::catalog_key("table", name);
   std::string value = catalog::encode_entry(entry);
@@ -305,6 +315,14 @@ Status Database::create_table(Transaction& txn, const sql::CreateTable& create, 
 }
 
 Status Database::drop_table(Transaction& txn, const std::string& name, bool if_exists) {
+  return drop_table_impl(txn, name, if_exists, true);
+}
+
+Status Database::check_drop_table(Transaction& txn, const std::string& name, bool if_exists) {
+  return drop_table_impl(txn, name, if_exists, false);
+}
+
+Status Database::drop_table_impl(Transaction& txn, const std::string& name, bool if_exists, bool apply) {
   if (closed_) return kClosed;
   if (catalog_ == nullptr) return catalog_status_;
   // The schema table is found under both names and may not be dropped
@@ -349,6 +367,7 @@ Status Database::drop_table(Transaction& txn, const std::string& name, bool if_e
     if (!batch.value().more) break;
     range = range.resume_after(batch.value().resume_key);
   }
+  if (!apply) return Status::Ok();
   txn.erase(catalog_->table(), catalog::catalog_key("table", name));
   // The transaction's writes to the table would go to freed pages.
   std::lock_guard<std::mutex> guard(tables_mutex_);

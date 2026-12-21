@@ -50,6 +50,7 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `ERROR` (added in M4-1: a syntax error, an unknown table, column or function, a wrong argument count, a function error such as `abs` overflow, and the limits SQLite reports this way) | `SQLITE_ERROR` | `OperationalError` |
 | `FULL` (added in M4-1: no rowid left) | `SQLITE_FULL` | `OperationalError` |
 | `INTERRUPTED` | `SQLITE_INTERRUPT` | `OperationalError` |
+| `ABORT` (added in M4-8: a SELECT whose transaction was rolled back under it) | `SQLITE_ABORT_ROLLBACK` | `OperationalError` |
 | `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN` | `SQLITE_IOERR` (extended codes chosen in M4) | `OperationalError` |
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
 | `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` | `DatabaseError` |

@@ -163,15 +163,19 @@ class Scanner {
     return scan_batch(*t_.rows);
   }
 
+  // A batch through a cursor (ADR-0001 "Statements and cursors"): each
+  // batch is validated like a scan, and a SELECT still reading when its
+  // transaction commits goes on with the state at the commit point.
   Status scan_batch(VersionedTable& table) {
-    Result<VersionedTable::ScanBatch> batch = c_.txn->scan(table, range_, kBatch);
+    if (!cursor_) {
+      Result<std::unique_ptr<Cursor>> opened = c_.txn->open_cursor(table, range_);
+      if (!opened.ok()) return opened.status();
+      cursor_ = std::move(opened).value();
+    }
+    Result<VersionedTable::ScanBatch> batch = cursor_->next(kBatch);
     if (!batch.ok()) return batch.status();
     rows_ = std::move(batch.value().rows);
-    if (batch.value().more) {
-      range_ = range_.resume_after(batch.value().resume_key);
-    } else {
-      done_ = true;
-    }
+    if (!batch.value().more) done_ = true;
     return Status::Ok();
   }
 
@@ -188,6 +192,7 @@ class Scanner {
   Access access_;
   KeyRange range_;
   catalog::Catalog* catalog_ = nullptr;
+  std::unique_ptr<Cursor> cursor_;
   std::vector<VersionedTable::Row> rows_;
   std::size_t index_ = 0;
   bool done_ = false;
@@ -552,17 +557,17 @@ Result<std::unique_ptr<Query>> run_select(const Context& context) {
   return std::unique_ptr<Query>(std::move(query));
 }
 
-Result<WriteResult> run_write(const Context& context) {
+Status run_write(const Context& context, WriteResult* result) {
+  *result = WriteResult();
   Status writable = context.db->writable();
   if (!writable.ok()) return writable;
-  WriteResult result;
   context.txn->begin_statement();
   Status status = Status::Ok();
   try {
     switch (context.bound->kind) {
-      case sql::StatementKind::kInsert: status = insert_rows(context, &result); break;
-      case sql::StatementKind::kUpdate: status = update_rows(context, &result); break;
-      case sql::StatementKind::kDelete: status = delete_rows(context, &result); break;
+      case sql::StatementKind::kInsert: status = insert_rows(context, result); break;
+      case sql::StatementKind::kUpdate: status = update_rows(context, result); break;
+      case sql::StatementKind::kDelete: status = delete_rows(context, result); break;
       default: status = Status(StatusCode::kMisuse, "not a statement that writes"); break;
     }
   } catch (...) {  // std::bad_alloc: the statement's writes go, then it propagates
@@ -571,10 +576,11 @@ Result<WriteResult> run_write(const Context& context) {
   }
   if (!status.ok()) {
     context.txn->rollback_statement();
+    result->changes = 0;  // taken back; last_rowid stays the last row it inserted
     return status;
   }
   context.txn->end_statement();
-  return result;
+  return status;
 }
 
 }  // namespace exec

@@ -107,6 +107,11 @@ class Database final : private catalog::CatalogFiles {
   // table with indexes (M6). Forgets `txn`'s writes to the table.
   Status drop_table(Transaction& txn, const std::string& name, bool if_exists);
 
+  // The checks of create_table and drop_table without their writes, so
+  // that preparing a DDL statement fails as SQLite's prepare does (M4-8).
+  Status check_create_table(Transaction& txn, const sql::CreateTable& create, std::string_view text);
+  Status check_drop_table(Transaction& txn, const std::string& name, bool if_exists);
+
   // The table `name` as `txn` sees it, the catalog lookup recorded as a read
   // the transaction validates (D22): a concurrent commit that changes,
   // creates or drops the name makes `txn` conflict. nullopt if no table has
@@ -155,6 +160,8 @@ class Database final : private catalog::CatalogFiles {
   Result<VersionedTable*> object_table(const catalog::CatalogEntry& entry);
   // Refuses DDL on a database sqlite-mt may not write.
   Status check_writable() const;
+  Status create_table_impl(Transaction& txn, const sql::CreateTable& create, std::string_view text, bool apply);
+  Status drop_table_impl(Transaction& txn, const std::string& name, bool if_exists, bool apply);
 
   Vfs* vfs_ = nullptr;
   std::string path_;

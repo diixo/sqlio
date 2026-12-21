@@ -30,9 +30,10 @@ enum class StatusCode : std::uint8_t {
   kNotFound = 14,             // file or object does not exist
   kError = 15,                // SQL error: syntax, unknown name, function error (ADR-0008)
   kMismatch = 16,             // datatype mismatch: a rowid, LIMIT or OFFSET that is no integer (SQLITE_MISMATCH)
+  kAbort = 17,                // a statement's transaction was rolled back under it (SQLITE_ABORT_ROLLBACK)
 };
 
-inline constexpr int kStatusCodeCount = 17;
+inline constexpr int kStatusCodeCount = 18;
 
 // Upper-case name such as "CONFLICT"; "UNKNOWN" for values outside the enum.
 const char* status_code_name(StatusCode code) noexcept;

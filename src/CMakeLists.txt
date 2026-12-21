@@ -22,6 +22,7 @@ add_library(sqlite_mt
   format/wal_format.cpp
   format/database_header.cpp
   format/sqlite_codec.cpp
+  api/session.cpp
   catalog/catalog.cpp
   catalog/table_schema.cpp
   exec/evaluator.cpp

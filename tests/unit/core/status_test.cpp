@@ -32,7 +32,8 @@ TEST(StatusCodeTest, NumericValuesAreStable) {
   EXPECT_EQ(static_cast<int>(StatusCode::kNotFound), 14);
   EXPECT_EQ(static_cast<int>(StatusCode::kError), 15);
   EXPECT_EQ(static_cast<int>(StatusCode::kMismatch), 16);
-  EXPECT_EQ(kStatusCodeCount, 17);
+  EXPECT_EQ(static_cast<int>(StatusCode::kAbort), 17);
+  EXPECT_EQ(kStatusCodeCount, 18);
 }
 
 TEST(StatusCodeTest, EveryCodeHasADistinctName) {

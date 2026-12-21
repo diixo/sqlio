@@ -238,9 +238,10 @@ class Ours {
       }
       return o;
     }
-    Result<WriteResult> written = run_write(c);
-    if (!written.ok()) return fail(written.status());
-    o.changes = written.value().changes;
+    WriteResult written;
+    const Status status = run_write(c, &written);
+    if (!status.ok()) return fail(status);
+    o.changes = written.changes;
     return o;
   }
 

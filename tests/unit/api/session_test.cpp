@@ -1,0 +1,541 @@
+// Sessions and prepared statements (roadmap M4-8; ADR-0008): scripts run
+// statement by statement through the prepare tail on SQLite 3.55.0 and on
+// sqlite-mt, over copies of one file, with the same results, error
+// classes, change counters and autocommit state; then ADR-0008's cases:
+// counters of the attempt that committed, autocommit retry, a SELECT
+// reading on after COMMIT and failing with ABORT after ROLLBACK, txn_state,
+// stmt_readonly, binding, interrupts.
+
+#include "api/session.h"
+
+#include "core/metrics.h"
+#include "core/test_points.h"
+#include "sql/parser.h"
+#include "support/sqlite_oracle.h"
+#include "support/storage_test_util.h"
+#include "transaction/database.h"
+#include "vfs/os_vfs.h"
+
+#include <sqlite3.h>
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace sqlite_mt {
+namespace api {
+namespace {
+
+using test_support::TempDir;
+
+// One statement's outcome on an engine.
+struct Outcome {
+  StatusCode code = StatusCode::kOk;
+  std::vector<std::vector<std::string>> rows;
+  std::int64_t changes = 0;
+  std::int64_t total_changes = 0;
+  std::int64_t last_rowid = 0;
+  bool autocommit = true;
+};
+
+std::string text_of(const Value& v) {
+  switch (v.type) {
+    case Value::Type::kNull: return "NULL";
+    case Value::Type::kInteger: return std::to_string(v.integer);
+    case Value::Type::kReal: return std::to_string(v.real) + "r";
+    case Value::Type::kText: return "'" + v.bytes + "'";
+    default: return "x" + std::to_string(v.bytes.size());
+  }
+}
+
+std::vector<Outcome> run_theirs(sqlite3* db, const std::string& script) {
+  std::vector<Outcome> out;
+  const char* rest = script.c_str();
+  while (*rest != '\0') {
+    sqlite3_stmt* stmt = nullptr;
+    const char* tail = nullptr;
+    int rc = sqlite3_prepare_v2(db, rest, -1, &stmt, &tail);
+    if (rc == SQLITE_OK && stmt == nullptr) break;  // only spaces left
+    Outcome o;
+    if (rc == SQLITE_OK) {
+      while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        std::vector<std::string> row;
+        for (int c = 0; c < sqlite3_column_count(stmt); ++c) {
+          switch (sqlite3_column_type(stmt, c)) {
+            case SQLITE_NULL: row.push_back("NULL"); break;
+            case SQLITE_INTEGER: row.push_back(std::to_string(sqlite3_column_int64(stmt, c))); break;
+            case SQLITE_FLOAT: row.push_back(std::to_string(sqlite3_column_double(stmt, c)) + "r"); break;
+            case SQLITE_TEXT: row.push_back("'" + std::string(reinterpret_cast<const char*>(sqlite3_column_text(stmt, c))) + "'"); break;
+            default: row.push_back("x" + std::to_string(sqlite3_column_bytes(stmt, c))); break;
+          }
+        }
+        o.rows.push_back(std::move(row));
+      }
+      if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    }
+    if (rc != SQLITE_OK) {
+      switch (sqlite3_errcode(db) & 0xff) {
+        case SQLITE_CONSTRAINT: o.code = StatusCode::kConstraint; break;
+        case SQLITE_MISMATCH: o.code = StatusCode::kMismatch; break;
+        default: o.code = StatusCode::kError; break;
+      }
+      o.rows.clear();
+    }
+    sqlite3_finalize(stmt);
+    o.changes = sqlite3_changes64(db);
+    o.total_changes = sqlite3_total_changes64(db);
+    o.last_rowid = sqlite3_last_insert_rowid(db);
+    o.autocommit = sqlite3_get_autocommit(db) != 0;
+    const bool failed_prepare = stmt == nullptr && o.code != StatusCode::kOk;
+    out.push_back(std::move(o));
+    if (failed_prepare) break;  // its tail is where it stopped, not the statement's end
+    rest = tail;
+  }
+  return out;
+}
+
+std::vector<Outcome> run_ours(Session& session, const std::string& script) {
+  std::vector<Outcome> out;
+  std::string_view rest = script;
+  while (!rest.empty()) {
+    std::size_t tail = 0;
+    Result<std::unique_ptr<Statement>> prepared = session.prepare(rest, &tail);
+    Outcome o;
+    if (prepared.ok() && prepared.value() == nullptr) break;
+    if (!prepared.ok()) {
+      o.code = prepared.status().code();
+    } else {
+      Statement& st = *prepared.value();
+      for (;;) {
+        Result<bool> row = st.step();
+        if (!row.ok()) {
+          o.code = row.status().code();
+          o.rows.clear();
+          break;
+        }
+        if (!row.value()) break;
+        std::vector<std::string> values;
+        for (std::int32_t c = 0; c < st.column_count(); ++c) values.push_back(text_of(st.column(c)));
+        o.rows.push_back(std::move(values));
+      }
+    }
+    o.changes = session.changes();
+    o.total_changes = session.total_changes();
+    o.last_rowid = session.last_insert_rowid();
+    o.autocommit = session.autocommit();
+    out.push_back(std::move(o));
+    rest = rest.substr(tail);
+  }
+  return out;
+}
+
+// Copies of one file, a SQLite connection and a session.
+class Pair {
+ public:
+  explicit Pair(const std::string& setup) {
+    const std::string theirs = dir_.file("theirs.db");
+    const std::string ours = dir_.file("ours.db");
+    {
+      test_support::OracleDb db(theirs);
+      db.exec(setup);
+    }
+    std::filesystem::copy_file(theirs, ours);
+    if (sqlite3_open(theirs.c_str(), &theirs_) != SQLITE_OK) std::abort();
+    db_ = std::move(Database::open(vfs_, ours)).value();
+  }
+  ~Pair() { sqlite3_close(theirs_); }
+  sqlite3* theirs() { return theirs_; }
+  Database& db() { return *db_; }
+
+ private:
+  TempDir dir_;
+  OsVfs vfs_;
+  sqlite3* theirs_ = nullptr;
+  std::unique_ptr<Database> db_;
+};
+
+const char* const kSetup =
+    "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT, n NUMERIC);"
+    "INSERT INTO t VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3);";
+
+TEST(SessionTest, ScriptsRunAsInSqlite) {
+  const std::vector<std::string> scripts = {
+      "SELECT * FROM t; INSERT INTO t VALUES (10, 'x', '7'); SELECT id, n, typeof(n) FROM t WHERE id = 10;",
+      "UPDATE t SET v = 'u' WHERE id < 3; SELECT v FROM t; DELETE FROM t WHERE id = 3; SELECT * FROM t;",
+      "BEGIN; INSERT INTO t VALUES (20, 'y', 1); INSERT INTO t VALUES (21, 'z', 2); COMMIT; SELECT id FROM t ORDER BY id;",
+      "BEGIN; DELETE FROM t; SELECT * FROM t; ROLLBACK; SELECT id FROM t;",
+      "BEGIN; UPDATE t SET v = 'w'; ROLLBACK; SELECT v FROM t ORDER BY id;",
+      "BEGIN; BEGIN; COMMIT; COMMIT; ROLLBACK;",
+      "INSERT INTO t VALUES (1, 'dup', 0); INSERT INTO t VALUES (30, 'ok', 0); INSERT INTO t VALUES ('x', 'bad', 0);",
+      "BEGIN; INSERT INTO t VALUES (40, 'a', 0); INSERT INTO t VALUES (41, 'b', 0), (1, 'dup', 0); COMMIT; SELECT id FROM t WHERE id >= 40;",
+      "CREATE TABLE u(a INTEGER PRIMARY KEY, b); INSERT INTO u VALUES (1, 2); SELECT * FROM u; DROP TABLE u; SELECT * FROM u;",
+      "BEGIN; CREATE TABLE w(a); INSERT INTO w VALUES (5); SELECT * FROM w; ROLLBACK; SELECT * FROM w;",
+      "CREATE TABLE t(x); DROP TABLE nosuch; DROP TABLE IF EXISTS nosuch; CREATE TABLE IF NOT EXISTS t(x);",
+      "SELECT nosuch FROM t; SELECT * FROM nosuch; SELECT 1;  ; ; SELECT 2; -- the end",
+      "INSERT INTO t(v) VALUES ('new'); SELECT v FROM t WHERE v = 'new';",
+  };
+  for (const std::string& script : scripts) {
+    SCOPED_TRACE(script);
+    Pair p(kSetup);
+    Session session(p.db());
+    // One statement at a time on both (SQLite's tail after a failed
+    // prepare is where it stopped, not the statement's end).
+    std::vector<Outcome> theirs;
+    std::vector<Outcome> ours;
+    std::string_view rest = script;
+    while (!rest.empty()) {
+      const sql::ParseResult piece = sql::parse_statement(rest);
+      ASSERT_TRUE(piece.status.ok());
+      if (!piece.has_statement) break;
+      const std::string one(rest.substr(0, piece.tail));
+      for (Outcome& o : run_theirs(p.theirs(), one)) theirs.push_back(std::move(o));
+      for (Outcome& o : run_ours(session, one)) ours.push_back(std::move(o));
+      rest = rest.substr(piece.tail);
+    }
+    ASSERT_EQ(ours.size(), theirs.size());
+    for (std::size_t i = 0; i < ours.size(); ++i) {
+      SCOPED_TRACE("statement " + std::to_string(i + 1));
+      const bool unsupported = ours[i].code == StatusCode::kUnsupported && theirs[i].code == StatusCode::kError;
+      if (!unsupported) {
+        EXPECT_EQ(status_code_name(ours[i].code), status_code_name(theirs[i].code));
+      }
+      EXPECT_EQ(ours[i].rows, theirs[i].rows);
+      EXPECT_EQ(ours[i].changes, theirs[i].changes);
+      EXPECT_EQ(ours[i].total_changes, theirs[i].total_changes);
+      EXPECT_EQ(ours[i].autocommit, theirs[i].autocommit);
+      if (script.find("VALUES ('new')") == std::string::npos) {  // new rowids may differ (spec §9)
+        EXPECT_EQ(ours[i].last_rowid, theirs[i].last_rowid);
+      }
+    }
+  }
+}
+
+TEST(SessionTest, PrepareGivesTheTailNamesAndErrors) {
+  Pair p(kSetup);
+  Session session(p.db());
+  std::size_t tail = 0;
+  const std::string text = "SELECT id AS k, v FROM t WHERE id > ?;  SELECT 2";
+  Result<std::unique_ptr<Statement>> st = session.prepare(text, &tail);
+  ASSERT_TRUE(st.ok());
+  EXPECT_EQ(text.substr(tail), "  SELECT 2");
+  ASSERT_EQ(st.value()->column_count(), 2);
+  EXPECT_EQ(st.value()->column_name(0), "k");
+  EXPECT_EQ(st.value()->column_name(1), "v");
+  EXPECT_EQ(st.value()->parameter_count(), 1);
+  EXPECT_EQ(st.value()->bind(2, Value::of_integer(1)).code(), StatusCode::kLimitExceeded) << "SQLITE_RANGE";
+  ASSERT_TRUE(st.value()->bind(1, Value::of_integer(1)).ok());
+  int rows = 0;
+  while (st.value()->step().value()) ++rows;
+  EXPECT_EQ(rows, 2);
+  EXPECT_EQ(session.prepare("SELECT * FROM nosuch").status().code(), StatusCode::kError) << "at prepare";
+  EXPECT_EQ(session.prepare("SELEC 1").status().code(), StatusCode::kError);
+  Result<std::unique_ptr<Statement>> empty = session.prepare("  -- nothing\n ; ", &tail);
+  ASSERT_TRUE(empty.ok());
+  EXPECT_EQ(empty.value(), nullptr);
+}
+
+TEST(SessionTest, ReadonlyAndTransactionState) {
+  Pair p(kSetup);
+  Session session(p.db());
+  const auto prepared = [&](const char* sql) { return std::move(session.prepare(sql)).value(); };
+  EXPECT_TRUE(prepared("SELECT 1")->readonly());
+  EXPECT_TRUE(prepared("BEGIN")->readonly());
+  EXPECT_TRUE(prepared("COMMIT")->readonly());
+  EXPECT_FALSE(prepared("INSERT INTO t VALUES (9, 'x', 0)")->readonly());
+  EXPECT_FALSE(prepared("CREATE TABLE z(a)")->readonly());
+  EXPECT_EQ(session.txn_state(), TxnState::kNone);
+  ASSERT_TRUE(prepared("BEGIN")->step().ok());
+  EXPECT_FALSE(session.autocommit());
+  EXPECT_EQ(session.txn_state(), TxnState::kRead) << "the snapshot is taken at BEGIN";
+  ASSERT_TRUE(prepared("UPDATE t SET v = 'x' WHERE id = 1")->step().ok());
+  EXPECT_EQ(session.txn_state(), TxnState::kWrite);
+  ASSERT_TRUE(prepared("COMMIT")->step().ok());
+  EXPECT_EQ(session.txn_state(), TxnState::kNone);
+  EXPECT_EQ(prepared("BEGIN IMMEDIATE")->step().status().code(), StatusCode::kUnsupported) << "M4-9";
+  EXPECT_EQ(prepared("BEGIN EXCLUSIVE")->step().status().code(), StatusCode::kUnsupported);
+}
+
+TEST(SessionTest, ASelectReadsOnAfterCommitAndAbortsAfterRollback) {
+  Pair p("CREATE TABLE t(id INTEGER PRIMARY KEY, v);"
+         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) INSERT INTO t SELECT x, x FROM c;");
+  Session session(p.db());
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  auto select = std::move(session.prepare("SELECT id FROM t")).value();
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(session.prepare("INSERT INTO t VALUES (1000, 'mine')")).value()->step().ok());
+  ASSERT_TRUE(std::move(session.prepare("COMMIT")).value()->step().ok());
+  int rows = 1;
+  std::int64_t last = 0;
+  for (;;) {
+    Result<bool> row = select->step();
+    ASSERT_TRUE(row.ok()) << row.status().to_string();
+    if (!row.value()) break;
+    last = select->column(0).integer;
+    ++rows;
+  }
+  EXPECT_EQ(rows, 301) << "every row, its own insert included";
+  EXPECT_EQ(last, 1000);
+
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(session.prepare("ROLLBACK")).value()->step().ok());
+  EXPECT_EQ(select->step().status().code(), StatusCode::kAbort) << "SQLITE_ABORT_ROLLBACK";
+  EXPECT_TRUE(select->step().value()) << "then it runs again";
+}
+
+// A SELECT reading in a transaction whose COMMIT fails fails with ABORT:
+// the failed commit rolled the transaction back.
+TEST(SessionTest, ASelectAbortsWhenItsCommitFails) {
+  Pair p("CREATE TABLE t(id INTEGER PRIMARY KEY, v);"
+         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) INSERT INTO t SELECT x, x FROM c;");
+  Session a(p.db());
+  Session b(p.db());
+  ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+  auto select = std::move(a.prepare("SELECT id FROM t")).value();
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(a.prepare("UPDATE t SET v = 'a' WHERE id = 1")).value()->step().ok());
+  ASSERT_TRUE(std::move(b.prepare("UPDATE t SET v = 'b' WHERE id = 1")).value()->step().ok());
+  EXPECT_EQ(std::move(a.prepare("COMMIT")).value()->step().status().code(), StatusCode::kConflict);
+  EXPECT_EQ(select->step().status().code(), StatusCode::kAbort);
+}
+
+TEST(SessionTest, ACommitThatConflictsRollsTheTransactionBack) {
+  Pair p(kSetup);
+  Session a(p.db());
+  Session b(p.db());
+  ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(std::move(a.prepare("UPDATE t SET v = 'a' WHERE id = 1")).value()->step().ok());
+  ASSERT_TRUE(std::move(b.prepare("UPDATE t SET v = 'b' WHERE id = 1")).value()->step().ok());
+  EXPECT_EQ(std::move(a.prepare("COMMIT")).value()->step().status().code(), StatusCode::kConflict)
+      << "SQLITE_BUSY_SNAPSHOT";
+  EXPECT_TRUE(a.autocommit()) << "rolled back";
+  auto read = std::move(a.prepare("SELECT v FROM t WHERE id = 1")).value();
+  ASSERT_TRUE(read->step().value());
+  EXPECT_EQ(read->column(0).bytes, "b");
+}
+
+// An autocommit write that conflicts runs again, and the counters are the
+// attempt's that committed (ADR-0008).
+TEST(SessionTest, AnAutocommitWriteRunsAgainAndCountsTheCommittedAttempt) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  Pair p(kSetup);
+  Session a(p.db());
+  Session b(p.db());
+  auto update = std::move(a.prepare("UPDATE t SET v = 'a' WHERE n <= 2")).value();
+  auto meanwhile = std::move(b.prepare("UPDATE t SET n = 0 WHERE id = 3")).value();
+  bool done = false;
+  {
+    test_points::ScopedHandler during("transaction.transaction.put.staged", [&] {
+      if (done) return;
+      done = true;  // once, in a's first attempt
+      ASSERT_TRUE(meanwhile->step().ok());
+    });
+    ASSERT_TRUE(update->step().ok());
+  }
+  ASSERT_TRUE(done);
+  EXPECT_EQ(a.changes(), 3) << "the second attempt matched row 3 too";
+  EXPECT_EQ(a.total_changes(), 3);
+}
+
+// An interrupted write in an explicit transaction rolls it back (spec §2.6).
+TEST(SessionTest, AnInterruptedWriteRollsTheTransactionBack) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  Pair p("CREATE TABLE t(id INTEGER PRIMARY KEY, v);"
+         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) INSERT INTO t SELECT x, x FROM c;");
+  Session session(p.db());
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(std::move(session.prepare("INSERT INTO t VALUES (1000, 'kept?')")).value()->step().ok());
+  auto update = std::move(session.prepare("UPDATE t SET v = 'x'")).value();
+  {
+    test_points::ScopedHandler stop("transaction.transaction.put.staged", [&] { session.interrupt(); });
+    EXPECT_EQ(update->step().status().code(), StatusCode::kInterrupted);
+  }
+  EXPECT_TRUE(session.autocommit()) << "the transaction is rolled back";
+  auto read = std::move(session.prepare("SELECT v FROM t WHERE id = 1000")).value();
+  EXPECT_FALSE(read->step().value()) << "the earlier insert went with it";
+}
+
+// Threads, a session each, increment one counter in autocommit: every
+// conflict is run again, so no increment is lost (ADR-0001, ADR-0008).
+TEST(SessionTest, ConcurrentAutocommitIncrementsAreNotLost) {
+  Pair p("CREATE TABLE c(id INTEGER PRIMARY KEY, v INTEGER); INSERT INTO c VALUES (1, 0);");
+  constexpr int kThreads = 4;
+  constexpr int kIncrements = 50;
+  SessionOptions options;
+  options.timeout = std::chrono::seconds(60);
+  options.max_autocommit_retries = 1000;
+  std::vector<std::thread> threads;
+  std::vector<int> failures(kThreads, 0);
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&, t] {
+      Session session(p.db(), options);
+      auto increment = std::move(session.prepare("UPDATE c SET v = v + 1 WHERE id = 1")).value();
+      for (int i = 0; i < kIncrements; ++i) {
+        const Result<bool> done = increment->step();
+        if (!done.ok() || session.changes() != 1) ++failures[static_cast<std::size_t>(t)];
+      }
+    });
+  }
+  for (std::thread& t : threads) t.join();
+  for (const int f : failures) EXPECT_EQ(f, 0);
+  Session session(p.db());
+  auto read = std::move(session.prepare("SELECT v FROM c")).value();
+  ASSERT_TRUE(read->step().value());
+  EXPECT_EQ(read->column(0).integer, kThreads * kIncrements);
+}
+
+TEST(SessionTest, StepsBindingsAndResets) {
+  Pair p(kSetup);
+  Session session(p.db());
+  auto select = std::move(session.prepare("SELECT v FROM t WHERE id = ?1")).value();
+  ASSERT_TRUE(select->bind(1, Value::of_integer(2)).ok());
+  ASSERT_TRUE(select->step().value());
+  EXPECT_EQ(select->column(0).bytes, "b");
+  EXPECT_EQ(select->bind(1, Value::of_integer(3)).code(), StatusCode::kMisuse) << "while it runs";
+  EXPECT_FALSE(select->step().value());
+  EXPECT_TRUE(select->step().value()) << "a step after the end runs it again";
+  select->reset();
+  ASSERT_TRUE(select->bind(1, Value::of_integer(3)).ok());
+  ASSERT_TRUE(select->step().value());
+  EXPECT_EQ(select->column(0).bytes, "c");
+  select->reset();
+  select->clear_bindings();
+  EXPECT_FALSE(select->step().value()) << "id = NULL";
+  auto insert = std::move(session.prepare("INSERT INTO t VALUES (?, ?, ?)")).value();
+  ASSERT_TRUE(insert->bind(1, Value::of_integer(50)).ok());
+  ASSERT_TRUE(insert->bind(2, Value::of_text("p")).ok());
+  ASSERT_TRUE(insert->step().ok());
+  EXPECT_EQ(session.last_insert_rowid(), 50);
+  EXPECT_EQ(session.changes(), 1);
+  EXPECT_EQ(insert->step().status().code(), StatusCode::kConstraint) << "run again: the same rowid";
+  EXPECT_EQ(session.changes(), 0) << "a failed statement changed nothing";
+  EXPECT_EQ(session.last_insert_rowid(), 50);
+}
+
+TEST(SessionTest, HaltedStatementsRefuseBindingsUntilReset) {
+  Pair p(kSetup);
+  Session session(p.db());
+  auto select = std::move(session.prepare("SELECT v FROM t WHERE id = ?")).value();
+  ASSERT_TRUE(select->bind(1, Value::of_integer(1)).ok());
+  ASSERT_TRUE(select->step().value());
+  EXPECT_FALSE(select->step().value());
+  EXPECT_EQ(select->bind(1, Value::of_integer(2)).code(), StatusCode::kMisuse) << "done: until reset";
+  select->reset();
+  EXPECT_TRUE(select->bind(1, Value::of_integer(2)).ok());
+  auto insert = std::move(session.prepare("INSERT INTO t VALUES (1, ?, 0)")).value();
+  EXPECT_EQ(insert->step().status().code(), StatusCode::kConstraint);
+  EXPECT_EQ(insert->bind(1, Value::of_text("x")).code(), StatusCode::kMisuse) << "failed: until reset";
+  EXPECT_EQ(select->column(5).type, Value::Type::kNull) << "outside the row";
+  EXPECT_EQ(select->column_name(7), "");
+}
+
+TEST(SessionTest, DdlFailsAtPrepareAsInSqlite) {
+  Pair p(kSetup);
+  Session session(p.db());
+  EXPECT_EQ(session.prepare("DROP TABLE nosuch").status().code(), StatusCode::kError);
+  EXPECT_EQ(session.prepare("CREATE TABLE t(x)").status().code(), StatusCode::kError);
+  EXPECT_TRUE(session.prepare("DROP TABLE IF EXISTS nosuch").ok());
+  EXPECT_TRUE(session.prepare("CREATE TABLE IF NOT EXISTS t(x)").ok());
+  EXPECT_EQ(session.prepare("DROP TABLE temp.t").status().code(), StatusCode::kUnsupported);
+  EXPECT_FALSE(std::move(session.prepare("BEGIN IMMEDIATE")).value()->readonly()) << "takes the write lock";
+}
+
+// A failed autocommit write changes nothing, also when its last commit
+// fails, and a retry that runs out of time ends with BUSY_TIMEOUT.
+TEST(SessionTest, FailedAutocommitCommitsCountNoChanges) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  for (const bool timeout : {false, true}) {
+    SCOPED_TRACE(timeout ? "timeout" : "no retries left");
+    Pair p(kSetup);
+    SessionOptions options;
+    if (timeout) {
+      options.timeout = std::chrono::milliseconds(0);
+    } else {
+      options.max_autocommit_retries = 0;
+    }
+    Session a(p.db(), options);
+    Session b(p.db());
+    ASSERT_TRUE(std::move(a.prepare("INSERT INTO t VALUES (9, 'z', 9)")).value()->step().ok());
+    ASSERT_EQ(a.changes(), 1);
+    auto update = std::move(a.prepare("UPDATE t SET v = 'a' WHERE n <= 2")).value();
+    auto meanwhile = std::move(b.prepare("UPDATE t SET n = 0 WHERE id = 3")).value();
+    bool done = false;
+    test_points::ScopedHandler during("transaction.transaction.put.staged", [&] {
+      if (done) return;
+      done = true;
+      ASSERT_TRUE(meanwhile->step().ok());
+    });
+    const Status status = update->step().status();
+    EXPECT_EQ(status.code(), timeout ? StatusCode::kBusyTimeout : StatusCode::kConflict) << status.to_string();
+    EXPECT_EQ(a.changes(), 0);
+    EXPECT_EQ(a.total_changes(), 1);
+    EXPECT_EQ(a.last_insert_rowid(), 9);
+  }
+}
+
+// An autocommit SELECT's read transaction is its own: BEGIN and ROLLBACK
+// do not touch it, and reset ends it (its snapshot no longer held).
+TEST(SessionTest, AnAutocommitSelectOwnsItsReadTransaction) {
+  Pair p("CREATE TABLE t(id INTEGER PRIMARY KEY, v);"
+         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) INSERT INTO t SELECT x, x FROM c;");
+  Session session(p.db());
+  Session other(p.db());
+  auto select = std::move(session.prepare("SELECT id FROM t")).value();
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(std::move(session.prepare("ROLLBACK")).value()->step().ok());
+  ASSERT_TRUE(select->step().value()) << "not the rolled-back transaction's";
+  ASSERT_TRUE(std::move(other.prepare("UPDATE t SET v = 0 WHERE id = 1")).value()->step().ok());
+  EXPECT_GT(p.db().manager().oldest_snapshot_lag(), 0u) << "its snapshot is held";
+  const std::uint64_t rollbacks = p.db().manager().metrics().get(Counter::kRollbacks);
+  select->reset();
+  EXPECT_EQ(p.db().manager().oldest_snapshot_lag(), 0u) << "reset ended it";
+  EXPECT_EQ(p.db().manager().metrics().get(Counter::kRollbacks), rollbacks) << "ended as the read it was, not rolled back";
+  ASSERT_TRUE(session.prepare("SELECT v FROM t").ok());
+  EXPECT_EQ(p.db().manager().metrics().get(Counter::kRollbacks), rollbacks) << "nor does prepare roll back";
+}
+
+// An interrupt is not cleared by a statement that starts while another
+// runs (sqlite3_step clears it only when none is active).
+TEST(SessionTest, AnInterruptOutlivesAnotherStatementsStart) {
+  Pair p("CREATE TABLE t(id INTEGER PRIMARY KEY, v);"
+         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) INSERT INTO t SELECT x, x FROM c;");
+  Session session(p.db());
+  auto select = std::move(session.prepare("SELECT id FROM t")).value();
+  ASSERT_TRUE(select->step().value());
+  session.interrupt();
+  EXPECT_EQ(std::move(session.prepare("SELECT 1")).value()->step().status().code(), StatusCode::kInterrupted)
+      << "pending, it stops the new one too";
+  EXPECT_EQ(select->step().status().code(), StatusCode::kInterrupted) << "and still the running one";
+}
+
+// A point read and a sqlite_schema read go on after COMMIT too.
+TEST(SessionTest, PointAndSchemaReadsGoOnAfterCommit) {
+  Pair p(kSetup);
+  Session session(p.db());
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  auto point = std::move(session.prepare("SELECT v FROM t WHERE id = 2")).value();
+  auto schema = std::move(session.prepare("SELECT name FROM sqlite_master")).value();
+  ASSERT_TRUE(point->step().value());
+  ASSERT_TRUE(schema->step().value());
+  ASSERT_TRUE(std::move(session.prepare("COMMIT")).value()->step().ok());
+  const Result<bool> after = point->step();
+  ASSERT_TRUE(after.ok()) << after.status().to_string();
+  EXPECT_FALSE(after.value());
+  for (;;) {
+    const Result<bool> row = schema->step();
+    ASSERT_TRUE(row.ok()) << row.status().to_string();
+    if (!row.value()) break;
+  }
+}
+
+}  // namespace
+}  // namespace api
+}  // namespace sqlite_mt

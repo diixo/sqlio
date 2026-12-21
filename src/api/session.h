@@ -1,0 +1,178 @@
+#ifndef SQLITE_MT_API_SESSION_H
+#define SQLITE_MT_API_SESSION_H
+
+// SQL connections and prepared statements in C++ (roadmap M4-8; ADR-0008;
+// docs/sql/spec.md §1, §2.6, §2.7): what the C ABI and the C++ facade
+// (M4-10) wrap.
+//
+// - Session::prepare parses the first statement of a text and gives the
+//   rest (the prepare tail). A SELECT, INSERT, UPDATE or DELETE is bound
+//   at once, in the open transaction or a short read transaction, so that
+//   an unknown table or column fails here as in SQLite and the result
+//   columns are known; each execution binds again in its own transaction
+//   (the schema may have changed since, as SQLite re-prepares).
+// - Without BEGIN each statement runs in a transaction of its own
+//   (autocommit). A write or DDL runs to its end and commits; after a
+//   CONFLICT it is run again, as ADR-0001 allows, after the commit it
+//   conflicted with is visible and a pause, within the session's timeout
+//   (then BUSY_TIMEOUT). A SELECT delivers its rows one step at a time
+//   and is never run again; its read transaction ends with its last row,
+//   at reset or when the statement goes.
+// - BEGIN (DEFERRED) opens a transaction whose snapshot is taken then;
+//   COMMIT and ROLLBACK end it. A failed COMMIT rolls it back (CONFLICT is
+//   SQLite's SQLITE_BUSY_SNAPSHOT). BEGIN IMMEDIATE and EXCLUSIVE are
+//   UNSUPPORTED until M4-9. A SELECT still reading when its transaction
+//   commits reads on (a cursor, ADR-0001); one whose transaction rolls
+//   back fails with ABORT (SQLITE_ABORT_ROLLBACK).
+// - A failed statement takes back only its own writes (spec §2.6); an
+//   interrupted INSERT, UPDATE or DELETE also rolls back the explicit
+//   transaction it ran in, as SQLite does.
+// - changes(), total_changes() and last_insert_rowid() count what an
+//   INSERT, UPDATE or DELETE did in the attempt that committed (never in
+//   an autocommit attempt that was run again); DDL leaves them unchanged.
+//
+// A session and its statements are used by one thread at a time;
+// interrupt() may be called from any thread. Statements must go before
+// their session.
+
+#include "core/result.h"
+#include "core/status.h"
+#include "exec/executor.h"
+#include "format/sqlite_codec.h"
+#include "sql/binder.h"
+#include "sql/parser.h"
+#include "transaction/database.h"
+#include "transaction/transaction_manager.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace sqlite_mt {
+namespace api {
+
+using sqlite_format::Value;
+
+struct SessionOptions {
+  // Bounds an autocommit statement's waits, its retries and their pauses
+  // included (busy_timeout); then BUSY_TIMEOUT.
+  std::chrono::milliseconds timeout{5000};
+  int max_autocommit_retries = 10;
+  std::chrono::microseconds backoff{100};      // before the first retry, doubled up to max_backoff
+  std::chrono::microseconds max_backoff{10000};
+  sql::ParseLimits limits;
+};
+
+// sqlite3_txn_state: no transaction, one that has only read, one that wrote.
+enum class TxnState : std::uint8_t { kNone, kRead, kWrite };
+
+class Statement;
+
+class Session {
+ public:
+  explicit Session(Database& db, SessionOptions options = SessionOptions());
+  ~Session();  // rolls back an open transaction
+  Session(const Session&) = delete;
+  Session& operator=(const Session&) = delete;
+
+  // The first statement of `sql`; nullptr for a text of spaces, comments
+  // and ';'. `*tail` (if given) is where the next statement starts.
+  Result<std::unique_ptr<Statement>> prepare(std::string_view sql, std::size_t* tail = nullptr);
+
+  bool autocommit() const noexcept { return txn_ == nullptr; }
+  TxnState txn_state() const;
+  std::int64_t changes() const noexcept { return changes_; }
+  std::int64_t total_changes() const noexcept { return total_changes_; }
+  std::int64_t last_insert_rowid() const noexcept { return last_insert_rowid_; }
+
+  // Makes the running statement fail with INTERRUPTED at its next check
+  // (between rows). Cleared when a statement starts. Any thread.
+  void interrupt() noexcept { interrupted_.store(true, std::memory_order_release); }
+  bool is_interrupted() const noexcept { return interrupted_.load(std::memory_order_acquire); }
+
+  Database& database() noexcept { return db_; }
+
+ private:
+  friend class Statement;
+
+  // Ends the explicit transaction: committed (statements reading in it read
+  // on through their cursors) or rolled back (they fail with ABORT).
+  Status commit();
+  void rollback();
+  void count(const exec::WriteResult& result);
+
+  Database& db_;
+  const SessionOptions options_;
+  std::unique_ptr<Transaction> txn_;
+  std::set<Statement*> statements_;  // alive
+  std::atomic<bool> interrupted_{false};
+  std::int64_t changes_ = 0;
+  std::int64_t total_changes_ = 0;
+  std::int64_t last_insert_rowid_ = 0;
+};
+
+class Statement {
+ public:
+  ~Statement();
+  Statement(const Statement&) = delete;
+  Statement& operator=(const Statement&) = delete;
+
+  // ?NNN numbers go up to this.
+  std::int32_t parameter_count() const noexcept { return parsed_.statement.parameter_count; }
+  // `index` from 1: LIMIT_EXCEEDED (SQLITE_RANGE) outside 1..parameter_count().
+  // MISUSE while the statement runs.
+  Status bind(std::int32_t index, Value value);
+  void clear_bindings();
+
+  // true with a row (column()), false once done. A step after the end
+  // runs the statement again (as SQLite resets it).
+  Result<bool> step();
+  // Back to the start: a SELECT's transaction ends; bindings stay.
+  void reset();
+
+  std::int32_t column_count() const noexcept { return static_cast<std::int32_t>(names_.size()); }
+  // The name of a result column; empty outside 0..column_count()-1.
+  const std::string& column_name(std::int32_t index) const;
+  // The current row's value; NULL without a row or outside it.
+  const Value& column(std::int32_t index) const;
+
+  // sqlite3_stmt_readonly: SELECT and transaction control.
+  bool readonly() const noexcept;
+  const std::string& sql() const noexcept { return text_; }
+
+ private:
+  friend class Session;
+  enum class State : std::uint8_t { kReady, kRows, kDone, kAborted };
+
+  Statement(Session& session, std::string text, sql::ParseResult parsed);
+  Status bind_in(Transaction& txn);
+  Result<bool> start();
+  Result<bool> next_row();
+  Status run_autocommit();
+  Status run_in(Transaction& txn, exec::WriteResult* result);
+  void end_rows();
+  void abort() noexcept;  // the session rolled back the transaction it read in
+
+  Session& session_;
+  std::string text_;
+  sql::ParseResult parsed_;
+  std::vector<Value> parameters_;
+  std::vector<std::string> names_;
+  std::optional<sql::BoundStatement> bound_;
+  std::unique_ptr<Transaction> own_;  // an autocommit SELECT's
+  Transaction* reading_ = nullptr;   // the session's transaction a SELECT reads in
+  std::unique_ptr<exec::Query> query_;
+  std::vector<Value> row_;
+  State state_ = State::kReady;
+};
+
+}  // namespace api
+}  // namespace sqlite_mt
+
+#endif  // SQLITE_MT_API_SESSION_H

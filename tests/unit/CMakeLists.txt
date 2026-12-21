@@ -31,6 +31,7 @@ add_executable(sqlite_mt_unit_tests
   oracle/sqlite_oracle_test.cpp
   format/sqlite_codec_test.cpp
   format/compare_test.cpp
+  api/session_test.cpp
   exec/executor_test.cpp
   sql/binder_test.cpp
   sql/functions_test.cpp

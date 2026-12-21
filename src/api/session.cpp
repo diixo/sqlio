@@ -1,0 +1,399 @@
+#include "api/session.h"
+
+#include "catalog/table_schema.h"
+#include "core/check.h"
+#include "core/metrics.h"
+#include "transaction/bind_table.h"
+
+#include <algorithm>
+#include <thread>
+#include <utility>
+
+namespace sqlite_mt {
+namespace api {
+namespace {
+
+constexpr Status kNested(StatusCode::kError, "cannot start a transaction within a transaction");
+constexpr Status kNoCommit(StatusCode::kError, "cannot commit - no transaction is active");
+constexpr Status kNoRollback(StatusCode::kError, "cannot rollback - no transaction is active");
+constexpr Status kExclusive(StatusCode::kUnsupported, "BEGIN IMMEDIATE and BEGIN EXCLUSIVE come with M4-9");
+constexpr Status kRolledBack(StatusCode::kAbort, "the transaction was rolled back");
+constexpr Status kRunning(StatusCode::kMisuse, "the statement is running: reset it first");
+constexpr Status kBindRange(StatusCode::kLimitExceeded, "bind index out of range");
+constexpr Status kTimedOut(StatusCode::kBusyTimeout, "timed out waiting to run the statement again");
+constexpr Status kInterrupted(StatusCode::kInterrupted, "interrupted");
+constexpr Status kTempSchema(StatusCode::kUnsupported, "the temp schema is not supported");
+constexpr Status kUnknownDatabase(StatusCode::kError, "unknown database");
+
+bool writes(sql::StatementKind kind) {
+  return kind == sql::StatementKind::kInsert || kind == sql::StatementKind::kUpdate ||
+         kind == sql::StatementKind::kDelete;
+}
+
+bool binds(sql::StatementKind kind) { return kind == sql::StatementKind::kSelect || writes(kind); }
+
+Status drop_schema(const std::string& schema) {
+  if (schema.empty() || catalog::same_name(schema, "main")) return Status::Ok();
+  return catalog::same_name(schema, "temp") ? kTempSchema : kUnknownDatabase;
+}
+
+std::chrono::steady_clock::time_point deadline_after(std::chrono::milliseconds timeout) {
+  const auto now = std::chrono::steady_clock::now();
+  if (timeout <= std::chrono::milliseconds::zero()) return now;
+  if (timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::time_point::max() - now)) {
+    return std::chrono::steady_clock::time_point::max();
+  }
+  return now + timeout;
+}
+
+}  // namespace
+
+// --- Session ------------------------------------------------------------------------------
+
+Session::Session(Database& db, SessionOptions options) : db_(db), options_(std::move(options)) {}
+
+Session::~Session() {
+  SQLITE_MT_CHECK(statements_.empty(), "a session's statements must go before it");
+  if (txn_) db_.manager().rollback(*txn_);
+}
+
+Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::size_t* tail) {
+  sql::ParseResult parsed = sql::parse_statement(sql, options_.limits);
+  if (tail != nullptr) *tail = parsed.tail;
+  if (!parsed.status.ok()) return parsed.status;
+  if (!parsed.has_statement) return std::unique_ptr<Statement>();
+  std::string text(sql.substr(0, parsed.tail));  // the parser's offsets count from its start
+  std::unique_ptr<Statement> statement(new Statement(*this, std::move(text), std::move(parsed)));
+  const sql::Statement& st = statement->parsed_.statement;
+  const bool ddl = st.kind == sql::StatementKind::kCreateTable || st.kind == sql::StatementKind::kDropTable;
+  if (binds(st.kind) || ddl) {
+    // Names resolved now, as SQLite prepares: in the open transaction, or a
+    // read transaction of its own (committed: it wrote nothing).
+    std::unique_ptr<Transaction> temporary;
+    Transaction* txn = txn_.get();
+    if (txn == nullptr) {
+      temporary = db_.manager().begin();
+      txn = temporary.get();
+    }
+    Status checked = Status::Ok();
+    if (st.kind == sql::StatementKind::kCreateTable) {
+      checked = db_.check_create_table(*txn, st.create_table, statement->text_);
+    } else if (st.kind == sql::StatementKind::kDropTable) {
+      checked = drop_schema(st.drop_table.table.schema);
+      if (checked.ok()) checked = db_.check_drop_table(*txn, st.drop_table.table.name, st.drop_table.if_exists);
+    } else {
+      checked = statement->bind_in(*txn);
+    }
+    if (temporary) (void)db_.manager().commit(*temporary);
+    if (!checked.ok()) return checked;
+  }
+  return statement;
+}
+
+TxnState Session::txn_state() const {
+  if (!txn_) return TxnState::kNone;
+  return txn_->written_tables().empty() ? TxnState::kRead : TxnState::kWrite;
+}
+
+// A SELECT reading in the transaction reads on through its cursor, which
+// outlives the transaction once it commits (ADR-0001); a failed commit
+// rolled the transaction back, so such a SELECT fails with ABORT.
+Status Session::commit() {
+  const Status committed = db_.manager().commit(*txn_);
+  for (Statement* s : statements_) {
+    if (s->reading_ != txn_.get()) continue;
+    if (committed.ok()) {
+      s->reading_ = nullptr;  // no longer the session's transaction
+    } else {
+      s->abort();
+    }
+  }
+  txn_.reset();
+  return committed;
+}
+
+void Session::rollback() {
+  for (Statement* s : statements_) {
+    if (s->reading_ == txn_.get()) s->abort();
+  }
+  db_.manager().rollback(*txn_);
+  txn_.reset();
+}
+
+// sqlite3VdbeHalt: a statement's changes, 0 when it failed; the rowid of
+// the last row it inserted, even when it then failed.
+void Session::count(const exec::WriteResult& result) {
+  changes_ = result.changes;
+  total_changes_ += result.changes;
+  if (result.inserted) last_insert_rowid_ = result.last_rowid;
+}
+
+// --- Statement ----------------------------------------------------------------------------
+
+const Value& Statement::column(std::int32_t index) const {
+  static const Value null = Value::null();  // sqlite3_column_*: NULL without a row
+  if (index < 0 || static_cast<std::size_t>(index) >= row_.size()) return null;
+  return row_[static_cast<std::size_t>(index)];
+}
+
+const std::string& Statement::column_name(std::int32_t index) const {
+  static const std::string none;
+  if (index < 0 || static_cast<std::size_t>(index) >= names_.size()) return none;
+  return names_[static_cast<std::size_t>(index)];
+}
+
+Statement::Statement(Session& session, std::string text, sql::ParseResult parsed)
+    : session_(session), text_(std::move(text)), parsed_(std::move(parsed)) {
+  parameters_.assign(static_cast<std::size_t>(parsed_.statement.parameter_count), Value::null());
+  session_.statements_.insert(this);
+}
+
+Statement::~Statement() {
+  reset();
+  session_.statements_.erase(this);
+}
+
+bool Statement::readonly() const noexcept {
+  switch (parsed_.statement.kind) {
+    case sql::StatementKind::kBegin:  // IMMEDIATE and EXCLUSIVE take the write lock (OP_Transaction p2)
+      return parsed_.statement.mode == sql::TransactionMode::kDeferred;
+    case sql::StatementKind::kSelect:
+    case sql::StatementKind::kCommit:
+    case sql::StatementKind::kRollback: return true;
+    default: return false;
+  }
+}
+
+Status Statement::bind(std::int32_t index, Value value) {
+  if (state_ != State::kReady) return kRunning;  // vdbeUnbind: running or halted, until reset
+  if (index < 1 || index > parameter_count()) return kBindRange;
+  parameters_[static_cast<std::size_t>(index - 1)] = std::move(value);
+  return Status::Ok();
+}
+
+void Statement::clear_bindings() {
+  for (Value& v : parameters_) v = Value::null();
+}
+
+Status Statement::bind_in(Transaction& txn) {
+  sql::BindLimits limits;
+  limits.max_columns = session_.options_.limits.max_columns;
+  Result<sql::BoundStatement> bound =
+      sql::bind_statement(parsed_.statement, text_, table_lookup(session_.db_, txn), limits);
+  if (!bound.ok()) return bound.status();
+  bound_ = std::move(bound).value();
+  names_.clear();
+  if (parsed_.statement.kind == sql::StatementKind::kSelect) {
+    for (const sql::ResultItem& r : bound_->select.results) names_.push_back(r.name);
+  }
+  return Status::Ok();
+}
+
+// Done, aborted or failed, the statement is halted: bind() refuses it
+// until reset, and the next step runs it again (as sqlite3_step resets).
+Result<bool> Statement::step() {
+  if (state_ == State::kAborted) {
+    state_ = State::kDone;
+    return kRolledBack;
+  }
+  if (state_ == State::kDone) reset();
+  if (state_ == State::kRows) return next_row();
+  Result<bool> started = start();
+  if (!started.ok()) state_ = State::kDone;
+  return started;
+}
+
+void Statement::reset() {
+  if (state_ == State::kRows) end_rows();
+  state_ = State::kReady;
+  row_.clear();
+}
+
+void Statement::abort() noexcept {
+  query_.reset();
+  reading_ = nullptr;
+  row_.clear();
+  state_ = State::kAborted;
+}
+
+Result<bool> Statement::start() {
+  // The interrupt flag is cleared when a statement starts and none other
+  // runs (sqlite3_step: db->nVdbeActive == 0).
+  bool others = false;
+  for (const Statement* s : session_.statements_) {
+    if (s != this && s->state_ == State::kRows) others = true;
+  }
+  if (!others) session_.interrupted_.store(false, std::memory_order_release);
+  Database& db = session_.db_;
+  const sql::Statement& st = parsed_.statement;
+  // busy_timeout bounds the waits in an explicit transaction too.
+  if (session_.txn_) session_.txn_->set_wait_deadline(deadline_after(session_.options_.timeout));
+  switch (st.kind) {
+    case sql::StatementKind::kBegin:
+      if (st.mode != sql::TransactionMode::kDeferred) return kExclusive;
+      if (session_.txn_) return kNested;
+      session_.txn_ = db.manager().begin();
+      state_ = State::kDone;
+      return false;
+    case sql::StatementKind::kCommit: {
+      if (!session_.txn_) return kNoCommit;
+      const Status committed = session_.commit();
+      state_ = State::kDone;
+      if (!committed.ok()) return committed;
+      return false;
+    }
+    case sql::StatementKind::kRollback:
+      if (!session_.txn_) return kNoRollback;
+      session_.rollback();
+      state_ = State::kDone;
+      return false;
+    case sql::StatementKind::kSelect: {
+      Transaction* txn = session_.txn_.get();
+      if (txn == nullptr) {
+        own_ = db.manager().begin();
+        txn = own_.get();
+      }
+      const Status bound = bind_in(*txn);
+      if (!bound.ok()) {
+        end_rows();
+        return bound;
+      }
+      exec::Context c;
+      c.db = &db;
+      c.txn = txn;
+      c.statement = &st;
+      c.bound = &*bound_;
+      c.parameters = &parameters_;
+      c.interrupted = &session_.interrupted_;
+      Result<std::unique_ptr<exec::Query>> query = exec::run_select(c);
+      if (!query.ok()) {
+        end_rows();
+        return query.status();
+      }
+      query_ = std::move(query).value();
+      reading_ = txn;
+      state_ = State::kRows;
+      return next_row();
+    }
+    default:
+      break;
+  }
+  // INSERT, UPDATE, DELETE, CREATE TABLE, DROP TABLE.
+  if (session_.txn_) {
+    exec::WriteResult result;
+    const Status status = run_in(*session_.txn_, &result);
+    if (writes(st.kind)) session_.count(result);  // a failed write counts 0 changes
+    if (!status.ok()) {
+      // An interrupted write rolls the transaction back (sqlite3VdbeHalt).
+      if (status.code() == StatusCode::kInterrupted) db.manager().metrics().add(Counter::kInterrupts);
+      if (status.code() == StatusCode::kInterrupted && writes(st.kind)) session_.rollback();
+      if (status.code() == StatusCode::kBusyTimeout) db.manager().metrics().add(Counter::kBusyTimeouts);
+      return status;
+    }
+    state_ = State::kDone;
+    return false;
+  }
+  const Status status = run_autocommit();
+  if (!status.ok()) return status;
+  state_ = State::kDone;
+  return false;
+}
+
+Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
+  const sql::Statement& st = parsed_.statement;
+  Database& db = session_.db_;
+  if (st.kind == sql::StatementKind::kCreateTable) return db.create_table(txn, st.create_table, text_);
+  if (st.kind == sql::StatementKind::kDropTable) {
+    const Status schema = drop_schema(st.drop_table.table.schema);
+    if (!schema.ok()) return schema;
+    return db.drop_table(txn, st.drop_table.table.name, st.drop_table.if_exists);
+  }
+  const Status bound = bind_in(txn);
+  if (!bound.ok()) return bound;
+  exec::Context c;
+  c.db = &db;
+  c.txn = &txn;
+  c.statement = &st;
+  c.bound = &*bound_;
+  c.parameters = &parameters_;
+  c.interrupted = &session_.interrupted_;
+  return exec::run_write(c, result);
+}
+
+// ADR-0001's autocommit: run and commit; after a CONFLICT, wait until the
+// commit it conflicted with is visible, pause, and run again (a new
+// transaction and snapshot), within the timeout.
+Status Statement::run_autocommit() {
+  TransactionManager& manager = session_.db_.manager();
+  const SessionOptions& options = session_.options_;
+  const bool dml = writes(parsed_.statement.kind);
+  const auto deadline = deadline_after(options.timeout);
+  std::chrono::microseconds pause = options.backoff;
+  // A statement that fails changes nothing; only an attempt of its own (not
+  // one discarded for a retry) sets last_insert_rowid (sqlite3VdbeHalt).
+  const auto failed = [&](const Status& status, const exec::WriteResult* attempt) {
+    if (dml) {
+      exec::WriteResult counted = attempt != nullptr ? *attempt : exec::WriteResult();
+      counted.changes = 0;
+      session_.count(counted);
+    }
+    if (status.code() == StatusCode::kInterrupted) manager.metrics().add(Counter::kInterrupts);
+    if (status.code() == StatusCode::kBusyTimeout) manager.metrics().add(Counter::kBusyTimeouts);
+    return status;
+  };
+  for (int attempt = 1;; ++attempt) {
+    std::unique_ptr<Transaction> txn = manager.begin();
+    txn->set_wait_deadline(deadline);
+    exec::WriteResult result;
+    Status status = run_in(*txn, &result);
+    if (!status.ok()) {
+      manager.rollback(*txn);
+      return failed(status, &result);
+    }
+    status = manager.commit(*txn);
+    if (status.ok()) {
+      if (dml) session_.count(result);  // the attempt that committed
+      return status;
+    }
+    if (status.code() != StatusCode::kConflict) return failed(status, &result);
+    if (attempt > options.max_autocommit_retries) return failed(status, nullptr);
+    const Result<bool> visible = manager.wait_published(txn->conflict_timestamp(), deadline);
+    if (!visible.ok()) return failed(visible.status(), nullptr);
+    if ((!visible.value() && !manager.snapshots().wait_visible(txn->conflict_timestamp(), deadline)) ||
+        deadline - std::chrono::steady_clock::now() <= pause) {
+      return failed(kTimedOut, nullptr);
+    }
+    std::this_thread::sleep_for(pause);
+    pause = std::min(pause * 2, options.max_backoff);
+    if (session_.is_interrupted()) return failed(kInterrupted, nullptr);
+    manager.metrics().add(Counter::kAutocommitRetries);
+  }
+}
+
+Result<bool> Statement::next_row() {
+  Result<bool> found = query_->next(&row_);
+  if (!found.ok()) {
+    const Status status = found.status();
+    end_rows();
+    state_ = State::kDone;  // halted
+    if (status.code() == StatusCode::kInterrupted) session_.db_.manager().metrics().add(Counter::kInterrupts);
+    return status;
+  }
+  if (found.value()) return true;
+  end_rows();
+  state_ = State::kDone;
+  return false;
+}
+
+// A SELECT's end: its query goes, and an autocommit SELECT's transaction ends.
+void Statement::end_rows() {
+  query_.reset();
+  row_.clear();
+  reading_ = nullptr;
+  if (!own_) return;
+  (void)session_.db_.manager().commit(*own_);  // it read only: nothing to validate, nothing to take back
+  own_.reset();
+}
+
+}  // namespace api
+}  // namespace sqlite_mt
