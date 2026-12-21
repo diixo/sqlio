@@ -3,6 +3,8 @@
 #include "core/test_points.h"
 #include "storage/btree_write.h"
 #include "storage/durable_table.h"
+#include "storage/schema.h"
+#include "transaction/catalog_lookup.h"
 #include "storage/wal.h"
 
 #include <algorithm>
@@ -44,7 +46,58 @@ Result<std::unique_ptr<Database>> Database::open(Vfs& vfs, const std::string& pa
   } else {
     db->manager_ = std::make_unique<TransactionManager>();  // read-only: nothing to commit
   }
+  // The catalog, from sqlite_schema. A schema that cannot be read leaves
+  // the database open (its tables may still be refused one by one, as
+  // before M4-4); name lookups then report why.
+  const Result<std::vector<SchemaEntry>> schema = read_schema(*db->storage_.pager);
+  if (schema.ok()) {
+    Result<std::unique_ptr<catalog::Catalog>> loaded = catalog::Catalog::load(schema.value());
+    if (loaded.ok()) {
+      db->catalog_ = std::move(loaded).value();
+    } else {
+      db->catalog_status_ = loaded.status();
+    }
+  } else {
+    db->catalog_status_ = schema.status();
+  }
   return db;
+}
+
+Result<catalog::Catalog*> Database::catalog() {
+  if (catalog_ == nullptr) return catalog_status_;
+  return catalog_.get();
+}
+
+Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, const std::string& name) {
+  if (closed_) return kClosed;
+  if (catalog_ == nullptr) return catalog_status_;
+  Result<std::optional<catalog::CatalogEntry>> found = find_in_catalog(txn, *catalog_, name);
+  if (!found.ok()) return found.status();
+  if (!found.value() || found.value()->type == "index" || found.value()->type == "trigger") {
+    return std::optional<ResolvedTable>();
+  }
+  ResolvedTable resolved;
+  resolved.entry = std::move(*found.value());
+  if (resolved.entry.type != "table") return Status(StatusCode::kUnsupported, "views are not supported");
+  {
+    std::lock_guard<std::mutex> guard(schemas_mutex_);
+    const auto it = schemas_.find(resolved.entry.sql);
+    if (it != schemas_.end()) {
+      resolved.schema = it->second;
+    } else {
+      Result<catalog::TableSchema> parsed = catalog::table_schema(resolved.entry.sql);
+      if (!parsed.ok()) return parsed.status();
+      resolved.schema = std::make_shared<const catalog::TableSchema>(std::move(parsed).value());
+      schemas_.emplace(resolved.entry.sql, resolved.schema);
+    }
+  }
+  Result<VersionedTable*> table = this->table(resolved.entry.name);
+  if (table.ok()) {
+    resolved.table = table.value();
+  } else {
+    resolved.table_status = table.status();
+  }
+  return std::optional<ResolvedTable>(std::move(resolved));
 }
 
 Database::~Database() { (void)close(); }
@@ -94,7 +147,11 @@ Status Database::create_table(const std::string& name, const std::string& sql) {
       return written;
     }
     const Status synced = storage_.pager->sync();
-    if (!synced.ok()) manager_->mark_failed();
+    if (!synced.ok()) {
+      manager_->mark_failed();
+      return synced;
+    }
+    if (catalog_ != nullptr) catalog_->add_committed({"table", name, name, root.value(), sql});
     return synced;
   });
 }

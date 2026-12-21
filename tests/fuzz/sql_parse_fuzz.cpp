@@ -86,7 +86,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                                                 "a JOIN clause is required before",
                                                 "generated columns cannot be part of the PRIMARY KEY",
                                                 "must have at least one non-generated column",
-                                                "clause should come after", "too many terms in compound SELECT"})) {
+                                                "clause should come after", "too many terms in compound SELECT", "error in generated column"})) {
     return 0;  // SQLite stopped mid-parse: the rest of the text was never parsed
   }
   const bool sqlite_rejects =

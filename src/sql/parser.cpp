@@ -120,8 +120,8 @@ struct Token {
 
 class Parser {
  public:
-  Parser(std::string_view sql, const ParseLimits& limits)
-      : text_(sql.substr(0, sql.find('\0'))), limits_(limits) {
+  Parser(std::string_view sql, const ParseLimits& limits, ParseMode mode)
+      : text_(sql.substr(0, sql.find('\0'))), limits_(limits), mode_(mode) {
     z_ = reinterpret_cast<const unsigned char*>(text_.c_str());
     // The limits stay within what the parser can count: offsets are 32-bit
     // and the nesting guarantee of parser.h holds up to kMaxNesting.
@@ -512,9 +512,22 @@ class Parser {
         if (failed_) return kNoExpr;
         return make(ExprKind::kBinary, op, left, right, start);
       }
-      case Tk::kPtr:
-        unsupported("the -> and ->> operators are not supported");
-        return kNoExpr;
+      case Tk::kPtr: {
+        if (mode_ == ParseMode::kStatement) {
+          unsupported("the -> and ->> operators are not supported");
+          return kNoExpr;
+        }
+        // A function call ->(left, right), as SQLite builds it.
+        std::string name(token_text());
+        advance();
+        const ExprId right = expr(kPrecConcat);
+        if (failed_) return kNoExpr;
+        const ExprId id = make_list(ExprKind::kFunction, kNoExpr, {left, right}, start);
+        if (failed_) return kNoExpr;
+        node(id).text = std::move(name);
+        node(id).has_function = true;
+        return id;
+      }
       case Tk::kCollate: {
         advance();
         if (failed_ || tok_.end || !is_ids(tok_.type)) {
@@ -589,7 +602,7 @@ class Parser {
   // like(pattern, left[, escape]), under NOT for NOT LIKE.
   ExprId like(ExprId left, bool negated, std::uint32_t start) {
     const std::string op = ascii_lower(std::string(token_text()));
-    if (op != "like") {
+    if (op != "like" && mode_ == ParseMode::kStatement) {
       unsupported("GLOB, REGEXP and MATCH are not supported");
       return kNoExpr;
     }
@@ -726,8 +739,11 @@ class Parser {
         unsupported("RAISE is not supported");
         return kNoExpr;
       case Tk::kCtimeKw:
-        unsupported("CURRENT_DATE, CURRENT_TIME and CURRENT_TIMESTAMP are not supported");
-        return kNoExpr;
+        if (mode_ == ParseMode::kStatement) {
+          unsupported("CURRENT_DATE, CURRENT_TIME and CURRENT_TIMESTAMP are not supported");
+          return kNoExpr;
+        }
+        return current_time(start);
       case Tk::kNot: {
         advance();
         const ExprId operand = expr(kPrecNot - 1);  // NOT is right-associative
@@ -768,6 +784,17 @@ class Parser {
     }
     syntax_error();
     return kNoExpr;
+  }
+
+  // CURRENT_DATE, CURRENT_TIME, CURRENT_TIMESTAMP: a call without arguments.
+  ExprId current_time(std::uint32_t start) {
+    std::string name(token_text());
+    advance();
+    const ExprId id = make_list(ExprKind::kFunction, kNoExpr, {}, start);
+    if (failed_) return kNoExpr;
+    node(id).text = std::move(name);
+    node(id).has_function = true;
+    return id;
   }
 
   ExprId literal(ExprKind kind, std::string text, std::uint32_t start) {
@@ -891,7 +918,7 @@ class Parser {
   ExprId function_call(std::uint32_t start) {
     std::string name = dequote(token_text());
     const std::string lower = ascii_lower(name);
-    if (!is_m4_function(lower)) {
+    if (!is_m4_function(lower) && mode_ == ParseMode::kStatement) {
       unsupported("this function is not supported");
       return kNoExpr;
     }
@@ -1190,9 +1217,160 @@ class Parser {
     }
     ct.text_end = tok_.offset + 1;
     advance();  // )
-    if (!failed_ && !tok_.end && (at(Tk::kWithout) || is_nm(tok_.type))) {
-      unsupported("WITHOUT ROWID and STRICT are not supported");
+    // table_option_set: WITHOUT ROWID, STRICT, separated by commas.
+    if (failed_ || tok_.end || !(at(Tk::kWithout) || is_nm(tok_.type))) return;
+    do {
+      if (accept(Tk::kWithout)) {
+        std::string word;
+        if (!name(&word)) return;
+        if (ascii_lower(word) != "rowid") {
+          fail(StatusCode::kError, "unknown table option", prev_end_);
+          return;
+        }
+        ct.without_rowid = true;
+      } else {
+        std::string word;
+        if (!name(&word)) return;
+        if (ascii_lower(word) != "strict") {
+          fail(StatusCode::kError, "unknown table option", prev_end_);
+          return;
+        }
+        ct.strict = true;
+      }
+    } while (accept(Tk::kComma));
+  }
+
+  // ON CONFLICT ROLLBACK|ABORT|FAIL|IGNORE|REPLACE (onconf).
+  bool conflict_clause(bool* present) {
+    if (!accept(Tk::kOn)) return true;
+    *present = true;
+    if (!expect(Tk::kConflict)) return false;
+    if (accept(Tk::kRollback) || accept(Tk::kAbort) || accept(Tk::kFail) || accept(Tk::kIgnore) ||
+        accept(Tk::kReplace)) {
+      return true;
     }
+    syntax_error();
+    return false;
+  }
+
+  // init_deferred_pred_opt: [INITIALLY DEFERRED|IMMEDIATE].
+  bool initially() {
+    if (!accept(Tk::kInitially)) return true;
+    if (accept(Tk::kDeferred) || accept(Tk::kImmediate)) return true;
+    syntax_error();
+    return false;
+  }
+
+  // eidlist: nm [, nm]*; SQLite refuses COLLATE or an order after a name
+  // there ("syntax error after column name").
+  bool name_list(std::vector<std::string>* names) {
+    do {
+      std::string column;
+      if (!name(&column)) return false;
+      if (at(Tk::kCollate) || at(Tk::kAsc) || at(Tk::kDesc)) {
+        fail(StatusCode::kError, "syntax error after column name", tok_.offset);
+        return false;
+      }
+      names->push_back(std::move(column));
+    } while (accept(Tk::kComma));
+    return !failed_;
+  }
+
+  // REFERENCES nm [(eidlist)] refargs.
+  bool references() {
+    std::string table;
+    if (!name(&table)) return false;
+    if (accept(Tk::kLp)) {
+      std::vector<std::string> columns;
+      if (!name_list(&columns) || !expect(Tk::kRp)) return false;
+    }
+    for (;;) {
+      if (accept(Tk::kMatch)) {
+        std::string word;
+        if (!name(&word)) return false;
+        continue;
+      }
+      if (!accept(Tk::kOn)) break;
+      if (!(accept(Tk::kInsert) || accept(Tk::kDelete) || accept(Tk::kUpdate))) {
+        syntax_error();
+        return false;
+      }
+      if (accept(Tk::kSet)) {
+        if (accept(Tk::kNull) || accept(Tk::kDefault)) continue;
+      } else if (accept(Tk::kCascade) || accept(Tk::kRestrict)) {
+        continue;
+      } else if (accept(Tk::kNo)) {
+        if (accept(Tk::kAction)) continue;
+      }
+      syntax_error();
+      return false;
+    }
+    return !failed_;
+  }
+
+  // DEFAULT term | DEFAULT (expr) | DEFAULT +term | DEFAULT -term |
+  // DEFAULT id (a name, which is the string of its text).
+  bool default_value(ColumnDefinition* column) {
+    advance();  // DEFAULT
+    const std::uint32_t start = tok_.offset;
+    column->has_default = true;
+    if (accept(Tk::kLp)) {
+      column->default_value = expr(0);
+      return !failed_ && expect(Tk::kRp);
+    }
+    Tk sign = Tk::kIllegal;
+    if (at(Tk::kPlus) || at(Tk::kMinus)) {
+      sign = tok_.type;
+      advance();
+    }
+    ExprId value = kNoExpr;
+    switch (failed_ || tok_.end ? Tk::kSemi : tok_.type) {
+      case Tk::kNull: case Tk::kFloat: case Tk::kBlob: case Tk::kInteger: case Tk::kQnumber:
+        value = prefix();
+        break;
+      case Tk::kString:
+        value = literal(ExprKind::kString, dequote(token_text()), tok_.offset);
+        break;
+      case Tk::kCtimeKw:
+        value = current_time(tok_.offset);
+        break;
+      default:
+        if (sign == Tk::kIllegal && !failed_ && !tok_.end &&
+            (tok_.type == Tk::kId || tok_.type == Tk::kIndexed || falls_back_to_id(tok_.type))) {
+          const bool quoted = is_quote(token_text()[0]);
+          value = literal(ExprKind::kString, dequote(token_text()), tok_.offset);
+          if (!failed_) {
+            const std::string lower = ascii_lower(node(value).text);
+            node(value).true_false = !quoted && (lower == "true" || lower == "false");
+          }
+          break;
+        }
+        syntax_error();
+        return false;
+    }
+    if (failed_) return false;
+    if (sign == Tk::kMinus) value = make(ExprKind::kUnary, Tk::kMinus, value, kNoExpr, start);
+    column->default_value = value;
+    return !failed_;
+  }
+
+  // ( expr ) [STORED|VIRTUAL] of a generated column.
+  bool generated(ColumnDefinition* column) {
+    column->generated = true;
+    if (!expect(Tk::kLp)) return false;
+    column->generated_value = expr(0);
+    if (failed_ || !expect(Tk::kRp)) return false;
+    // An ID; GENERATED would start the next constraint, so it is no word here.
+    if (!tok_.end && !failed_ && (tok_.type == Tk::kId || (falls_back_to_id(tok_.type) && tok_.type != Tk::kGenerated))) {
+      column->generated_kind = std::string(token_text());
+      const std::string lower = ascii_lower(column->generated_kind);
+      if (lower != "stored" && lower != "virtual") {
+        fail(StatusCode::kError, "unknown generated column type", tok_.offset);
+        return false;
+      }
+      advance();
+    }
+    return !failed_;
   }
 
   bool column_definition() {
@@ -1202,7 +1380,35 @@ class Parser {
     for (;;) {
       if (failed_ || tok_.end) break;
       switch (tok_.type) {
-        case Tk::kPrimary: {
+        case Tk::kConstraint: {
+          advance();
+          std::string ignored;
+          if (!name(&ignored)) return false;
+          column.other_constraints = true;
+          continue;
+        }
+        case Tk::kDefault:
+          if (!default_value(&column)) return false;
+          continue;
+        case Tk::kNull:
+          advance();
+          column.other_constraints = true;
+          if (!conflict_clause(&column.has_conflict_clause)) return false;
+          continue;
+        case Tk::kNot:
+          advance();
+          if (accept(Tk::kNull)) {
+            column.not_null = true;
+            if (!conflict_clause(&column.has_conflict_clause)) return false;
+          } else if (accept(Tk::kDeferrable)) {
+            column.other_constraints = true;
+            if (!initially()) return false;
+          } else {
+            syntax_error();
+            return false;
+          }
+          continue;
+        case Tk::kPrimary:
           advance();
           if (!expect(Tk::kKey)) return false;
           column.primary_key = true;
@@ -1211,18 +1417,50 @@ class Parser {
           } else if (accept(Tk::kDesc)) {
             column.primary_key_order = SortOrder::kDesc;
           }
-          if (at(Tk::kOn)) {
-            unsupported("conflict clauses are not supported");
-            return false;
-          }
+          if (!conflict_clause(&column.has_conflict_clause)) return false;
           if (accept(Tk::kAutoincr)) column.autoincrement = true;
           continue;
+        case Tk::kUnique:
+          advance();
+          column.unique = true;
+          if (!conflict_clause(&column.has_conflict_clause)) return false;
+          continue;
+        case Tk::kCheck: {
+          advance();
+          if (!expect(Tk::kLp)) return false;
+          const ExprId check = expr(0);
+          if (failed_ || !expect(Tk::kRp)) return false;
+          column.checks.push_back(check);
+          continue;
         }
-        case Tk::kConstraint: case Tk::kDefault: case Tk::kNull: case Tk::kNot: case Tk::kUnique:
-        case Tk::kCheck: case Tk::kReferences: case Tk::kCollate: case Tk::kAs: case Tk::kGenerated:
+        case Tk::kReferences:
+          advance();
+          column.references = true;
+          if (!references()) return false;
+          continue;
         case Tk::kDeferrable:
-          unsupported("column constraints other than PRIMARY KEY are not supported");
-          return false;
+          advance();
+          column.other_constraints = true;
+          if (!initially()) return false;
+          continue;
+        case Tk::kCollate:
+          advance();
+          if (failed_ || tok_.end || !is_ids(tok_.type)) {
+            syntax_error();
+            return false;
+          }
+          column.has_collation = true;
+          column.collation = dequote(token_text());
+          advance();
+          continue;
+        case Tk::kGenerated:
+          advance();
+          if (!expect(Tk::kAlways) || !expect(Tk::kAs) || !generated(&column)) return false;
+          continue;
+        case Tk::kAs:
+          advance();
+          if (!generated(&column)) return false;
+          continue;
         default:
           break;
       }
@@ -1232,46 +1470,84 @@ class Parser {
     return !failed_;
   }
 
-  bool table_constraint() {
-    if (!at(Tk::kPrimary)) {
-      unsupported("table constraints other than PRIMARY KEY are not supported");
-      return false;
-    }
-    CreateTable& ct = st_->create_table;
-    advance();
-    if (!expect(Tk::kKey) || !expect(Tk::kLp)) return false;
-    ct.has_primary_key_constraint = true;
+  // sortlist of PRIMARY KEY (...) and UNIQUE (...): expr [ASC|DESC] [NULLS FIRST|LAST].
+  bool sort_list(std::vector<OrderingTerm>* terms) {
     do {
-      const ExprId e = expr(0);
+      OrderingTerm term;
+      term.expr = expr(0);
       if (failed_) return false;
-      KeyColumn key;
-      ExprId target = e;
-      if (node(e).kind == ExprKind::kCollate) {
-        key.collation = node(e).text;
-        target = node(e).left;
-      }
-      if (node(target).kind != ExprKind::kId && node(target).kind != ExprKind::kString) {
-        unsupported("expressions in PRIMARY KEY are not supported");
-        return false;
-      }
-      key.name = node(target).text;
       if (accept(Tk::kAsc)) {
-        key.order = SortOrder::kAsc;
+        term.order = SortOrder::kAsc;
       } else if (accept(Tk::kDesc)) {
-        key.order = SortOrder::kDesc;
+        term.order = SortOrder::kDesc;
       }
-      if (at(Tk::kNulls)) {
-        unsupported("NULLS FIRST and NULLS LAST in PRIMARY KEY are not supported");
-        return false;
+      if (accept(Tk::kNulls)) {
+        if (accept(Tk::kFirst)) {
+          term.nulls = NullsOrder::kFirst;
+        } else if (accept(Tk::kLast)) {
+          term.nulls = NullsOrder::kLast;
+        } else {
+          syntax_error();
+          return false;
+        }
       }
-      ct.primary_key.push_back(std::move(key));
+      terms->push_back(term);
     } while (accept(Tk::kComma));
-    if (accept(Tk::kAutoincr)) ct.primary_key_autoincrement = true;
-    if (!expect(Tk::kRp)) return false;
-    if (at(Tk::kOn)) {
-      unsupported("conflict clauses are not supported");
-      return false;
+    return !failed_;
+  }
+
+  bool table_constraint() {
+    CreateTable& ct = st_->create_table;
+    TableConstraint c;
+    switch (tok_.type) {
+      case Tk::kConstraint: {
+        advance();
+        std::string ignored;
+        return name(&ignored);
+      }
+      case Tk::kPrimary:
+        advance();
+        c.kind = ConstraintKind::kPrimaryKey;
+        if (!expect(Tk::kKey) || !expect(Tk::kLp) || !sort_list(&c.terms)) return false;
+        if (accept(Tk::kAutoincr)) c.autoincrement = true;
+        if (!expect(Tk::kRp) || !conflict_clause(&c.has_conflict_clause)) return false;
+        break;
+      case Tk::kUnique:
+        advance();
+        c.kind = ConstraintKind::kUnique;
+        if (!expect(Tk::kLp) || !sort_list(&c.terms) || !expect(Tk::kRp) ||
+            !conflict_clause(&c.has_conflict_clause)) {
+          return false;
+        }
+        break;
+      case Tk::kCheck:
+        advance();
+        c.kind = ConstraintKind::kCheck;
+        if (!expect(Tk::kLp)) return false;
+        c.check = expr(0);
+        if (failed_ || !expect(Tk::kRp) || !conflict_clause(&c.has_conflict_clause)) return false;
+        break;
+      case Tk::kForeign:
+        advance();
+        c.kind = ConstraintKind::kForeignKey;
+        if (!expect(Tk::kKey) || !expect(Tk::kLp) || !name_list(&c.columns) || !expect(Tk::kRp) ||
+            !expect(Tk::kReferences) || !references()) {
+          return false;
+        }
+        if (at(Tk::kNot) || at(Tk::kDeferrable)) {
+          if (accept(Tk::kNot) && !at(Tk::kDeferrable)) {
+            syntax_error();
+            return false;
+          }
+          advance();  // DEFERRABLE
+          if (!initially()) return false;
+        }
+        break;
+      default:
+        syntax_error();
+        return false;
     }
+    ct.constraints.push_back(std::move(c));
     return !failed_;
   }
 
@@ -1557,6 +1833,7 @@ class Parser {
   std::string text_;
   const unsigned char* z_ = nullptr;
   ParseLimits limits_;
+  ParseMode mode_ = ParseMode::kStatement;
   std::int64_t budget_ = 0;
   std::size_t scan_ = 0;
   Token tok_;
@@ -1572,8 +1849,8 @@ class Parser {
 
 }  // namespace
 
-ParseResult parse_statement(std::string_view sql, const ParseLimits& limits) {
-  Parser parser(sql, limits);
+ParseResult parse_statement(std::string_view sql, const ParseLimits& limits, ParseMode mode) {
+  Parser parser(sql, limits, mode);
   return parser.run();
 }
 

@@ -1,0 +1,240 @@
+// The catalog (roadmap M4-4; ADR-0001, owner decision D22): resolving a
+// name is a read the transaction validates, found or not, so a concurrent
+// commit that changes, creates or drops the entry makes it conflict, and
+// one that touches another name does not. Then name resolution through
+// Database on a file SQLite wrote, and the in-memory base's rollback.
+
+#include "catalog/catalog.h"
+
+#include "storage/staged_writes.h"
+#include "transaction/catalog_lookup.h"
+#include "transaction/database.h"
+#include "transaction/transaction_manager.h"
+#include "vfs/os_vfs.h"
+
+#include "support/sqlite_oracle.h"
+#include "support/storage_test_util.h"
+
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace sqlite_mt {
+namespace catalog {
+namespace {
+
+using test_support::OracleDb;
+using test_support::require_ok;
+using test_support::TempDir;
+
+SchemaEntry table_entry(const std::string& name, std::int64_t root) {
+  SchemaEntry e;
+  e.type = "table";
+  e.name = name;
+  e.table_name = name;
+  e.root_page = root;
+  e.sql = "CREATE TABLE " + name + "(a INTEGER PRIMARY KEY, b)";
+  return e;
+}
+
+struct Fixture {
+  TransactionManager manager;
+  std::unique_ptr<Catalog> catalog;
+  VersionedTable data;  // a table to write, so that commits validate their reads
+
+  Fixture() {
+    SchemaEntry index;
+    index.type = "index";
+    index.name = "i";
+    index.table_name = "t";
+    index.root_page = 4;
+    index.sql = "CREATE INDEX i ON t(b)";
+    catalog = Catalog::load({table_entry("t", 2), table_entry("u", 3), index}).value();
+  }
+
+  // Commits a change to the entry `name` (creating it if absent).
+  Status commit_entry(const std::string& name, std::int64_t root) {
+    auto txn = manager.begin();
+    const CatalogEntry e{"table", name, name, root, "CREATE TABLE " + name + "(x)"};
+    txn->put(catalog->table(), catalog_key("table", name), encode_entry(e));
+    return manager.commit(*txn);
+  }
+  Status commit_drop(const std::string& name) {
+    auto txn = manager.begin();
+    txn->erase(catalog->table(), catalog_key("table", name));
+    return manager.commit(*txn);
+  }
+};
+
+TEST(CatalogTest, FindsEntriesByNameInAnyCase) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  const auto t = find_in_catalog(*txn, *f.catalog, "T").value();
+  ASSERT_TRUE(t.has_value());
+  EXPECT_EQ(t->name, "t");
+  EXPECT_EQ(t->root_page, 2);
+  EXPECT_FALSE(find_in_catalog(*txn, *f.catalog, "nosuch").value().has_value());
+  const auto index = find_in_catalog(*txn, *f.catalog, "I").value();  // tables and indexes share a namespace
+  ASSERT_TRUE(index.has_value());
+  EXPECT_EQ(index->type, "index");
+  f.manager.rollback(*txn);
+}
+
+TEST(CatalogTest, AConcurrentChangeToAUsedTableConflicts) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  ASSERT_TRUE(find_in_catalog(*txn, *f.catalog, "t").value().has_value());
+  txn->put(f.data, "k", "v");
+  require_ok(f.commit_entry("t", 9), "the DDL commit");
+  EXPECT_EQ(f.manager.commit(*txn).code(), StatusCode::kConflict);
+}
+
+TEST(CatalogTest, AConcurrentDropOfAUsedTableConflicts) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  ASSERT_TRUE(find_in_catalog(*txn, *f.catalog, "u").value().has_value());
+  txn->put(f.data, "k", "v");
+  require_ok(f.commit_drop("u"), "the DDL commit");
+  EXPECT_EQ(f.manager.commit(*txn).code(), StatusCode::kConflict);
+}
+
+TEST(CatalogTest, AConcurrentCreateOfAMissingNameConflicts) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  ASSERT_FALSE(find_in_catalog(*txn, *f.catalog, "NEW").value().has_value());
+  txn->put(f.data, "k", "v");
+  require_ok(f.commit_entry("new", 5), "the DDL commit");
+  EXPECT_EQ(f.manager.commit(*txn).code(), StatusCode::kConflict);
+}
+
+TEST(CatalogTest, ChangesToOtherNamesDoNotConflict) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  ASSERT_TRUE(find_in_catalog(*txn, *f.catalog, "t").value().has_value());
+  ASSERT_FALSE(find_in_catalog(*txn, *f.catalog, "absent").value().has_value());
+  txn->put(f.data, "k", "v");
+  require_ok(f.commit_entry("u", 7), "a change to u");
+  require_ok(f.commit_entry("other", 8), "a new table");
+  require_ok(f.manager.commit(*txn), "the transaction that used t");
+}
+
+TEST(CatalogTest, ASnapshotKeepsTheCatalogItStartedWith) {
+  Fixture f;
+  auto txn = f.manager.begin();
+  require_ok(f.commit_entry("t", 9), "the DDL commit");
+  require_ok(f.commit_drop("u"), "the drop");
+  EXPECT_EQ(find_in_catalog(*txn, *f.catalog, "t").value()->root_page, 2);
+  EXPECT_TRUE(find_in_catalog(*txn, *f.catalog, "u").value().has_value());
+  f.manager.rollback(*txn);
+  auto later = f.manager.begin();
+  EXPECT_EQ(find_in_catalog(*later, *f.catalog, "t").value()->root_page, 9);
+  EXPECT_FALSE(find_in_catalog(*later, *f.catalog, "u").value().has_value());
+  f.manager.rollback(*later);
+}
+
+TEST(CatalogTest, LoadRefusesTwoObjectsWithOneName) {
+  SchemaEntry index = table_entry("T", 3);
+  index.type = "index";
+  EXPECT_EQ(Catalog::load({table_entry("t", 2), index}).status().code(), StatusCode::kCorrupt);
+  SchemaEntry trigger = table_entry("t", 0);
+  trigger.type = "trigger";  // triggers have their own namespace
+  EXPECT_TRUE(Catalog::load({table_entry("t", 2), trigger}).ok());
+}
+
+TEST(CatalogTest, TheBaseTakesBackAnAbandonedCommit) {
+  CatalogBase base({{"oa", "1"}, {"ob", "2"}});
+  StagedWrites writes;
+  writes.put("oa", "changed");
+  writes.erase("ob");
+  writes.put("oc", "new");
+  require_ok(base.begin_commit(), "begin");
+  require_ok(base.apply(writes), "apply");
+  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>("changed"));
+  EXPECT_FALSE(base.get("ob").value().has_value());
+  // While applied, the deleted row is skipped and the rest still scanned.
+  const auto pending = base.scan(KeyRange::all(), 10).value().rows;
+  ASSERT_EQ(pending.size(), 2u);
+  EXPECT_EQ(pending[0].first, "oa");
+  EXPECT_EQ(pending[1].first, "oc");
+  base.abandon();
+  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>("1"));
+  EXPECT_EQ(base.get("ob").value(), std::optional<std::string>("2"));
+  EXPECT_FALSE(base.get("oc").value().has_value());
+  // A commit that succeeded stays when the next one begins.
+  require_ok(base.begin_commit(), "begin");
+  require_ok(base.apply(writes), "apply");
+  require_ok(base.begin_commit(), "the next commit");
+  base.abandon();
+  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>("changed"));
+  EXPECT_EQ(base.scan(KeyRange::all(), 10).value().rows.size(), 2u);
+}
+
+TEST(CatalogTest, EntriesRoundTrip) {
+  const CatalogEntry e{"table", "Na'me", "Na'me", 12, "CREATE TABLE \"Na'me\"(a)"};
+  EXPECT_EQ(decode_entry(encode_entry(e)).value(), e);
+  EXPECT_EQ(decode_entry("garbage").status().code(), StatusCode::kCorrupt);
+}
+
+// --- Through Database, on a file SQLite wrote -------------------------------------------------
+
+TEST(CatalogDatabaseTest, ResolvesTheTablesOfASqliteFile) {
+  TempDir dir;
+  const std::string path = dir.file("schema.db");
+  {
+    OracleDb db(path);
+    db.exec("CREATE TABLE Items (id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE NOT NULL, price REAL DEFAULT 0);"
+            "CREATE TABLE plain (a, \"b c\" VARCHAR(10));"
+            "CREATE INDEX items_name ON Items(name);"
+            "CREATE VIEW cheap AS SELECT * FROM Items WHERE price < 1;"
+            "INSERT INTO Items(name) VALUES ('x');");
+  }
+  OsVfs vfs;
+  auto opened = Database::open(vfs, path);
+  ASSERT_TRUE(opened.ok()) << opened.status().to_string();
+  auto db = std::move(opened).value();
+  auto txn = db->manager().begin();
+  const auto resolved = db->resolve_table(*txn, "ITEMS");
+  ASSERT_TRUE(resolved.ok()) << resolved.status().to_string();
+  const auto& items = resolved.value();
+  ASSERT_TRUE(items.has_value());
+  EXPECT_EQ(items->entry.name, "Items");
+  ASSERT_EQ(items->schema->columns.size(), 3u);
+  EXPECT_EQ(items->schema->rowid_alias, 0);
+  EXPECT_EQ(items->schema->columns[1].collation, "NOCASE");
+  EXPECT_TRUE(items->schema->columns[1].not_null);
+  EXPECT_EQ(items->schema->columns[2].affinity, sql::Affinity::kReal);
+  EXPECT_TRUE(items->schema->columns[2].has_default);
+  EXPECT_EQ(items->table, nullptr) << "a table with an index is opened from M6";
+  EXPECT_EQ(items->table_status.code(), StatusCode::kUnsupported);
+  const auto resolved_plain = db->resolve_table(*txn, "plain");
+  ASSERT_TRUE(resolved_plain.ok()) << resolved_plain.status().to_string();
+  const auto& plain = resolved_plain.value();
+  ASSERT_TRUE(plain.has_value());
+  EXPECT_EQ(plain->schema->columns[1].name, "b c");
+  EXPECT_EQ(plain->schema->columns[1].declared_type, "VARCHAR(10)");
+  EXPECT_EQ(plain->schema->rowid_alias, -1);
+  EXPECT_NE(plain->table, nullptr);
+  EXPECT_TRUE(plain->table_status.ok());
+  EXPECT_FALSE(db->resolve_table(*txn, "items_name").value().has_value()) << "an index is no table";
+  EXPECT_FALSE(db->resolve_table(*txn, "nosuch").value().has_value());
+  EXPECT_EQ(db->resolve_table(*txn, "cheap").status().code(), StatusCode::kUnsupported);
+  db->manager().rollback(*txn);
+}
+
+TEST(CatalogDatabaseTest, ATableCreatedOutsideTransactionsIsInTheCatalog) {
+  TempDir dir;
+  OsVfs vfs;
+  auto db = Database::open(vfs, dir.file("new.db"), test_support::created_options()).value();
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)"), "create");
+  auto txn = db->manager().begin();
+  const auto t = db->resolve_table(*txn, "t").value();
+  ASSERT_TRUE(t.has_value());
+  EXPECT_EQ(t->schema->rowid_alias, 0);
+  db->manager().rollback(*txn);
+}
+
+}  // namespace
+}  // namespace catalog
+}  // namespace sqlite_mt

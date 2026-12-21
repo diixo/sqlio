@@ -108,27 +108,50 @@ struct Select {
   ExprId offset = kNoExpr;
 };
 
+// A column of CREATE TABLE with its constraints (parse.y's ccons). The
+// parser records every constraint SQLite's grammar has; which of them a new
+// table may use is the DDL's decision (M4-5), and schemas SQLite wrote may
+// hold any.
 struct ColumnDefinition {
   std::string name;
   Span type;  // the type name as written, "(n)" or "(n, m)" included; empty without one
   bool primary_key = false;        // PRIMARY KEY as a column constraint
   SortOrder primary_key_order = SortOrder::kUndefined;
   bool autoincrement = false;
+  bool not_null = false;
+  bool unique = false;
+  bool has_default = false;
+  ExprId default_value = kNoExpr;  // DEFAULT term, -term, +term, (expr) or a name (a string)
+  bool has_collation = false;
+  std::string collation;
+  std::vector<ExprId> checks;
+  bool references = false;         // REFERENCES (a foreign key)
+  bool generated = false;          // [GENERATED ALWAYS] AS (expr) [STORED|VIRTUAL]
+  ExprId generated_value = kNoExpr;
+  std::string generated_kind;      // the word after the expression, if any
+  bool has_conflict_clause = false;  // ON CONFLICT on any of its constraints
+  bool other_constraints = false;  // CONSTRAINT names, NULL, DEFERRABLE clauses
 };
 
-struct KeyColumn {
-  std::string name;
-  std::string collation;  // empty without COLLATE
-  SortOrder order = SortOrder::kUndefined;
+enum class ConstraintKind : std::uint8_t { kPrimaryKey, kUnique, kCheck, kForeignKey };
+
+// A table constraint (parse.y's tcons).
+struct TableConstraint {
+  ConstraintKind kind = ConstraintKind::kPrimaryKey;
+  std::vector<OrderingTerm> terms;   // PRIMARY KEY and UNIQUE: their sortlist
+  ExprId check = kNoExpr;            // CHECK
+  std::vector<std::string> columns;  // FOREIGN KEY: its columns
+  bool autoincrement = false;        // PRIMARY KEY (... AUTOINCREMENT)
+  bool has_conflict_clause = false;
 };
 
 struct CreateTable {
   bool if_not_exists = false;
   TableName table;
   std::vector<ColumnDefinition> columns;
-  bool has_primary_key_constraint = false;  // PRIMARY KEY (...) as a table constraint
-  std::vector<KeyColumn> primary_key;
-  bool primary_key_autoincrement = false;
+  std::vector<TableConstraint> constraints;
+  bool without_rowid = false;  // table options
+  bool strict = false;
   std::uint32_t text_begin = 0;  // the stored text runs from the name...
   std::uint32_t text_end = 0;    // ...through the closing parenthesis
 };

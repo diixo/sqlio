@@ -22,6 +22,8 @@ add_library(sqlite_mt
   format/wal_format.cpp
   format/database_header.cpp
   format/sqlite_codec.cpp
+  catalog/catalog.cpp
+  catalog/table_schema.cpp
   scheduler/thread_pool.cpp
   sql/functions.cpp
   sql/lexer.cpp
@@ -29,6 +31,7 @@ add_library(sqlite_mt
   sql/parser.cpp
   sql/value.cpp
   storage/versioned_table.cpp
+  transaction/catalog_lookup.cpp
   transaction/connection.cpp
   transaction/database.cpp
   transaction/snapshot_registry.cpp

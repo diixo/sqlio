@@ -58,7 +58,7 @@ bool is_mid_parse_error(const std::string& m) {
                                           "a JOIN clause is required before",
                                           "generated columns cannot be part of the PRIMARY KEY",
                                           "must have at least one non-generated column", "clause should come after",
-                                          "too many terms in compound SELECT"};
+                                          "too many terms in compound SELECT", "error in generated column"};
   for (const char* p : kMidParse) {
     if (m.find(p) != std::string::npos) return true;
   }

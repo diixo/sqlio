@@ -1,5 +1,7 @@
 add_executable(sqlite_mt_unit_tests
   version_test.cpp
+  catalog/catalog_test.cpp
+  catalog/table_schema_test.cpp
   core/status_test.cpp
   core/result_test.cpp
   core/limits_test.cpp

@@ -8,6 +8,8 @@
 // acknowledged once durable. Checkpoints and DDL run inside the commit
 // critical section.
 
+#include "catalog/catalog.h"
+#include "catalog/table_schema.h"
 #include "core/result.h"
 #include "storage/storage.h"
 #include "storage/versioned_table.h"
@@ -19,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace sqlite_mt {
@@ -36,6 +39,17 @@ class PagerCommitLog final : public CommitLog {
  private:
   Pager& pager_;
   const std::uint64_t autocheckpoint_frames_;
+};
+
+// A table a statement uses (roadmap M4-4): its catalog entry, its rows and
+// its definition.
+struct ResolvedTable {
+  catalog::CatalogEntry entry;
+  std::shared_ptr<const catalog::TableSchema> schema;
+  // Its rows, or nullptr with the reason in table_status: a table with
+  // indexes is not opened for transactions until M6 (UNSUPPORTED).
+  VersionedTable* table = nullptr;
+  Status table_status;
 };
 
 class Database {
@@ -58,9 +72,22 @@ class Database {
   // counter continues from the file). Errors as open_durable_table.
   Result<VersionedTable*> table(const std::string& name);
 
-  // Creates a table outside transactions (M4 brings transactional DDL):
-  // `sql` is its CREATE TABLE text. Durable when it returns.
+  // Creates a table outside transactions (M4-5 brings transactional DDL):
+  // `sql` is its CREATE TABLE text. Durable when it returns; in the catalog
+  // at once.
   Status create_table(const std::string& name, const std::string& sql);
+
+  // The table `name` as `txn` sees it, the catalog lookup recorded as a read
+  // the transaction validates (D22): a concurrent commit that changes,
+  // creates or drops the name makes `txn` conflict. nullopt if no table has
+  // that name (an index of that name is no table either); UNSUPPORTED for a
+  // view; the catalog's error if sqlite_schema could not be read when the
+  // database opened (CORRUPT), or the definition's if it cannot be parsed.
+  // Whether its rows can be used is ResolvedTable::table_status.
+  Result<std::optional<ResolvedTable>> resolve_table(Transaction& txn, const std::string& name);
+
+  // The catalog, or why sqlite_schema could not be read at open.
+  Result<catalog::Catalog*> catalog();
 
   // A checkpoint, between commits.
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
@@ -85,6 +112,10 @@ class Database {
   std::unique_ptr<TransactionManager> manager_;
   std::mutex tables_mutex_;
   std::map<std::string, std::unique_ptr<VersionedTable>> tables_;  // by upper-case name
+  std::unique_ptr<catalog::Catalog> catalog_;
+  Status catalog_status_;  // why catalog_ is null
+  std::mutex schemas_mutex_;
+  std::map<std::string, std::shared_ptr<const catalog::TableSchema>> schemas_;  // by CREATE TABLE text
   std::atomic<bool> closed_{false};
 };
 
