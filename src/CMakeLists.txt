@@ -24,6 +24,7 @@ add_library(sqlite_mt
   format/sqlite_codec.cpp
   scheduler/thread_pool.cpp
   sql/functions.cpp
+  sql/lexer.cpp
   sql/number.cpp
   sql/value.cpp
   storage/versioned_table.cpp
