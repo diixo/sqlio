@@ -126,6 +126,8 @@ Beyond the gate, M3 also brought the race audit (M3-13: nine races fixed, each w
 
 2026-12-21: the owner chose, for M4-5, that a transaction whose snapshot is older than a commit dropping a table gets `SNAPSHOT_TOO_OLD` when it reads that table (option В), since the dropped table's pages are freed at commit; a difference by design from SQLite, whose readers keep their WAL snapshot (docs/sql/spec.md §9).
 
+2026-12-21: the owner added milestone M10, Performance, at the end of the roadmap: profiling-led optimisations (linear work made logarithmic, per-row cost, less work under the commit mutex) and comparative benchmarks against SQLite 3.55.0 with published charts, in C++ (C++ facade and C ABI against SQLite's C API) and in Python (`sqlite_mt` against the standard `sqlite3`).
+
 ## Waivers
 
 None.
