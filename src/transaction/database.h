@@ -11,6 +11,8 @@
 #include "catalog/catalog.h"
 #include "catalog/table_schema.h"
 #include "core/result.h"
+#include "sql/ast.h"
+#include "storage/durable_table.h"
 #include "storage/storage.h"
 #include "storage/versioned_table.h"
 #include "transaction/commit_log.h"
@@ -52,7 +54,7 @@ struct ResolvedTable {
   Status table_status;
 };
 
-class Database {
+class Database final : private catalog::CatalogFiles {
  public:
   // Opens (with `options.create`, creates) the database at `path`, with
   // recovery (open_storage). Commits need a writable database; a read-only
@@ -68,14 +70,42 @@ class Database {
   TransactionManager& manager() noexcept { return *manager_; }
   Pager& pager() noexcept { return *storage_.pager; }
 
-  // The durable table `name` (opened once, then the same object; its row id
-  // counter continues from the file). Errors as open_durable_table.
+  // The durable table `name` as last committed (opened once, then the same
+  // object; its row id counter continues from the file). NOT_FOUND if there
+  // is none; otherwise errors as open_durable_table.
   Result<VersionedTable*> table(const std::string& name);
 
-  // Creates a table outside transactions (M4-5 brings transactional DDL):
-  // `sql` is its CREATE TABLE text. Durable when it returns; in the catalog
-  // at once.
+  // CREATE TABLE in its own transaction (an autocommit statement, without
+  // the retries of M4-9): `sql` is the statement, its table must be `name`.
+  // Durable when it returns.
   Status create_table(const std::string& name, const std::string& sql);
+
+  // --- Transactional DDL (roadmap M4-5; docs/sql/spec.md §2.1, §2.2) ---------------
+  //
+  // CREATE TABLE and DROP TABLE take effect when `txn` commits: its catalog
+  // write is validated as any write (two transactions creating one name, or
+  // a transaction that used a table and one that dropped it, conflict;
+  // D22), and the commit writes the file (root pages, sqlite_schema rows,
+  // sqlite_sequence, the schema cookie) with the rest of the commit. Until
+  // then the change is `txn`'s own: a table it created is resolved and
+  // written in it. A dropped table's pages are freed at commit; snapshots
+  // taken before then that read it get SNAPSHOT_TOO_OLD (owner decision,
+  // spec §9).
+
+  // CREATE TABLE `create` (parsed from `text`): ERROR for what SQLite
+  // refuses (a name taken, a reserved name, duplicate columns, ...);
+  // UNSUPPORTED outside spec §2.1 (constraints other than the rowid's
+  // PRIMARY KEY, WITHOUT ROWID, STRICT, another schema); CONFLICT if a
+  // concurrent commit created the name; a no-op for IF NOT EXISTS when the
+  // table exists.
+  Status create_table(Transaction& txn, const sql::CreateTable& create, std::string_view text);
+  // The same from SQL text (one CREATE TABLE statement).
+  Status create_table(Transaction& txn, std::string_view sql);
+
+  // DROP TABLE [IF EXISTS] `name`: ERROR if there is no such table (unless
+  // `if_exists`) or for sqlite_schema and sqlite_sequence; UNSUPPORTED for a
+  // table with indexes (M6). Forgets `txn`'s writes to the table.
+  Status drop_table(Transaction& txn, const std::string& name, bool if_exists);
 
   // The table `name` as `txn` sees it, the catalog lookup recorded as a read
   // the transaction validates (D22): a concurrent commit that changes,
@@ -106,13 +136,39 @@ class Database {
  private:
   Database() = default;
 
+  // CatalogFiles: a commit's catalog changes into the file (M4-5).
+  Status drop(const catalog::CatalogEntry& entry) override;
+  Result<std::int64_t> create(const catalog::CatalogEntry& entry, std::vector<catalog::CatalogEntry>* also) override;
+  void begin() noexcept override;
+  void abandon() noexcept override;
+
+  // The catalog entry `name` as last committed (installed), or nullopt.
+  Result<std::optional<catalog::CatalogEntry>> committed_entry(const std::string& name);
+  // The definition parsed from `sql`, cached by text.
+  Result<std::shared_ptr<const catalog::TableSchema>> schema_of(const std::string& sql);
+  // The rows of catalog object `entry`, opened once; SNAPSHOT_TOO_OLD for
+  // a table dropped (and its name maybe reused) since `entry` was read.
+  Result<VersionedTable*> object_table(const catalog::CatalogEntry& entry);
+  // Refuses DDL on a database sqlite-mt may not write.
+  Status check_writable() const;
+
   Vfs* vfs_ = nullptr;
   std::string path_;
   Storage storage_;
   std::unique_ptr<PagerCommitLog> log_;
   std::unique_ptr<TransactionManager> manager_;
+  // Every table object ever opened or created, by catalog object id; never
+  // erased while the database is open (a dropped table's object lives on
+  // for the transactions that still hold it). Never held while waiting
+  // for the commit mutex: a commit's catalog writes take it.
   std::mutex tables_mutex_;
-  std::map<std::string, std::unique_ptr<VersionedTable>> tables_;  // by upper-case name
+  std::map<std::uint64_t, std::unique_ptr<VersionedTable>> tables_;
+  std::map<std::uint64_t, BtreeTableBase*> created_bases_;  // tables created by transactions
+  // The current commit's catalog changes, to undo if it fails (under the
+  // commit mutex).
+  std::vector<VersionedTable*> dropped_now_;
+  std::vector<BtreeTableBase*> attached_now_;
+  sqlite_format::Writability writability_;
   std::unique_ptr<catalog::Catalog> catalog_;
   Status catalog_status_;  // why catalog_ is null
   std::mutex schemas_mutex_;

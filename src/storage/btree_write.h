@@ -112,6 +112,11 @@ Result<PageNumber> create_index_in_schema(Pager& pager, const std::string& name,
 Result<PageNumber> create_table_in_schema(Pager& pager, const std::string& name,
                                           const std::string& sql);
 
+// Creates sqlite_sequence as SQLite does for the first AUTOINCREMENT table,
+// with its exact text "CREATE TABLE sqlite_sequence(name,seq)". CONSTRAINT
+// if it exists.
+Result<PageNumber> create_sequence_table(Pager& pager);
+
 // Removes a table and its indexes: frees their trees and deletes their
 // sqlite_schema rows; the schema cookie is incremented. NOT_FOUND if there
 // is no such table.

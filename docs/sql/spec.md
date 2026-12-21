@@ -37,7 +37,7 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 
 ### 2.2 DROP TABLE ([lang_droptable](https://www.sqlite.org/lang_droptable.html))
 
-`DROP TABLE [IF EXISTS] name`. Its rows and pages are freed at commit; an AUTOINCREMENT table's row in `sqlite_sequence` is deleted, as SQLite deletes it. `sqlite_schema` and `sqlite_sequence` cannot be dropped (`tableMayNotBeDropped`); `sqlite_stat1`…`sqlite_stat4` can. A table with indexes is `UNSUPPORTED` until M6 (SQLite would drop the indexes with it). Files with views or triggers are read-only for sqlite-mt (file format spec §8), so every write to them, DROP included, is `SQLITE_READONLY`.
+`DROP TABLE [IF EXISTS] name`. Its rows and pages are freed at commit; an AUTOINCREMENT table's row in `sqlite_sequence` is deleted, as SQLite deletes it. `sqlite_schema` and `sqlite_sequence` cannot be dropped (`tableMayNotBeDropped`; `DROP TABLE IF EXISTS sqlite_sequence` without one does nothing, as in SQLite). A table with indexes is `UNSUPPORTED` until M6 (SQLite would drop the indexes with it), and so is any DROP in a database with `sqlite_stat1`…`sqlite_stat4` tables (SQLite deletes the table's statistics with it, `sqlite3ClearStatTables`). `CREATE TABLE IF NOT EXISTS` on an existing table does nothing whatever the rest of its text, and an existing name is an error before any check of the columns, as in `sqlite3StartTable`. Files with views or triggers are read-only for sqlite-mt (file format spec §8), so every write to them, DROP included, is `SQLITE_READONLY`.
 
 ### 2.3 INSERT ([lang_insert](https://www.sqlite.org/lang_insert.html), `src/insert.c`)
 
@@ -81,7 +81,7 @@ A statement that fails with a constraint error, `datatype mismatch` or a functio
 - `BEGIN` inside a transaction, and `COMMIT` or `ROLLBACK` without one, are `SQLITE_ERROR`, as in SQLite.
 - Outside `BEGIN`, each statement is its own transaction (autocommit), retried after a conflict as ADR-0001 allows.
 - `SAVEPOINT`, `RELEASE`, `ROLLBACK TO`: `UNSUPPORTED` until M6.
-- DDL inside a transaction is transactional (ADR-0001, D22): `CREATE TABLE` and `DROP TABLE` take effect at commit; a transaction that used a table conflicts with a concurrent commit that created, changed or dropped it.
+- DDL inside a transaction is transactional (ADR-0001, D22): `CREATE TABLE` and `DROP TABLE` take effect at commit; a transaction that used a table conflicts with a concurrent commit that created, changed or dropped it. Two transactions creating one name: the later commit gets `CONFLICT`, and its retry then finds the table (an error, or nothing to do with `IF NOT EXISTS`). Dropping and creating a name in one transaction makes a new, empty table; the transaction's writes to a table made before it dropped it are discarded, and a commit with writes made after it (through a table reference kept from before) is refused.
 
 ### 2.8 Not in M4
 
@@ -212,4 +212,7 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
 - **Parser nesting** (§7): sqlite-mt refuses a text nested more than 200 levels deep (operators waiting for an operand, parentheses, function calls, CASE, CAST, ...), where SQLite's limit is 2500 entries of its LALR parser stack, which a recursive-descent parser cannot count. Each level takes at most a few entries of SQLite's stack, so every text within sqlite-mt's limit is within SQLite's, and every text SQLite refuses for depth sqlite-mt refuses too; texts between the two limits (such as 300 nested parentheses) are refused only by sqlite-mt.
 - **Statement-level rollback** on `SQLITE_TOOBIG`, `SQLITE_FULL` and `SQLITE_NOMEM` (§2.6), where SQLite rolls the transaction back unless the statement uses a statement journal.
 - **The snapshot of a deferred transaction** is taken at `BEGIN`, not at the first read (ADR-0008).
+- **A dropped table and older snapshots:** once a commit drops a table, its pages are freed, and a transaction whose snapshot is older than that commit gets `SNAPSHOT_TOO_OLD` when it reads the table, where a SQLite reader keeps its WAL snapshot of the table until its read transaction ends (owner decision, 2026-12-21).
+- **Page numbers of DDL in one transaction:** at commit the tables a transaction dropped are dropped first, then the tables it created are created in the order of its statements. A transaction that creates a table before it drops another gives the new table a page from the freelist where SQLite, dropping later, gives it a new one: the files differ in root pages, not in content.
+- **A DDL commit that fails** (out of memory, I/O error, or refused) may have made readers of a table it was dropping fail with `SNAPSHOT_TOO_OLD` while it ran; the table then stays as it was.
 - **Commit conflicts** of plain transactions (`SQLITE_BUSY_SNAPSHOT`), which SQLite, with one writer, does not have (ADR-0001, ADR-0008).

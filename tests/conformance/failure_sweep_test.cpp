@@ -24,6 +24,7 @@
 #include <iostream>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 
 namespace {
@@ -303,6 +304,88 @@ TEST(FailureSweepTest, AnIoErrorDuringRecoveryThenACrashLosesNothing) {
   }
   std::cout << "[ sweep ] " << failed << " I/O errors during recovery, each followed by a crash\n";
   EXPECT_GT(failed, 10);
+}
+
+// Out of memory at every allocation of opening the database and a DDL
+// commit (DROP TABLE t, CREATE TABLE u with AUTOINCREMENT, a row in u):
+// the same database then commits the DDL that is still to do (a failure
+// leaves no page of the failed commit behind), and after a crash the file
+// holds the old schema or the new one, which SQLite accepts.
+TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfADdlCommit) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
+  TempDir dir;
+  int failed = 0;
+  // The DDL, if t is still there; OK when done or nothing is left to do.
+  const auto ddl = [](Database& db) -> Status {
+    if (!db.table("t").ok()) return Status::Ok();
+    auto txn = db.manager().begin();
+    Status status = db.drop_table(*txn, "t", false);
+    if (status.ok()) status = db.create_table(*txn, "CREATE TABLE u(a INTEGER PRIMARY KEY AUTOINCREMENT, b)");
+    if (!status.ok()) {
+      db.manager().rollback(*txn);
+      return status;
+    }
+    const Result<std::optional<ResolvedTable>> u = db.resolve_table(*txn, "u");
+    if (!u.ok() || !u.value() || u.value()->table == nullptr) {
+      db.manager().rollback(*txn);
+      return Status(StatusCode::kMisuse, "u is not open in the transaction that created it");
+    }
+    txn->put(*u.value()->table, encode_rowid(1), record("u"));
+    return db.manager().commit(*txn);
+  };
+  for (std::uint64_t n = 1;; ++n) {
+    SCOPED_TRACE("allocation " + std::to_string(n));
+    MemoryVfs vfs;
+    make_base(vfs, 10);
+    bool reached = false;
+    std::unique_ptr<Database> db;
+    Status first = Status::Ok();
+    {
+      AllocationFailure failure(n);
+      try {
+        Result<std::unique_ptr<Database>> opened = Database::open(vfs, kPath, StorageOptions());
+        if (opened.ok()) {
+          db = std::move(opened).value();
+          first = ddl(*db);
+        }
+      } catch (const std::bad_alloc&) {
+        first = Status(StatusCode::kNoMemory, "thrown");
+      }
+      reached = failure.reached();
+    }
+    if (!reached) {
+      EXPECT_TRUE(db != nullptr && first.ok()) << first.to_string();
+      break;
+    }
+    ++failed;
+    if (db != nullptr) {
+      // The log may have failed (outcome unknown): then nothing commits.
+      const Status again = ddl(*db);
+      EXPECT_TRUE(again.ok() || again.code() == StatusCode::kCommitOutcomeUnknown) << again.to_string();
+      (void)db->close();
+      db.reset();
+    }
+    vfs.crash(CrashMode::kLoseUnsynced);
+    {
+      auto reopened = open_or_throw(vfs);
+      test_support::require_ok(reopened->close(), "close after recovery");
+    }
+    const std::string copy = dir.file("check.db");
+    test_support::copy_out(vfs, copy);
+    OracleDb sqlite(copy);
+    EXPECT_EQ(sqlite.integrity_check(), "ok");
+    const std::string names =
+        sqlite.query("SELECT group_concat(name) FROM (SELECT name FROM sqlite_schema ORDER BY name)").at(0).at(0);
+    if (names == "t") {
+      EXPECT_EQ(sqlite.query("SELECT count(*) FROM t").at(0).at(0), "10");
+    } else {
+      EXPECT_EQ(names, "sqlite_sequence,u");
+      EXPECT_EQ(sqlite.query("SELECT b FROM u").at(0).at(0), "u");
+    }
+    if (::testing::Test::HasFailure()) break;
+  }
+  std::cout << "[ sweep ] " << failed << " allocations failed one at a time (open, a DDL commit)\n";
+  EXPECT_GT(failed, 50);
 }
 
 }  // namespace

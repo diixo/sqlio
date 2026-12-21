@@ -31,6 +31,17 @@ class BtreeTableBase final : public TableBase {
   // with UNSUPPORTED.
   static Result<std::unique_ptr<BtreeTableBase>> open(Pager& pager, const std::string& name);
 
+  // A table a transaction creates (M4-5): it has no tree, and no rows,
+  // until its commit gives it a root page (attach), before its rows of the
+  // same commit are applied.
+  static std::unique_ptr<BtreeTableBase> fresh(Pager& pager, const std::string& name, bool autoincrement);
+  // The new table's root page, and sqlite_sequence's for an AUTOINCREMENT
+  // table; root 0 takes it back (a failed commit).
+  void attach(PageNumber root, PageNumber sequence_root) noexcept {
+    root_ = root;
+    sequence_root_ = sequence_root;
+  }
+
   Result<std::optional<std::string>> get(std::string_view key) override;
   // MISUSE while an earlier commit's changes are still pending in the
   // Pager (M3-12a: the caller makes each commit durable first; from M3-12b
@@ -53,7 +64,7 @@ class BtreeTableBase final : public TableBase {
   Status write_sequence(std::int64_t seq);
 
   Pager& pager_;
-  const PageNumber root_;
+  PageNumber root_;  // 0 for a table created by a transaction until its commit
   std::string name_;
   bool writable_ = false;
   bool autoincrement_ = false;
@@ -67,6 +78,10 @@ class BtreeTableBase final : public TableBase {
 // A durable VersionedTable for table `name`, its row id counter started at
 // the base's floor. Errors as BtreeTableBase::open.
 Result<std::unique_ptr<VersionedTable>> open_durable_table(Pager& pager, const std::string& name);
+
+// Deletes `name`'s row from sqlite_sequence, if there is one (DROP TABLE of
+// an AUTOINCREMENT table, as SQLite does).
+Status delete_sequence_row(Pager& pager, const std::string& name);
 
 }  // namespace sqlite_mt
 

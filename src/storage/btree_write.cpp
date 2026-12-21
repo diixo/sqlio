@@ -987,9 +987,10 @@ Result<bool> erase_row(Pager& pager, const TableDefinition& table, std::int64_t 
   return delete_row(pager, table.root, rowid);
 }
 
-Result<PageNumber> create_table_in_schema(Pager& pager, const std::string& name,
-                                          const std::string& sql) {
-  if (name.size() >= 7 && same_name(name.substr(0, 7), "sqlite_")) return kReservedName;
+namespace {
+
+// create_table_in_schema without the reserved-name check.
+Result<PageNumber> add_table(Pager& pager, const std::string& name, const std::string& sql) {
   if (pager.is_new()) {
     const Status initialized = pager.initialize(sqlite_format::kDefaultPageSize);
     if (!initialized.ok()) return initialized;
@@ -1017,6 +1018,17 @@ Result<PageNumber> create_table_in_schema(Pager& pager, const std::string& name,
   const Status bumped = bump_schema_cookie(pager);
   if (!bumped.ok()) return bumped;
   return root.value();
+}
+
+}  // namespace
+
+Result<PageNumber> create_table_in_schema(Pager& pager, const std::string& name, const std::string& sql) {
+  if (name.size() >= 7 && same_name(name.substr(0, 7), "sqlite_")) return kReservedName;
+  return add_table(pager, name, sql);
+}
+
+Result<PageNumber> create_sequence_table(Pager& pager) {
+  return add_table(pager, "sqlite_sequence", "CREATE TABLE sqlite_sequence(name,seq)");
 }
 
 Status drop_table_in_schema(Pager& pager, const std::string& name) {

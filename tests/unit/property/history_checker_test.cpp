@@ -83,9 +83,10 @@ struct World {
       const std::string name = "t" + std::to_string(t);
       const Status created = db->create_table(name, "CREATE TABLE " + name + "(a INTEGER PRIMARY KEY, b TEXT)");
       if (!created.ok()) throw std::runtime_error("create: " + created.to_string());
-      tables[t] = db->table(name).value();
     }
-    manager = &db->manager();
+    // Creating the tables commits; reopening starts the commit timestamps
+    // the history records again from 1.
+    restart(false);
   }
 
   std::string key(const std::string& letter) const {

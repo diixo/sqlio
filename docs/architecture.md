@@ -120,7 +120,7 @@ Each invariant names the test family that checks it ([`testing/strategy.md`](tes
 | INV-04 | Every committed read-write transaction's reads equal the accepted state at its CTS. | history checker |
 | INV-05 | A version is freed only when no registered snapshot, and no snapshot that could be taken now (`visible_ts`), can reach it. Taking a snapshot and registering it is atomic. | GC race test, stress, ASan |
 | INV-06 | No latch is held across a user callback, an API return, or I/O inside the commit critical section (M2). Scans hold a latch for at most one batch of rows. | review checklist, TSan |
-| INV-07 | Lock order: commit mutex → table latches by ascending id → buffer page latches (M3). Never the reverse. | review checklist, debug lock-order checker |
+| INV-07 | Lock order: commit mutex → table latches by ascending id → buffer page latches (M3). Never the reverse. A DDL commit holds the catalog's latch (id 1, the lowest) while it marks a dropped table under that table's latch; `Database`'s `tables_mutex_`, the catalog's `roots_mutex_` and the schema cache's mutex are taken last, under any of these, and nothing waits for a latch or the commit mutex while holding them (M4-5). | review checklist, debug lock-order checker |
 | INV-08 | (M3) WAL records of a commit are durable before the commit is published; it is acknowledged only after it is both durable and published. | crash injection |
 | INV-09 | (M3) No page with uncommitted data is ever written to the main file. | crash injection |
 | INV-10 | Every decoded length/offset is checked against the remaining buffer before use. | unit, fuzz |

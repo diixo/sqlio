@@ -1,5 +1,7 @@
 #include "storage/versioned_table.h"
 
+#include <limits>
+
 #include "core/check.h"
 #include "core/test_points.h"
 
@@ -46,6 +48,18 @@ VersionedTable::VersionedTable(TableId id) : id_(id) {
   SQLITE_MT_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
 }
 
+VersionedTable::VersionedTable(std::unique_ptr<TableBase> base, TableId id) : id_(id), base_(std::move(base)) {
+  SQLITE_MT_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
+  SQLITE_MT_CHECK(base_ != nullptr, "a durable table needs a base");
+}
+
+void VersionedTable::set_dropped() {
+  std::unique_lock<SharedLatch> guard(latch_);
+  dropped_.store(true);
+}
+
+void VersionedTable::undo_dropped() noexcept { dropped_.store(false); }
+
 std::size_t VersionedTable::cost(const Version& version) noexcept {
   return sizeof(Version) + (version.value.has_value() ? version.value->size() : 0);
 }
@@ -62,7 +76,7 @@ Lookup VersionedTable::get(std::string_view key, Timestamp snapshot,
   SQLITE_MT_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
   Lookup lookup;
-  if (is_expired(expired)) {  // after the latch: see the class comment
+  if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
     lookup.expired = true;
     return lookup;
   }
@@ -103,7 +117,7 @@ VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp 
   ScanBatch batch;
   SQLITE_MT_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
-  if (is_expired(expired)) {  // after the latch: see the class comment
+  if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
     batch.expired = true;
     return batch;
   }
@@ -196,6 +210,11 @@ VersionedTable::ScanBatch VersionedTable::scan_with_base(
 VersionInfo VersionedTable::newest_accepted(std::string_view key) const {
   std::shared_lock<SharedLatch> guard(latch_);
   VersionInfo info;
+  if (dropped_.load()) {  // changed by the drop, newer than any snapshot
+    info.state = VersionState::kTombstone;
+    info.cts = std::numeric_limits<Timestamp>::max();
+    return info;
+  }
   const auto it = rows_.find(key);
   if (it == rows_.end() && base_ != nullptr) {
     const Lookup lookup = base_lookup(key);
@@ -234,6 +253,10 @@ Status VersionedTable::prepare_install(const StagedWrites& writes, std::unique_l
 }
 
 Status VersionedTable::prepare_locked(const StagedWrites& writes) {
+  // Dropped by this commit (its catalog write applies first), or by an
+  // earlier one: its pages are free, and a write through a pointer kept
+  // from before the drop must not reach them.
+  if (dropped_.load()) return Status(StatusCode::kMisuse, "a write to a dropped table");
   for (const auto& write : writes) {
     auto it = rows_.find(write.first);
     if (it == rows_.end()) {

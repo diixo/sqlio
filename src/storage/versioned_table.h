@@ -88,6 +88,10 @@ class VersionedTable {
   // `id` must be in [1, kFirstAutoTableId) and unique among the tables one
   // transaction uses.
   explicit VersionedTable(TableId id);
+  // A durable table with an explicit id in [1, kFirstAutoTableId): the
+  // catalog's (M4-5), which must come before every table it creates or
+  // drops in a commit's order of tables.
+  VersionedTable(std::unique_ptr<TableBase> base, TableId id);
   VersionedTable(const VersionedTable&) = delete;
   VersionedTable& operator=(const VersionedTable&) = delete;
 
@@ -98,6 +102,21 @@ class VersionedTable {
   // M4-4). A key that has a chain keeps reading its chain. Nothing without
   // a base.
   void update_base(const std::function<void(TableBase&)>& update);
+
+  // The table was dropped by a commit (M4-5, owner decision of 2026-12-21):
+  // its pages are freed, so from now on every read fails as an expired
+  // snapshot does (SNAPSHOT_TOO_OLD), and commit validation sees each key
+  // as changed. Set under the exclusive latch, before the pages are freed:
+  // a read either finished before or sees the flag.
+  void set_dropped();
+  // Undoes set_dropped() for a commit that failed, once its changes to the
+  // file are discarded. Takes no latch: the failing commit may hold this
+  // table's (prepare_install hands it over), and a read that starts now
+  // finds the pages as they were.
+  void undo_dropped() noexcept;
+
+  // The durable base, or nullptr (for the catalog's DDL, M4-5).
+  TableBase* base() noexcept { return base_.get(); }
 
   struct Row {
     std::string key;
@@ -227,6 +246,7 @@ class VersionedTable {
   mutable SharedLatch latch_;
   std::map<std::string, Chain, std::less<>> rows_;
   std::size_t old_version_bytes_ = 0;  // guarded by latch_
+  std::atomic<bool> dropped_{false};  // set under latch_ (see set_dropped)
   RowidCounter rowids_;
 };
 

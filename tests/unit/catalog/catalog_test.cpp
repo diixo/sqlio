@@ -157,14 +157,21 @@ TEST(CatalogTest, LoadRefusesTwoObjectsWithOneName) {
 }
 
 TEST(CatalogTest, TheBaseTakesBackAnAbandonedCommit) {
-  CatalogBase base({{"oa", "1"}, {"ob", "2"}});
+  auto entry = [](const std::string& name, std::uint64_t id, const std::string& sql) {
+    return encode_entry(CatalogEntry{"table", name, name, 2, sql, id});
+  };
+  const std::string a1 = entry("a", 1, "CREATE TABLE a(x)");
+  const std::string b2 = entry("b", 2, "CREATE TABLE b(x)");
+  const std::string a_changed = entry("a", 1, "CREATE TABLE a(y)");
+  const std::string c3 = entry("c", 3, "CREATE TABLE c(x)");
+  CatalogBase base({{"oa", a1}, {"ob", b2}});
   StagedWrites writes;
-  writes.put("oa", "changed");
+  writes.put("oa", a_changed);
   writes.erase("ob");
-  writes.put("oc", "new");
+  writes.put("oc", c3);
   require_ok(base.begin_commit(), "begin");
   require_ok(base.apply(writes), "apply");
-  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>("changed"));
+  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>(a_changed));
   EXPECT_FALSE(base.get("ob").value().has_value());
   // While applied, the deleted row is skipped and the rest still scanned.
   const auto pending = base.scan(KeyRange::all(), 10).value().rows;
@@ -172,20 +179,20 @@ TEST(CatalogTest, TheBaseTakesBackAnAbandonedCommit) {
   EXPECT_EQ(pending[0].first, "oa");
   EXPECT_EQ(pending[1].first, "oc");
   base.abandon();
-  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>("1"));
-  EXPECT_EQ(base.get("ob").value(), std::optional<std::string>("2"));
+  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>(a1));
+  EXPECT_EQ(base.get("ob").value(), std::optional<std::string>(b2));
   EXPECT_FALSE(base.get("oc").value().has_value());
   // A commit that succeeded stays when the next one begins.
   require_ok(base.begin_commit(), "begin");
   require_ok(base.apply(writes), "apply");
   require_ok(base.begin_commit(), "the next commit");
   base.abandon();
-  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>("changed"));
+  EXPECT_EQ(base.get("oa").value(), std::optional<std::string>(a_changed));
   EXPECT_EQ(base.scan(KeyRange::all(), 10).value().rows.size(), 2u);
 }
 
 TEST(CatalogTest, EntriesRoundTrip) {
-  const CatalogEntry e{"table", "Na'me", "Na'me", 12, "CREATE TABLE \"Na'me\"(a)"};
+  const CatalogEntry e{"table", "Na'me", "Na'me", 12, "CREATE TABLE \"Na'me\"(a)", 7};
   EXPECT_EQ(decode_entry(encode_entry(e)).value(), e);
   EXPECT_EQ(decode_entry("garbage").status().code(), StatusCode::kCorrupt);
 }

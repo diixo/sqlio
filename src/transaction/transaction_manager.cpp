@@ -197,6 +197,8 @@ void Transaction::use_table(const VersionedTable& table) {
   SQLITE_MT_CHECK(it->second == &table, "two tables with the same id in one transaction");
 }
 
+void Transaction::discard_writes(VersionedTable& table) { writes_.erase(&table); }
+
 StagedWrites& Transaction::writes_for(VersionedTable& table) {
   auto it = writes_.find(&table);
   if (it == writes_.end()) it = writes_.emplace(&table, StagedWrites()).first;
@@ -578,8 +580,10 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   // stays in a base.
   // Each durable table's exclusive latch is held from its prepare until all
   // are prepared or abandoned: readers of a table never walk base pages that
-  // an abandon drops. Taken in TableOrder (ascending id); nothing else holds
-  // two table latches, so this cannot deadlock (INV-07).
+  // an abandon drops. Taken in TableOrder (ascending id). The only other
+  // holder of two is the catalog's prepare (id 1, the lowest), which marks a
+  // table it drops under that table's latch: ascending too, so this cannot
+  // deadlock (INV-07).
   std::vector<std::unique_lock<SharedLatch>> held;
   held.reserve(txn.writes_.size());  // before anything is pending
   // Only the bases this commit began are abandoned: one it did not begin

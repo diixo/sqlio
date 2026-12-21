@@ -104,7 +104,16 @@ Result<std::unique_ptr<BtreeTableBase>> BtreeTableBase::open(Pager& pager, const
   return base;
 }
 
+std::unique_ptr<BtreeTableBase> BtreeTableBase::fresh(Pager& pager, const std::string& name, bool autoincrement) {
+  std::unique_ptr<BtreeTableBase> base(new BtreeTableBase(pager, 0));
+  base->name_ = name;
+  base->writable_ = true;
+  base->autoincrement_ = autoincrement;
+  return base;
+}
+
 Result<std::optional<std::string>> BtreeTableBase::get(std::string_view key) {
+  if (root_ == 0) return std::optional<std::string>();  // created, not committed yet
   const Result<std::int64_t> rowid = rowid_of(key);
   if (!rowid.ok()) return rowid.status();
   return btree::find_row(pager_, root_, rowid.value());
@@ -112,6 +121,7 @@ Result<std::optional<std::string>> BtreeTableBase::get(std::string_view key) {
 
 Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t max_rows) {
   Rows result;
+  if (root_ == 0) return result;  // created, not committed yet
   // Range bounds are any byte strings (a scan resumes "after a key" with an
   // end of key + '\0'); the keys are 8-byte encoded row ids, compared as
   // bytes. The first row id to read is the smallest key the start admits.
@@ -181,6 +191,7 @@ Status BtreeTableBase::begin_commit() {
 
 Status BtreeTableBase::apply(const StagedWrites& writes) {
   if (!writable_) return kReadOnlyTable;
+  if (root_ == 0) return Status(StatusCode::kMisuse, "a created table's commit gave it no root page");
   applied_ = true;
   std::int64_t largest = std::numeric_limits<std::int64_t>::min();
   for (const auto& write : writes) {
@@ -207,6 +218,23 @@ void BtreeTableBase::abandon() noexcept {
   pager_.discard();  // only this commit's changes are pending (begin_commit)
   if (applied_) pending_sequence_ = sequence_;
   applied_ = false;
+}
+
+Status delete_sequence_row(Pager& pager, const std::string& name) {
+  const Result<std::vector<SchemaEntry>> schema = read_schema(pager);
+  if (!schema.ok()) return schema.status();
+  for (const SchemaEntry& e : schema.value()) {
+    if (e.type != "table" || !same_name(e.name, "sqlite_sequence")) continue;
+    // Every row of the name, as SQLite's DELETE ... WHERE name=%Q does.
+    for (;;) {
+      const Result<SequenceRow> row = find_sequence(pager, static_cast<PageNumber>(e.root_page), name);
+      if (!row.ok()) return row.status();
+      if (!row.value().rowid.has_value()) return Status::Ok();
+      const Result<bool> deleted = btree::delete_row(pager, static_cast<PageNumber>(e.root_page), *row.value().rowid);
+      if (!deleted.ok()) return deleted.status();
+    }
+  }
+  return Status::Ok();
 }
 
 Result<std::unique_ptr<VersionedTable>> open_durable_table(Pager& pager, const std::string& name) {

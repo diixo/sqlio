@@ -110,6 +110,11 @@ class Transaction {
   // kSnapshotTooOld once the snapshot has expired.
   Status insert(VersionedTable& table, std::string key, std::string value);
 
+  // Forgets this transaction's writes to `table` (DROP TABLE of a table it
+  // wrote, M4-5: the dropped table's pages are freed at commit, so nothing
+  // may be written to them).
+  void discard_writes(VersionedTable& table);
+
   // Inserts with the next implicit row id from the table's counter (keys are
   // encode_rowid(id)); ids already live are skipped. Returns the id.
   Result<std::int64_t> insert_with_new_rowid(VersionedTable& table, std::string value);
