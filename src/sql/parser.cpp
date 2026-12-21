@@ -39,14 +39,16 @@ bool is_m4_function(const std::string& lower) {
 }
 
 // Argument counts SQLite registers for each (sqlite3FindFunction matches
-// them in the constant test; coalesce takes any number).
+// them in the constant test; coalesce, registered with -4, takes 2 or more).
 bool m4_function_takes(const std::string& lower, std::size_t n) {
-  if (lower == "coalesce") return true;
+  if (lower == "coalesce") return n >= 2;
   if (lower == "ifnull" || lower == "nullif") return n == 2;
   if (lower == "substr" || lower == "substring") return n == 2 || n == 3;
   if (lower == "round") return n == 1 || n == 2;
   return n == 1;
 }
+
+bool is_quote(char c) { return c == '"' || c == '\'' || c == '`' || c == '['; }
 
 std::string ascii_lower(std::string s) {
   for (char& c : s) {
@@ -121,7 +123,11 @@ class Parser {
   Parser(std::string_view sql, const ParseLimits& limits)
       : text_(sql.substr(0, sql.find('\0'))), limits_(limits) {
     z_ = reinterpret_cast<const unsigned char*>(text_.c_str());
-    budget_ = static_cast<std::int64_t>(std::min<std::uint64_t>(limits.max_sql_length, INT64_MAX));
+    // The limits stay within what the parser can count: offsets are 32-bit
+    // and the nesting guarantee of parser.h holds up to kMaxNesting.
+    limits_.max_sql_length = std::min<std::uint64_t>(limits_.max_sql_length, kMaxSqlLength);
+    limits_.max_nesting = std::min(limits_.max_nesting, kMaxNesting);
+    budget_ = static_cast<std::int64_t>(limits_.max_sql_length);
   }
 
   ParseResult run() {
@@ -402,19 +408,29 @@ class Parser {
     return make(kind, Tk::kIllegal, operand, kNoExpr, start);
   }
 
-  // sqlite3ExprIsConstant at parse time (exprNodeIsConstant, eCode 1):
-  // names (but "true"/"false", which it makes booleans) and qualified names
-  // are not constant; M4 function calls are when their arguments are.
+  // sqlite3ExprIsConstant at parse time (exprNodeIsConstant, eCode 1),
+  // walking as sqlite3WalkExpr does: a node, then its left side, its right
+  // side and its list, stopping at the first node that is not constant.
+  // Names are not, except unquoted "true" and "false", which the test turns
+  // into booleans (sqlite3ExprIdToTrueFalse) and which stay so; qualified
+  // names are not; a function call is when its arguments are and SQLite
+  // has it with that many arguments (LIKE is like() with 2 or 3).
   bool is_constant(ExprId id) {
+    // A negative entry -(f + 1) checks function f's arity after its arguments.
     std::vector<ExprId> todo{id};
     while (!todo.empty()) {
       const ExprId cur = todo.back();
       todo.pop_back();
+      if (cur < 0) {
+        const Expr& f = node(-(cur + 1));
+        if (!m4_function_takes(ascii_lower(f.text), f.list.size())) return false;
+        continue;
+      }
       Expr& e = node(cur);
       switch (e.kind) {
         case ExprKind::kId: {
           const std::string lower = ascii_lower(e.text);
-          if (lower == "true" || lower == "false") {
+          if (!e.quoted && (lower == "true" || lower == "false")) {
             e.true_false = true;
             continue;
           }
@@ -423,14 +439,15 @@ class Parser {
         case ExprKind::kDot:
           return false;
         case ExprKind::kFunction:
-          if (!m4_function_takes(ascii_lower(e.text), e.list.size())) return false;
-          break;
+          todo.push_back(-(cur + 1));
+          for (auto it = e.list.rbegin(); it != e.list.rend(); ++it) todo.push_back(*it);
+          continue;
         default:
           break;
       }
-      if (e.left != kNoExpr) todo.push_back(e.left);
+      for (auto it = e.list.rbegin(); it != e.list.rend(); ++it) todo.push_back(*it);
       if (e.right != kNoExpr) todo.push_back(e.right);
-      for (const ExprId c : e.list) todo.push_back(c);
+      if (e.left != kNoExpr) todo.push_back(e.left);
     }
     return true;
   }
@@ -626,12 +643,13 @@ class Parser {
       // 0 AND x (1 OR x).
       if (!node(left).has_function) return folded_int(negated ? 1 : 0, start);
       const ExprId b = folded_int(negated ? 1 : 0, start);
+      node(b).folded = false;  // SQLite sets op2 only on the constant that replaces x
       return make(ExprKind::kBinary, negated ? Tk::kOr : Tk::kAnd, b, left, start);
     }
     std::vector<ExprId> list;
     if (!expression_list(&list) || !expect(Tk::kRp)) return kNoExpr;
     ExprId id = kNoExpr;
-    if (list.size() == 1 && !node(list[0]).has_collate && is_constant(list[0])) {
+    if (list.size() == 1 && is_constant(list[0]) && !node(list[0]).has_collate) {
       // One constant: x = +c.
       const ExprId plus = make(ExprKind::kUnary, Tk::kPlus, list[0], kNoExpr, node(list[0]).span.offset);
       id = make(ExprKind::kBinary, Tk::kEq, left, plus, start);
@@ -743,7 +761,10 @@ class Parser {
       const Tk next = peek(1);
       if (next == Tk::kLp) return function_call(start);
       if (next == Tk::kDot) return qualified_name(start);
-      return literal(ExprKind::kId, dequote(token_text()), start);
+      const bool quoted = is_quote(token_text()[0]);
+      const ExprId id = literal(ExprKind::kId, dequote(token_text()), start);
+      if (!failed_) node(id).quoted = quoted;
+      return id;
     }
     syntax_error();
     return kNoExpr;
@@ -828,6 +849,7 @@ class Parser {
   ExprId qualified_name(std::uint32_t start) {
     Expr first;
     first.kind = ExprKind::kId;
+    first.quoted = is_quote(token_text()[0]);
     first.text = dequote(token_text());
     first.span = Span{tok_.offset, tok_.length};
     advance();
@@ -838,6 +860,7 @@ class Parser {
     }
     Expr second;
     second.kind = ExprKind::kId;
+    second.quoted = is_quote(token_text()[0]);
     second.text = dequote(token_text());
     second.span = Span{tok_.offset, tok_.length};
     advance();
@@ -853,6 +876,7 @@ class Parser {
     }
     Expr third;
     third.kind = ExprKind::kId;
+    third.quoted = is_quote(token_text()[0]);
     third.text = dequote(token_text());
     third.span = Span{tok_.offset, tok_.length};
     advance();
@@ -1195,7 +1219,7 @@ class Parser {
           continue;
         }
         case Tk::kConstraint: case Tk::kDefault: case Tk::kNull: case Tk::kNot: case Tk::kUnique:
-        case Tk::kCheck: case Tk::kReferences: case Tk::kCollate: case Tk::kAs:
+        case Tk::kCheck: case Tk::kReferences: case Tk::kCollate: case Tk::kAs: case Tk::kGenerated:
         case Tk::kDeferrable:
           unsupported("column constraints other than PRIMARY KEY are not supported");
           return false;
@@ -1444,7 +1468,10 @@ class Parser {
       sel->columns.push_back(std::move(column));
       return !failed_;
     }
-    if (nm_here() && peek(1) == Tk::kDot && peek(2) == Tk::kStar) {
+    // nm.* (CAST, RAISE and CURRENT_* are keywords where an expression
+    // starts, never names).
+    if (nm_here() && tok_.type != Tk::kCast && tok_.type != Tk::kRaise && tok_.type != Tk::kCtimeKw &&
+        peek(1) == Tk::kDot && peek(2) == Tk::kStar) {
       column.kind = ResultColumn::Kind::kTableStar;
       column.alias = dequote(token_text());
       advance();
@@ -1496,6 +1523,10 @@ class Parser {
       a.value = expr(0);
       if (failed_) return;
       up.assignments.push_back(std::move(a));
+      if (static_cast<std::int64_t>(up.assignments.size()) > limits_.max_columns) {
+        fail(StatusCode::kError, "too many columns in set list", tok_.offset);
+        return;
+      }
     } while (accept(Tk::kComma));
     if (at(Tk::kFrom)) {
       unsupported("UPDATE ... FROM is not supported");

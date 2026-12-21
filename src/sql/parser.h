@@ -19,6 +19,13 @@
 // is 2500 entries of its parser stack, which a recursive-descent parser
 // cannot count, and every text within this limit is well within SQLite's
 // (spec §7, §9).
+//
+// SQLite checks the expression height while parsing (sqlite3PExpr and the
+// like) and again while resolving names; a CAST at the root of an
+// expression is checked only at resolution. It is checked here too, so a
+// text SQLite refuses only once its names resolve is refused already, and
+// where SQLite reports a missing table or column first instead, both
+// refuse the text.
 
 #include "core/status.h"
 #include "sql/ast.h"
@@ -30,11 +37,16 @@
 namespace sqlite_mt {
 namespace sql {
 
+// Ceilings of ParseLimits: larger values are lowered to them.
+inline constexpr std::uint64_t kMaxSqlLength = std::uint64_t{1} << 30;  // core/limits.h's ceiling
+inline constexpr std::int32_t kMaxNesting = 200;
+
 struct ParseLimits {
   std::uint64_t max_sql_length = 16 * 1024 * 1024;  // SQLITE_LIMIT_SQL_LENGTH
   std::int32_t max_expression_depth = 1000;         // SQLITE_LIMIT_EXPR_DEPTH
   std::int32_t max_parameter_number = 32766;        // SQLITE_LIMIT_VARIABLE_NUMBER
   std::int32_t max_function_arguments = 1000;       // SQLITE_LIMIT_FUNCTION_ARG
+  std::int32_t max_columns = 2000;                  // SQLITE_LIMIT_COLUMN (UPDATE's set list)
   std::int32_t max_nesting = 200;                   // sqlite-mt's own (see above)
 };
 

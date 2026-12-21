@@ -63,6 +63,7 @@ struct Expr {
   bool is_false = false;      // SQLite's EP_IsFalse: the integer literal 0
   bool folded = false;        // a constant SQLite put in place of an expression (op2 = 1)
   bool true_false = false;    // kId "true"/"false" that SQLite's constant test made a boolean
+  bool quoted = false;        // kId written in quotes (SQLite's EP_Quoted)
   std::int32_t height = 1;  // SQLite's Expr.nHeight
   ExprId left = kNoExpr;
   ExprId right = kNoExpr;

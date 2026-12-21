@@ -38,7 +38,8 @@ bool is_parse_error(const std::string& m) {
                                              "variable number must be between", "too many SQL variables",
                                              "too many arguments on function",
                                              "all VALUES must have the same number of terms",
-                                             "string or blob too big", "statement too long"};
+                                             "string or blob too big", "statement too long",
+                                             "too many columns in set list"};
   for (const char* p : kParseErrors) {
     if (m.find(p) != std::string::npos) return true;
   }
@@ -53,7 +54,11 @@ bool is_mid_parse_error(const std::string& m) {
                                           "there is already an index named", "reserved for internal use",
                                           "AUTOINCREMENT is only allowed", "has more than one primary key",
                                           "unknown table option", "unknown database",
-                                          "expressions prohibited in PRIMARY KEY", "unsupported use of NULLS"};
+                                          "expressions prohibited in PRIMARY KEY", "unsupported use of NULLS",
+                                          "a JOIN clause is required before",
+                                          "generated columns cannot be part of the PRIMARY KEY",
+                                          "must have at least one non-generated column", "clause should come after",
+                                          "too many terms in compound SELECT"};
   for (const char* p : kMidParse) {
     if (m.find(p) != std::string::npos) return true;
   }
@@ -104,15 +109,22 @@ bool classify(Oracle& oracle, const std::string& text, int* accepted_both = null
     return !ours.status.ok();
   }
   const StatusCode code = ours.status.code();
+  // Our nesting limit is a documented difference. A height error where
+  // SQLite reports a missing name instead: SQLite checks a root CAST's
+  // height only once names resolve, so both refuse the text (parser.h).
+  const std::string our_message = ours.status.message();
   const bool fine = ours.status.ok() || code == StatusCode::kUnsupported ||
-                    (code == StatusCode::kLimitExceeded &&
-                     std::string(ours.status.message()) == "SQL nested too deeply");
+                    (code == StatusCode::kLimitExceeded && our_message == "SQL nested too deeply") ||
+                    (code == StatusCode::kLimitExceeded && our_message == "expression tree is too large" &&
+                     !theirs.message.empty());
   EXPECT_TRUE(fine) << "SQLite accepts (" << (theirs.message.empty() ? "ok" : theirs.message) << "), we say "
                     << code_name(code) << " " << ours.status.message() << " at " << ours.error_offset << ": "
                     << text;
   if (ours.status.ok() && theirs.message.empty()) {
     EXPECT_EQ(ours.has_statement, theirs.prepared) << text;
-    if (ours.has_statement) EXPECT_EQ(ours.tail, theirs.tail) << text;
+    if (ours.has_statement) {
+      EXPECT_EQ(ours.tail, theirs.tail) << text;
+    }
     if (accepted_both != nullptr) ++*accepted_both;
   }
   return fine;
@@ -199,10 +211,14 @@ const char* const kOther[] = {
     "CREATE INDEX i ON t (a)", "CREATE VIEW v AS SELECT 1", "DROP INDEX i", "SAVEPOINT x", "RELEASE x",
     "ROLLBACK TO x", "PRAGMA foo", "EXPLAIN SELECT 1", "VACUUM", "ALTER TABLE t ADD COLUMN z",
     "ATTACH 'x' AS y", "SELECT a FROM t WINDOW w AS (ORDER BY a)", "SELECT abs(a) OVER () FROM t",
-    "SELECT abs(a) FILTER (WHERE 1) FROM t", "SELECT abs(a) OVER w FROM t", "CREATE TABLE x (a PRIMARY KEY ON CONFLICT FAIL)",
+    "SELECT abs(a) FILTER (WHERE 1) FROM t", "SELECT abs(a) OVER w FROM t",
+    "CREATE TABLE x (a VARCHAR(5) GENERATED ALWAYS AS (1))", "CREATE TABLE x (b, a VARCHAR(5) GENERATED ALWAYS AS (1))",
+    "CREATE TABLE x (b, a INTEGER PRIMARY KEY GENERATED ALWAYS AS (1))", "CREATE TABLE x (a INTEGER PRIMARY KEY GENERATED ALWAYS AS (1))",
+    "SELECT 1 IN (\"true\")", "SELECT a IN (coalesce(1)) FROM t", "CREATE TABLE x (a PRIMARY KEY ON CONFLICT FAIL)",
     // SQLite rejects.
     "SELECT", "SELECT 1 +", "SELECT * FROM", "SELECT 1 FROM t WHERE", "SELECT (1", "SELECT 1)", "SELECT a b c",
-    "SELECT cast FROM t", "SELECT raise FROM t", "SELECT 1 left", "SELECT 1 NOT 2", "SELECT 123abc",
+    "SELECT cast FROM t", "SELECT raise FROM t", "SELECT cast.* FROM t", "SELECT raise.* FROM t",
+    "SELECT current_date.* FROM t", "SELECT 1 left", "SELECT 1 NOT 2", "SELECT 123abc",
     "SELECT 1__0", "SELECT 1_", "SELECT ?0", "SELECT ?32767", "SELECT ?99999999999999999999", "SELECT #1",
     "SELECT 'unterminated", "SELECT x'0'", "SELECT a BETWEEN 1 FROM t", "SELECT a BETWEEN 1 OR 2 AND 3",
     "SELECT a LIKE b ESCAPE c ESCAPE d", "SELECT CASE END", "SELECT CASE 1 END", "SELECT CAST(1)",
@@ -231,58 +247,126 @@ class Generator {
  public:
   explicit Generator(std::uint64_t seed) : rng_(seed) {}
 
+  // Every part is drawn in its own statement, so a seed gives the same
+  // texts on every compiler.
   std::string statement() {
     switch (rng_() % 10) {
-      case 0: return "INSERT INTO t " + maybe("(a, b) ") + "VALUES (" + expr(2) + ", " + expr(2) + ")";
-      case 1: return "UPDATE t SET b = " + expr(3) + maybe(" WHERE " + expr(3));
+      case 0: {
+        std::string s = "INSERT INTO t " + maybe("(a, b) ") + "VALUES (";
+        s += expr(2);
+        s += ", ";
+        s += expr(2);
+        return s + ")";
+      }
+      case 1: {
+        std::string s = "UPDATE t SET b = " + expr(3);
+        s += maybe(" WHERE " + expr(3));
+        return s;
+      }
       case 2: return "DELETE FROM t" + maybe(" WHERE " + expr(3));
-      case 3: return "CREATE TABLE " + name() + " (" + name() + " " + type() + maybe(" PRIMARY KEY") + ", " +
-                     name() + " " + type() + ")";
+      case 3: {
+        std::string s = "CREATE TABLE " + name();
+        s += " (" + name();
+        s += " " + type();
+        s += maybe(" PRIMARY KEY");
+        s += ", " + name();
+        s += " " + type();
+        return s + ")";
+      }
       case 4: return pick({"BEGIN", "COMMIT", "ROLLBACK", "END", "BEGIN IMMEDIATE", "DROP TABLE x"});
       default: return select();
     }
   }
 
   std::string select() {
-    std::string s = "SELECT " + maybe("ALL ") + result_column();
+    std::string s = "SELECT " + maybe("ALL ");
+    s += result_column();
     for (int i = static_cast<int>(rng_() % 3); i > 0; --i) s += ", " + result_column();
     if (rng_() % 2) s += " FROM t" + maybe(" AS x");
     if (rng_() % 2) s += " WHERE " + expr(4);
-    if (rng_() % 3 == 0) s += " ORDER BY " + expr(2) + pick({"", " ASC", " DESC", " DESC NULLS FIRST"});
-    if (rng_() % 4 == 0) s += " LIMIT " + expr(1) + pick({"", " OFFSET 1", ", 2"});
+    if (rng_() % 3 == 0) {
+      s += " ORDER BY " + expr(2);
+      s += pick({"", " ASC", " DESC", " DESC NULLS FIRST"});
+    }
+    if (rng_() % 4 == 0) {
+      s += " LIMIT " + expr(1);
+      s += pick({"", " OFFSET 1", ", 2"});
+    }
     return s;
   }
 
   std::string expr(int depth) {
     if (depth <= 0 || rng_() % 4 == 0) return primary();
+    const int d = depth - 1;
+    std::string s;
     switch (rng_() % 16) {
-      case 0: return expr(depth - 1) + " " + binary_op() + " " + expr(depth - 1);
-      case 1: return pick({"-", "+", "~", "NOT "}) + expr(depth - 1);
-      case 2: return "(" + expr(depth - 1) + ")";
-      case 3: return expr(depth - 1) + pick({" IS NULL", " ISNULL", " NOTNULL", " NOT NULL", " IS NOT NULL"});
-      case 4: return expr(depth - 1) + pick({" IS ", " IS NOT ", " IS DISTINCT FROM ", " IS NOT DISTINCT FROM "}) +
-                     expr(depth - 1);
-      case 5: return expr(depth - 1) + pick({" BETWEEN ", " NOT BETWEEN "}) + expr(depth - 1) + " AND " +
-                     expr(depth - 1);
+      case 0:
+        s = expr(d);
+        s += " " + binary_op();
+        s += " " + expr(d);
+        return s;
+      case 1:
+        s = pick({"-", "+", "~", "NOT "});
+        return s + expr(d);
+      case 2: return "(" + expr(d) + ")";
+      case 3:
+        s = expr(d);
+        return s + pick({" IS NULL", " ISNULL", " NOTNULL", " NOT NULL", " IS NOT NULL"});
+      case 4:
+        s = expr(d);
+        s += pick({" IS ", " IS NOT ", " IS DISTINCT FROM ", " IS NOT DISTINCT FROM "});
+        return s + expr(d);
+      case 5:
+        s = expr(d);
+        s += pick({" BETWEEN ", " NOT BETWEEN "});
+        s += expr(d);
+        s += " AND ";
+        return s + expr(d);
       case 6: {
-        std::string s = expr(depth - 1) + pick({" IN (", " NOT IN ("});
+        s = expr(d);
+        s += pick({" IN (", " NOT IN ("});
         const int n = static_cast<int>(rng_() % 3);
-        for (int i = 0; i < n; ++i) s += (i ? ", " : "") + expr(depth - 1);
+        for (int i = 0; i < n; ++i) {
+          if (i > 0) s += ", ";
+          s += expr(d);
+        }
         return s + ")";
       }
-      case 7: return expr(depth - 1) + pick({" LIKE ", " NOT LIKE "}) + expr(depth - 1) +
-                     maybe(" ESCAPE " + expr(depth - 1));
-      case 8: return "CAST(" + expr(depth - 1) + " AS " + type() + ")";
-      case 9: return "CASE " + maybe(expr(depth - 1) + " ") + "WHEN " + expr(depth - 1) + " THEN " +
-                     expr(depth - 1) + maybe(" ELSE " + expr(depth - 1)) + " END";
-      case 10: return pick({"abs(", "length(", "upper(", "typeof("}) + expr(depth - 1) + ")";
-      case 11: return pick({"coalesce(", "ifnull(", "nullif(", "substr("}) + expr(depth - 1) + ", " +
-                      expr(depth - 1) + ")";
-      case 12: return expr(depth - 1) + " COLLATE " + pick({"nocase", "binary", "rtrim", "\"x\""});
-      case 13: return expr(depth - 1) + " AND " + expr(depth - 1);
-      case 14: return expr(depth - 1) + " OR " + expr(depth - 1);
-      default: return expr(depth - 1) + " " + pick({"=", "==", "<>", "!=", "<", "<=", ">", ">="}) + " " +
-                      expr(depth - 1);
+      case 7:
+        s = expr(d);
+        s += pick({" LIKE ", " NOT LIKE "});
+        s += expr(d);
+        return s + maybe(" ESCAPE " + expr(d));
+      case 8:
+        s = "CAST(" + expr(d);
+        return s + " AS " + type() + ")";
+      case 9:
+        s = "CASE " + maybe(expr(d) + " ");
+        s += "WHEN " + expr(d);
+        s += " THEN " + expr(d);
+        s += maybe(" ELSE " + expr(d));
+        return s + " END";
+      case 10:
+        s = pick({"abs(", "length(", "upper(", "typeof("});
+        return s + expr(d) + ")";
+      case 11:
+        s = pick({"coalesce(", "ifnull(", "nullif(", "substr("});
+        s += expr(d);
+        s += ", " + expr(d);
+        return s + ")";
+      case 12:
+        s = expr(d);
+        return s + " COLLATE " + pick({"nocase", "binary", "rtrim", "\"x\""});
+      case 13:
+        s = expr(d);
+        return s + " AND " + expr(d);
+      case 14:
+        s = expr(d);
+        return s + " OR " + expr(d);
+      default:
+        s = expr(d);
+        s += " " + pick({"=", "==", "<>", "!=", "<", "<=", ">", ">="});
+        return s + " " + expr(d);
     }
   }
 
@@ -334,10 +418,15 @@ class Generator {
     return pick({"", "INTEGER", "TEXT", "VARCHAR(10)", "DOUBLE PRECISION", "INT", "NUMERIC(5, 2)", "key", "\"T\""});
   }
   std::string result_column() {
+    std::string s;
     switch (rng_() % 6) {
       case 0: return "*";
-      case 1: return expr(3) + " AS " + name();
-      case 2: return expr(3) + " " + name();
+      case 1:
+        s = expr(3);
+        return s + " AS " + name();
+      case 2:
+        s = expr(3);
+        return s + " " + name();
       default: return expr(3);
     }
   }
@@ -384,6 +473,14 @@ TEST(SqlParserTest, ExpressionHeightIsSqlites) {
     std::string limit = "SELECT 1 LIMIT 1";  // SQLite's TK_LIMIT node adds one
     for (int i = 0; i < n; ++i) limit += "+1";
     classify(oracle, limit);
+    std::string sum = "1";  // a left-deep chain of height n
+    for (int i = 1; i < n; ++i) sum += "+1";
+    for (const std::string& shape :
+         {"SELECT CAST(" + sum + " AS INT) FROM t", "SELECT abs(" + sum + ")", "SELECT CASE WHEN " + sum + " THEN 1 END",
+          "SELECT 1 BETWEEN " + sum + " AND 2", "SELECT 1 IN (2, " + sum + ")", "SELECT 'a' LIKE " + sum,
+          "SELECT " + sum + " COLLATE x", "SELECT -(" + sum + ")"}) {
+      classify(oracle, shape);
+    }
     std::string zeros = "SELECT 0";  // 0 AND ... folds into the constant 0 at every step
     for (int i = 0; i < n; ++i) zeros += " AND a";
     classify(oracle, zeros);
@@ -412,10 +509,18 @@ TEST(SqlParserTest, NestingWithinOurLimitIsWithinSqlites) {
   const ParseResult r = parse_statement(deep, limits);
   EXPECT_EQ(r.status.code(), StatusCode::kLimitExceeded);
   EXPECT_FALSE(oracle.judge(deep).parse_error) << "SQLite takes it: a documented difference";
+  ParseLimits raised;
+  raised.max_nesting = 100000;  // lowered to kMaxNesting, so recursion stays bounded
+  EXPECT_EQ(parse_statement(deep, raised).status.code(), StatusCode::kLimitExceeded);
 }
 
 TEST(SqlParserTest, ParametersAndArgumentsAreLimitedAsSqlite) {
   Oracle oracle;
+  for (const int n : {2000, 2001}) {
+    std::string update = "UPDATE t SET b = 1";
+    for (int i = 1; i < n; ++i) update += ", b = 1";
+    classify(oracle, update);
+  }
   for (const char* text : {"SELECT ?32766", "SELECT ?32767", "SELECT ?0", "SELECT ?1, ?32766, ?"}) {
     classify(oracle, text);
   }
@@ -429,6 +534,22 @@ TEST(SqlParserTest, ParametersAndArgumentsAreLimitedAsSqlite) {
 TEST(SqlParserTest, SqlLengthIsLimitedAsSqlite) {
   ParseLimits limits;
   limits.max_sql_length = 20;
+  sqlite3* db = nullptr;
+  ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+  // SQLite reads its schema through the same limit: load it first.
+  ASSERT_EQ(sqlite3_exec(db, "SELECT 1", nullptr, nullptr, nullptr), SQLITE_OK);
+  sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, 20);
+  for (const char* text : {"SELECT 1234567890123", "SELECT 12345678901234", "SELECT 1; SELECT 1234567890123456789",
+                           "    ;;;; SELECT 123456", "SELECT 1  ;", "SELECT 123456789012;", "/* comment  */ SELECT 1",
+                           "SELECT 1 /* a comment that is long */"}) {
+    sqlite3_stmt* stmt = nullptr;
+    const int rc = sqlite3_prepare_v2(db, text, -1, &stmt, nullptr);
+    sqlite3_finalize(stmt);
+    const ParseResult ours = parse_statement(text, limits);
+    EXPECT_EQ(rc == SQLITE_TOOBIG, ours.status.code() == StatusCode::kLimitExceeded) << text;
+    EXPECT_EQ(rc == SQLITE_OK, ours.status.ok()) << text;
+  }
+  sqlite3_close(db);
   EXPECT_TRUE(parse_statement("SELECT 1234567890123", limits).status.ok());
   EXPECT_EQ(parse_statement("SELECT 12345678901234", limits).status.code(), StatusCode::kLimitExceeded);
   // Only the first statement counts, with what precedes it.
@@ -456,6 +577,14 @@ TEST(SqlParserTest, TreesHaveSqlitesShapes) {
     EXPECT_EQ(root(r).kind, ExprKind::kBinary);
     EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(r.statement.select.columns[1].expr)].kind,
               ExprKind::kBinary);
+  }
+  {
+    // Quoted names are not booleans; coalesce needs 2 arguments to be found.
+    const ParseResult r = parse_statement("SELECT a IN (\"true\"), a IN (coalesce(1)), a IN (coalesce(1, 2)) FROM t");
+    const auto& cols = r.statement.select.columns;
+    EXPECT_EQ(root(r).kind, ExprKind::kIn);
+    EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(cols[1].expr)].kind, ExprKind::kIn);
+    EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(cols[2].expr)].kind, ExprKind::kBinary);
   }
   {
     const ParseResult r = parse_statement("SELECT a IN (b) FROM t");  // not constant

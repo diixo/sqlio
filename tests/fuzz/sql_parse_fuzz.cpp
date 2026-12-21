@@ -42,7 +42,8 @@ const char* const kTokens[] = {
     "window", "INDEXED", "abs", "coalesce", "substr", "count", "t", "u", "a", "b", "x", "\"q\"", "[s]", "'s'",
     "1", "0", "1.5", "1_0", "0x1", "x'00'", "?", "?2", "(", ")", ",", ";", ".", "*", "+", "-", "~", "=", "<>",
     "<", ">=", "||", "&", "<<", "%", "/", "--c\n", "/*c*/", "WITH", "JOIN", "ON", "GROUP", "UNION", "RETURNING",
-    "INTEGER", "TEXT", "VARCHAR", "TEMP", "VIEW", "INDEX", "EXPLAIN", "PRAGMA", "RAISE", "current_time", ":a"};
+    "INTEGER", "TEXT", "VARCHAR", "TEMP", "VIEW", "INDEX", "EXPLAIN", "PRAGMA", "RAISE", "current_time", ":a",
+    "GENERATED", "ALWAYS", "MATCH", "\"true\"", "false", "FROM t", "1e5", "-- x", "IS NOT DISTINCT FROM"};
 constexpr std::size_t kTokenCount = sizeof kTokens / sizeof kTokens[0];
 
 }  // namespace
@@ -81,7 +82,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                                                 "there is already an index named", "reserved for internal use",
                                                 "AUTOINCREMENT is only allowed", "has more than one primary key",
                                                 "unknown table option", "unknown database",
-                                                "expressions prohibited in PRIMARY KEY", "unsupported use of NULLS"})) {
+                                                "expressions prohibited in PRIMARY KEY", "unsupported use of NULLS",
+                                                "a JOIN clause is required before",
+                                                "generated columns cannot be part of the PRIMARY KEY",
+                                                "must have at least one non-generated column",
+                                                "clause should come after", "too many terms in compound SELECT"})) {
     return 0;  // SQLite stopped mid-parse: the rest of the text was never parsed
   }
   const bool sqlite_rejects =
@@ -89,15 +94,18 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
       contains_any(message, {"syntax error", "unrecognized token", "incomplete input", "Expression tree is too large",
                              "Recursion limit", "variable number must be between", "too many SQL variables",
                              "too many arguments on function", "all VALUES must have the same number of terms",
-                             "string or blob too big", "statement too long"});
+                             "string or blob too big", "statement too long", "too many columns in set list"});
   if (sqlite_rejects) {
     if (ours.status.ok()) fail("SQLite rejects, sqlite-mt accepts", sql);
     return 0;
   }
   const sqlite_mt::StatusCode code = ours.status.code();
+  // Our nesting limit is a documented difference; a height error where
+  // SQLite reports a missing name first is a refusal by both (parser.h).
+  const bool limit = code == sqlite_mt::StatusCode::kLimitExceeded;
   const bool fine = ours.status.ok() || code == sqlite_mt::StatusCode::kUnsupported ||
-                    (code == sqlite_mt::StatusCode::kLimitExceeded &&
-                     std::strcmp(ours.status.message(), "SQL nested too deeply") == 0);
+                    (limit && std::strcmp(ours.status.message(), "SQL nested too deeply") == 0) ||
+                    (limit && std::strcmp(ours.status.message(), "expression tree is too large") == 0 && rc != SQLITE_OK);
   if (!fine) fail("SQLite accepts, sqlite-mt rejects", sql);
   if (ours.status.ok() && rc == SQLITE_OK) {
     if (ours.has_statement != prepared) fail("statement or none differs", sql);
