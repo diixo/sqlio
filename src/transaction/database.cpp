@@ -68,6 +68,11 @@ Result<std::unique_ptr<Database>> Database::open(Vfs& vfs, const std::string& pa
     db->catalog_status_ = schema.status();
   }
   if (!db->storage_.pager->is_new()) {
+    // Fixed while the file is open (sqlite-mt holds it exclusively and
+    // changes neither): read now, so statements need not read the header a
+    // commit may be writing.
+    db->text_encoding_ = db->storage_.pager->header().text_encoding;
+    db->schema_format_ = sqlite_format::effective_schema_format(db->storage_.pager->header());
     const Result<sqlite_format::Writability> writability = classify_file(*db->storage_.pager);
     if (writability.ok()) {
       db->writability_ = writability.value();

@@ -54,8 +54,8 @@ struct TableRows {
 Result<TableRows> open_rows(const Context& c, const sql::BindTable& table) {
   TableRows t;
   t.table = &table;
-  if (c.db->pager().header().text_encoding != 1) return kUtf16;
-  t.schema_format = sqlite_format::effective_schema_format(c.db->pager().header());
+  if (c.db->text_encoding() != 1) return kUtf16;
+  t.schema_format = c.db->schema_format();
   if (table.schema_table) return t;
   Result<std::optional<ResolvedTable>> resolved = c.db->resolve_table(*c.txn, table.name);
   if (!resolved.ok()) return resolved.status();

@@ -129,6 +129,12 @@ class Database final : private catalog::CatalogFiles {
   // file writable for sqlite-mt); UNSUPPORTED otherwise.
   Status writable() const { return check_writable(); }
 
+  // The file's text encoding (1 UTF-8, 2 UTF-16le, 3 UTF-16be) and schema
+  // format, as when it was opened (a new file: UTF-8, format 4). They do
+  // not change while it is open; reading them takes no lock.
+  std::uint32_t text_encoding() const noexcept { return text_encoding_; }
+  std::uint32_t schema_format() const noexcept { return schema_format_; }
+
   // A checkpoint, between commits.
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
 
@@ -180,6 +186,8 @@ class Database final : private catalog::CatalogFiles {
   std::vector<VersionedTable*> dropped_now_;
   std::vector<BtreeTableBase*> attached_now_;
   sqlite_format::Writability writability_;
+  std::uint32_t text_encoding_ = 1;
+  std::uint32_t schema_format_ = 4;
   std::unique_ptr<catalog::Catalog> catalog_;
   Status catalog_status_;  // why catalog_ is null
   std::mutex schemas_mutex_;
