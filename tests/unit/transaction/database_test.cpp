@@ -1041,12 +1041,19 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
       ASSERT_EQ(sqlite.query("SELECT count(*) FROM sqlite_schema WHERE name = 't'").at(0).at(0), "1");
       by_sqlite = sqlite_rowids(sqlite);
     }
+    // The database file alone is only a lower bound: a crash in the middle
+    // of a checkpoint leaves it with some pages new and some old, which is
+    // consistent only together with the WAL (SQLite keeps the WAL until the
+    // checkpoint is synced). Then SQLite may find it malformed, and it
+    // counts as holding nothing.
     std::set<long long> without_wal;
-    {
+    try {
       OracleDb sqlite(alone);
       if (sqlite.query("SELECT count(*) FROM sqlite_schema WHERE name = 't'").at(0).at(0) == "1") {
         without_wal = sqlite_rowids(sqlite);
       }
+    } catch (const std::runtime_error&) {
+      without_wal.clear();
     }
     if (by_sqlite.size() > without_wal.size()) ++from_the_wal;
     for (int w = 0; w < kWriters; ++w) {
