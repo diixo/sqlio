@@ -40,3 +40,36 @@ add_test(NAME CApi.ExportsOnlyTheCApi
           "-DHEADER=${PROJECT_SOURCE_DIR}/include/sqlite_mt/sqlite_mt.h"
           -P "${PROJECT_SOURCE_DIR}/cmake/CheckExports.cmake")
 set_tests_properties(CApi.ExportsOnlyTheCApi PROPERTIES TIMEOUT 60)
+
+# The C++ facade (FR-API-02), tested through the shared library only, so it
+# can use nothing but the C API.
+add_executable(sqlite_mt_cxx_facade_test cxx_facade_test.cpp)
+target_link_libraries(sqlite_mt_cxx_facade_test PRIVATE sqlite_mt_shared GTest::gtest_main)
+set_target_properties(sqlite_mt_cxx_facade_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+sqlite_mt_configure_target(sqlite_mt_cxx_facade_test)
+gtest_discover_tests(sqlite_mt_cxx_facade_test
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES TIMEOUT 120)
+
+# The facade as an application sees it: C++20, no SQLITE_MT_BUILDING, all
+# warnings as errors (when the build treats them so).
+add_executable(sqlite_mt_cxx20_consumer cxx20_consumer.cpp)
+target_link_libraries(sqlite_mt_cxx20_consumer PRIVATE sqlite_mt_shared)
+set_target_properties(sqlite_mt_cxx20_consumer PROPERTIES
+  CXX_STANDARD 20
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+if(MSVC)
+  target_compile_options(sqlite_mt_cxx20_consumer PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8)
+  if(SQLITE_MT_WARNINGS_AS_ERRORS)
+    target_compile_options(sqlite_mt_cxx20_consumer PRIVATE /WX)
+  endif()
+else()
+  target_compile_options(sqlite_mt_cxx20_consumer PRIVATE -Wall -Wextra -Wpedantic)
+  if(SQLITE_MT_WARNINGS_AS_ERRORS)
+    target_compile_options(sqlite_mt_cxx20_consumer PRIVATE -Werror)
+  endif()
+endif()
+add_test(NAME CApi.CxxFacadeAsCxx20 COMMAND sqlite_mt_cxx20_consumer)
+set_tests_properties(CApi.CxxFacadeAsCxx20 PROPERTIES TIMEOUT 60)

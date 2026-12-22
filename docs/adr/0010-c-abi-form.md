@@ -53,6 +53,10 @@ Option C.
 - `sqlite_mt_libversion` and `sqlite_mt_libversion_number` give sqlite-mt's own version (`include/sqlite_mt/version.h`); `sqlite_mt_sourceid` its source identifier. The SQLite version the behaviour follows (3.55.0) is documented, not reported as the library's version.
 - Until 1.0 the ABI may change between minor versions; each change is listed in the release notes. Symbols are exported explicitly (visibility hidden by default; `__declspec(dllexport)` on Windows), so internal symbols never leak.
 
+### The C++ facade (M4-10b)
+
+Decided by the project owner on 2026-12-22: `include/sqlite_mt/sqlite_mt.hpp`, namespace `sqlite_mt::cxx` (the engine's own `sqlite_mt::Connection` and `sqlite_mt::Database` are internal). `Connection`, `Statement` and `Transaction` are movable RAII owners of the C handles (a connection opens with extended result codes on and closes with `close_v2`, so statements may outlive it). Failures throw `cxx::Error` (a `std::runtime_error` with `code()` and `extended_code()`); `try_step`, `try_exec` and `try_commit` return the code instead and never throw, for retry loops; destructors never throw. A `Transaction` holds the connection's handle, so the `Connection` object may move; it rolls back at destruction only while it is open. `bind` takes every integer type as an INTEGER (unsigned values above `INT64_MAX` throw `SQLITE_MT_TOOBIG`), `bool` as 0 or 1, floating types as REAL; character types do not bind. Exceptions stay on the C++ side of the ABI. A test target compiles the header as C++20 without the engine's build definitions.
+
 ## Consequences
 
 - The Python driver (M5) can follow CPython's `sqlite3` module for the functions it shares with this ABI; the others CPython uses (user functions, authorizer, progress handler, trace, blob I/O, backup, serialize, `column_decltype`, `complete_statement`) come with the milestones ADR-0008 gives them.
