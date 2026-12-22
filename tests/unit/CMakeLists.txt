@@ -36,6 +36,7 @@ add_executable(sqlite_mt_unit_tests
   api/database_registry_test.cpp
   api/session_test.cpp
   api/sql_concurrency_proof_test.cpp
+  api/subset_test.cpp
   capi/capi_test.cpp
   capi/open_target_test.cpp
   capi/result_codes_test.cpp

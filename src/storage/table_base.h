@@ -9,6 +9,7 @@
 #include "storage/key_range.h"
 #include "storage/staged_writes.h"
 
+#include <cstdint>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -42,6 +43,13 @@ class TableBase {
   // gets its timestamp (so that nothing fails after it). The writes become
   // durable with the commit (M3-12b); until then they are pending.
   virtual Status apply(const StagedWrites& writes) = 0;
+
+  // Before apply: the largest row id the committing transaction's INSERT
+  // statements inserted (INT64_MIN for none; rows moved by UPDATE do not
+  // count, rows inserted and deleted again do), which an AUTOINCREMENT
+  // table's sqlite_sequence takes (sqlite3AutoincrementEnd). Other bases
+  // ignore it.
+  virtual void inserted_up_to(std::int64_t /*rowid*/) noexcept {}
 
   // Drops the commit's pending changes (after it failed before getting its
   // timestamp). Called for every written table of the commit, applied or

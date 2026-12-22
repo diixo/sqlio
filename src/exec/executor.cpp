@@ -711,7 +711,7 @@ Status update_rows(const Context& c, WriteResult* out) {
       c.txn->put(*t.rows, key, std::move(record));
     } else {
       c.txn->erase(*t.rows, key);
-      const Status moved = c.txn->insert_with_rowid(*t.rows, new_rowid, std::move(record));
+      const Status moved = c.txn->insert_with_rowid(*t.rows, new_rowid, std::move(record), /*counts_for_sequence=*/false);
       if (moved.code() == StatusCode::kConstraint) return rowid_conflict(*t.table);
       if (!moved.ok()) return moved;
       if (too_long) return kValueTooBig;

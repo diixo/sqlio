@@ -160,7 +160,7 @@ Open fails, and the file is left untouched, when: the magic is wrong; the page s
 
 ## 13. Row ids
 
-The format has no place for sqlite-mt's per-table rowid counter (requirements §5 item 3). When a table is first used after open, its counter starts at `max(rowid) + 1` (the last cell of the rightmost leaf); for `AUTOINCREMENT` tables at `max(that, sqlite_sequence value) + 1`, and sqlite-mt updates `sqlite_sequence` when it commits such inserts, as SQLite does.
+The format has no place for sqlite-mt's per-table rowid counter (requirements §5 item 3). When a table is first used after open, its counter starts at `max(rowid) + 1` (the last cell of the rightmost leaf); for `AUTOINCREMENT` tables at `max(that, sqlite_sequence value) + 1`, and sqlite-mt updates `sqlite_sequence` when it commits such inserts, as SQLite does (`sqlite3AutoincrementEnd`): to the largest row id the transaction's INSERT statements inserted, if larger, counting a row inserted and deleted again and not a row an UPDATE moved or a statement that failed inserted (M4-13b; before, every row a commit wrote counted). One difference stays (SQL spec §9): SQLite writes a row `(table, 0)` for an AUTOINCREMENT table without one at the end of any INSERT statement into it, also one that inserted no row or only row ids at or below 0; sqlite-mt writes the row only once a row id above 0 is inserted.
 
 ## 14. Verification (summary; the tests belong to M3-3…M3-12)
 

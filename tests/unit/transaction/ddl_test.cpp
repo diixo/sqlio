@@ -182,8 +182,8 @@ TEST(DdlTest, AutoincrementCreatesSqliteSequence) {
     VersionedTable* b = table_in(*db, *txn, "b");
     ASSERT_NE(a, nullptr);
     ASSERT_NE(b, nullptr);
-    txn->put(*a, encode_rowid(7), record("x"));
-    txn->put(*b, encode_rowid(3), record("y"));
+    require_ok(txn->insert_with_rowid(*a, 7, record("x")), "insert a");  // inserts move sqlite_sequence
+    require_ok(txn->insert_with_rowid(*b, 3, record("y")), "insert b");
     require_ok(db->manager().commit(*txn), "commit");
     // The catalog has what the file has: sqlite_sequence, and root pages.
     auto look = db->manager().begin();

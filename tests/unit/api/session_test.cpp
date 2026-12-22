@@ -824,7 +824,11 @@ TEST(SessionTest, TheLastTransactionIsRecordedHoweverItEnds) {
     }
   };
   // An autocommit SELECT on a new database: read-only at snapshot 0, committed.
+  EXPECT_EQ(a.last_transaction().ended, 0u);
   ASSERT_TRUE(run(a, "SELECT 1").ok());
+  EXPECT_EQ(a.last_transaction().ended, 1u);
+  EXPECT_FALSE(run(a, "SELECT * FROM nowhere").ok());
+  EXPECT_EQ(a.last_transaction().ended, 1u) << "a statement that fails to prepare ends no transaction";
   EXPECT_TRUE(a.last_transaction().committed);
   EXPECT_EQ(a.last_transaction().snapshot, kNoTimestamp);
   EXPECT_EQ(a.last_transaction().commit, kNoTimestamp);
@@ -866,7 +870,9 @@ TEST(SessionTest, TheLastTransactionIsRecordedHoweverItEnds) {
   EXPECT_EQ(b.last_transaction().snapshot, created + 2);
   EXPECT_EQ(b.last_transaction().commit, kNoTimestamp);
   // An autocommit statement that fails at run time is not committed.
+  const std::uint64_t ended = a.last_transaction().ended;
   EXPECT_EQ(run(a, "INSERT INTO t VALUES (1, 'dup')").code(), StatusCode::kConstraint);
+  EXPECT_EQ(a.last_transaction().ended, ended + 1);
   EXPECT_FALSE(a.last_transaction().committed);
   EXPECT_EQ(a.last_transaction().snapshot, created + 3);
   // BEGIN IMMEDIATE: an exclusive transaction.
@@ -948,6 +954,139 @@ TEST(SessionTest, BufferedRowsAndBoundValuesAreLimited) {
   EXPECT_EQ(names.prepare("SELECT 'abcdefgh'").status().detail(), StatusDetail::kTooBig);
   EXPECT_EQ(run(v, "SELECT v FROM t WHERE id = 1").detail(), StatusDetail::kTooBig) << "a column of 20 bytes";
   EXPECT_EQ(run(v, "SELECT * FROM t WHERE id = 1").detail(), StatusDetail::kTooBig) << "through *";
+}
+
+// FR-TX-09 at the SQL level (D22): a transaction that used a table, or
+// looked for one that was not there, conflicts with a concurrent DROP or
+// CREATE of it.
+TEST(SessionTest, ATransactionConflictsWithDdlOnTheTablesItUsed) {
+  MemoryVfs vfs;
+  StorageOptions create;
+  create.create = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, "ddl.db", create)).value();
+  const auto run = [](Session& session, const char* sql) {
+    Result<std::unique_ptr<Statement>> st = session.prepare(sql);
+    if (!st.ok()) return st.status();
+    for (;;) {
+      const Result<bool> row = st.value()->step();
+      if (!row.ok()) return row.status();
+      if (!row.value()) return Status::Ok();
+    }
+  };
+  Session a(*db);
+  Session b(*db);
+  ASSERT_TRUE(run(a, "CREATE TABLE t(id INTEGER PRIMARY KEY, v)").ok());
+  ASSERT_TRUE(run(a, "CREATE TABLE u(id INTEGER PRIMARY KEY, v)").ok());
+
+  // A write to t, then t dropped by another connection: COMMIT conflicts.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "INSERT INTO t VALUES (1, 'a')").ok());
+  ASSERT_TRUE(run(b, "DROP TABLE t").ok());
+  EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict);
+  EXPECT_EQ(run(a, "SELECT * FROM t").code(), StatusCode::kError) << "t is gone";
+
+  // A table looked for and not found, then created: COMMIT conflicts.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  EXPECT_EQ(run(a, "SELECT * FROM n").code(), StatusCode::kError) << "no such table";
+  ASSERT_TRUE(run(a, "INSERT INTO u VALUES (1, 'a')").ok());
+  ASSERT_TRUE(run(b, "CREATE TABLE n(x)").ok());
+  EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict);
+
+  // The same with the table named in quotes of every kind.
+  ASSERT_TRUE(run(a, "CREATE TABLE w(x)").ok());
+  for (const char* insert : {"INSERT INTO \"u\" VALUES (10, 'q')", "INSERT INTO [u] VALUES (11, 'q')",
+                             "INSERT INTO `u` VALUES (12, 'q')", "INSERT INTO U VALUES (13, 'q')"}) {
+    ASSERT_TRUE(run(a, "BEGIN").ok());
+    ASSERT_TRUE(run(a, insert).ok()) << insert;
+    ASSERT_TRUE(run(b, "DROP TABLE u").ok());
+    ASSERT_TRUE(run(b, "CREATE TABLE u(id INTEGER PRIMARY KEY, v)").ok());
+    EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict) << insert;
+  }
+  for (const char* select : {"SELECT * FROM \"u\"", "SELECT * FROM [u]", "SELECT * FROM `u`"}) {
+    ASSERT_TRUE(run(a, "BEGIN").ok());
+    ASSERT_TRUE(run(a, select).ok()) << select;
+    ASSERT_TRUE(run(a, "INSERT INTO w VALUES (NULL)").ok());  // a write elsewhere: the read of u is validated
+    ASSERT_TRUE(run(b, "DROP TABLE u").ok());
+    ASSERT_TRUE(run(b, "CREATE TABLE u(id INTEGER PRIMARY KEY, v)").ok());
+    EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict) << select;
+  }
+
+  // DDL on a table the transaction did not use: no conflict.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "INSERT INTO u VALUES (2, 'b')").ok());
+  ASSERT_TRUE(run(b, "DROP TABLE n").ok());
+  EXPECT_TRUE(run(a, "COMMIT").ok());
+
+  // A transaction's own DDL against another's use of the table: the DDL
+  // commits first, the user conflicts.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "UPDATE u SET v = 'c' WHERE id = 2").ok());
+  ASSERT_TRUE(run(b, "BEGIN").ok());
+  ASSERT_TRUE(run(b, "DROP TABLE u").ok());
+  ASSERT_TRUE(run(b, "CREATE TABLE u(id INTEGER PRIMARY KEY, w)").ok());
+  ASSERT_TRUE(run(b, "COMMIT").ok());
+  EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict);
+}
+
+// sqlite_sequence follows the rows INSERT statements inserted, as SQLite's
+// sqlite3AutoincrementEnd: not a row an UPDATE moved, still a row inserted
+// and deleted in its transaction, not the rows of a statement that failed.
+TEST(SessionTest, SqliteSequenceIsWhatSqliteWrites) {
+  const char* const statements[] = {
+      "CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT, v)",
+      "CREATE TABLE b(id INTEGER PRIMARY KEY AUTOINCREMENT, v)",
+      "INSERT INTO a VALUES (5, 'x')",
+      "UPDATE a SET id = 100 WHERE id = 5",
+      "BEGIN",
+      "INSERT INTO a VALUES (9223372036854775807, 'm')",
+      "DELETE FROM a WHERE id = 9223372036854775807",
+      "COMMIT",
+      "INSERT INTO b VALUES (3, 'a')",
+      "INSERT INTO b VALUES (10, 'b'), (3, 'duplicate')",  // fails: 10 does not count
+      "BEGIN",
+      "INSERT INTO b VALUES (20, 'b'), (3, 'duplicate')",  // fails within a transaction: 20 does not count
+      "INSERT INTO b VALUES (4, 'c')",
+      "COMMIT",
+      "CREATE TABLE c(id INTEGER PRIMARY KEY AUTOINCREMENT, v)",
+      "INSERT INTO c VALUES (5, 'x')",
+      "UPDATE c SET id = 100 WHERE id = 5",  // a moved row does not count
+  };
+  TempDir dir;
+  const std::string theirs = dir.file("theirs.db");
+  const std::string ours = dir.file("ours.db");
+  {
+    test_support::OracleDb db(theirs);
+    for (const char* sql : statements) {
+      try {
+        db.exec(sql);
+      } catch (const std::runtime_error&) {
+        // the duplicate fails here too
+      }
+    }
+  }
+  {
+    OsVfs vfs;
+    StorageOptions create;
+    create.create = true;
+    std::unique_ptr<Database> db = std::move(Database::open(vfs, ours, create)).value();
+    Session session(*db);
+    for (const char* sql : statements) {
+      Result<std::unique_ptr<Statement>> st = session.prepare(sql);
+      if (!st.ok()) continue;
+      while (true) {
+        const Result<bool> row = st.value()->step();
+        if (!row.ok() || !row.value()) break;
+      }
+    }
+  }
+  const auto sequence = [](const std::string& path) {
+    test_support::OracleDb db(path);
+    std::string out;
+    for (const auto& row : db.query("SELECT name, seq FROM sqlite_sequence ORDER BY name")) out += row[0] + "=" + row[1] + " ";
+    return out;
+  };
+  EXPECT_EQ(sequence(ours), sequence(theirs));
+  EXPECT_EQ(sequence(theirs), "a=9223372036854775807 b=4 c=5 ");
 }
 
 }  // namespace

@@ -137,7 +137,17 @@ class Transaction {
   Result<std::int64_t> insert_with_new_rowid(VersionedTable& table, std::string value);
 
   // Inserts with an explicit row id; the counter moves past it.
-  Status insert_with_rowid(VersionedTable& table, std::int64_t rowid, std::string value);
+  // `counts_for_sequence` false for a row an UPDATE moves (see below).
+  Status insert_with_rowid(VersionedTable& table, std::int64_t rowid, std::string value,
+                           bool counts_for_sequence = true);
+
+  // The largest row id each table had inserted by insert_with_new_rowid and
+  // insert_with_rowid (the rows an INSERT inserts; not a row an UPDATE
+  // moves, nor a raw key from insert()): at commit it goes to the table's
+  // base (TableBase::inserted_up_to, for sqlite_sequence). Within a
+  // statement a row counts once the statement ends; rollback_statement
+  // drops it.
+  std::int64_t largest_inserted_rowid(VersionedTable* table) const noexcept;
 
   // One batch of a range scan at the snapshot, with this transaction's own
   // writes in the batch's covered part laid over it (FR-TX-07): own inserts
@@ -215,6 +225,10 @@ class Transaction {
   std::map<VersionedTable*, StagedWrites, TableOrder> writes_;
   // Keys written by insert() (and not deleted since), per table.
   std::map<VersionedTable*, std::set<std::string, std::less<>>, TableOrder> inserts_;
+  void note_inserted_rowid(VersionedTable& table, std::int64_t rowid);
+  // largest_inserted_rowid: per table, of ended statements and of the running one.
+  std::map<VersionedTable*, std::int64_t, TableOrder> inserted_rowids_;
+  std::map<VersionedTable*, std::int64_t, TableOrder> statement_inserted_rowids_;
   // While a statement runs: what each of its writes replaced, oldest first.
   struct Undo {
     VersionedTable* table;

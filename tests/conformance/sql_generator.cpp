@@ -79,7 +79,20 @@ std::string SqlGenerator::key_name(const Table& t) {
   return chance(80) ? std::string("id") : std::string("rowid");
 }
 
-std::string SqlGenerator::literal() { return pick(kLiterals); }
+std::string SqlGenerator::literal() {
+  if (chance(3)) return pick({"0x1F", "0x7FFFFFFFFFFFFFFF", "-0x10", "0xFFFFFFFFFFFFFFFF"});  // hexadecimal
+  return pick(kLiterals);
+}
+
+// A table name as written: bare, or in any of SQL's quotes.
+std::string SqlGenerator::quoted(const std::string& name) {
+  switch (below(8)) {
+    case 0: return "\"" + name + "\"";
+    case 1: return "[" + name + "]";
+    case 2: return "`" + name + "`";
+    default: return name;
+  }
+}
 
 // A rowid that is never NULL: mostly small integers (so that rows collide),
 // sometimes text or a real that converts, or one that does not.
@@ -249,7 +262,7 @@ std::string SqlGenerator::select() {
     }
   }
   if (t != nullptr) {
-    s += " FROM " + t->name;
+    s += " FROM " + quoted(t->name);
     if (chance(70)) s += " WHERE " + condition(t, 3);
   }
   if (chance(t != nullptr ? 50 : 15)) s += order_by(t, results, aliases);
@@ -288,6 +301,10 @@ std::string SqlGenerator::order_by(const Table* t, unsigned results, const std::
   }
   if (t != nullptr && chance(60)) s += ", " + key_name(*t);
   if (chance(35)) {
+    if (chance(20)) {  // LIMIT offset, count
+      s += " LIMIT " + pick({"0", "1", "2", "-3"});
+      return s + ", " + pick({"0", "1", "3", "-1"});
+    }
     s += " LIMIT " + pick({"0", "1", "3", "-1", "'2'", "2.0", "NULL", "'x'", "(1 + 1)", "9223372036854775807"});
     if (chance(50)) s += " OFFSET " + pick({"0", "1", "2", "-3", "'1'", "9223372036854775807"});
   }
@@ -296,7 +313,12 @@ std::string SqlGenerator::order_by(const Table* t, unsigned results, const std::
 
 std::string SqlGenerator::insert() {
   const Table& t = table();
-  std::string s = "INSERT INTO " + t.name + "(" + key_name(t);
+  // Always with a column list naming the key: the generator's model of a
+  // table can be ahead of the table (DDL it wrote that then rolled back),
+  // and an INSERT without one could then leave a rowid to allocate, which
+  // the engines do differently by design (spec §9).
+  std::string s = "INSERT INTO " + quoted(t.name);  // each draw in a statement of its own
+  s += "(" + key_name(t);
   for (const std::string& c : t.columns) s += ", " + c;
   s += ")";
   if (tables_.size() > 1 && chance(15)) {
@@ -353,7 +375,9 @@ std::string SqlGenerator::ddl() {
   Table& t = tables_[below(static_cast<unsigned>(tables_.size()))];
   if (chance(50)) return "CREATE TABLE IF NOT EXISTS " + t.name + "(x)";
   // Both engines drop it; the next statement re-creates it.
-  return "DROP TABLE " + t.name + ";" + create(t);
+  // Each draw in a statement of its own (operands of + are unsequenced).
+  const std::string drop = chance(30) ? "DROP TABLE IF EXISTS " : "DROP TABLE ";
+  return drop + t.name + ";" + create(t);
 }
 
 std::string SqlGenerator::dml() {
@@ -370,7 +394,10 @@ std::string SqlGenerator::statement() {
   if (roll < 42) return update();
   if (roll < 50) return remove();
   if (roll < 88) return select();
-  if (roll < 96) return pick({"BEGIN", "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK", "COMMIT", "ROLLBACK"});
+  if (roll < 96) {
+    return pick({"BEGIN", "BEGIN IMMEDIATE", "BEGIN DEFERRED", "BEGIN EXCLUSIVE", "COMMIT", "END", "ROLLBACK",
+                 "COMMIT", "ROLLBACK", "END TRANSACTION"});
+  }
   return ddl();
 }
 

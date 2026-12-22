@@ -7,10 +7,11 @@
 // std::mt19937_64 and its raw output are used).
 //
 // It writes CREATE TABLE (with and without an INTEGER PRIMARY KEY, columns
-// of assorted declared types), INSERT (several rows, INSERT ... SELECT),
-// UPDATE (moving rows by their key too), DELETE, SELECT (expressions,
-// WHERE, ORDER BY, LIMIT and OFFSET, sqlite_schema), BEGIN, COMMIT,
-// ROLLBACK and DROP TABLE. Expressions use every operator and function of
+// of assorted declared types), INSERT (several rows, INSERT ... SELECT), UPDATE (moving rows by their key too), DELETE,
+// SELECT (expressions, WHERE, ORDER BY, LIMIT and OFFSET in both forms,
+// sqlite_schema, table names in any quotes), BEGIN [DEFERRED | IMMEDIATE |
+// EXCLUSIVE], COMMIT, END, ROLLBACK and DROP TABLE [IF EXISTS]. Literals
+// include hexadecimal integers. Expressions use every operator and function of
 // the subset with values chosen to reach the edges: integer overflow,
 // NULLs, text that looks like numbers, blobs, collations.
 //
@@ -37,6 +38,9 @@ class SqlGenerator {
   // One random SELECT, INSERT, UPDATE or DELETE (the statements of a
   // transaction in a SQL history, M4-12), in statement()'s proportions.
   std::string dml();
+  // DROP and CREATE of one of the tables (two statements in one text), or
+  // CREATE TABLE IF NOT EXISTS: the DDL statement() gives.
+  std::string ddl();
 
  private:
   struct Table {
@@ -53,6 +57,7 @@ class SqlGenerator {
   const Table& table();
   std::string key_name(const Table& t);
   std::string literal();
+  std::string quoted(const std::string& name);
   std::string key_value();
   std::string column(const Table* t);
   std::string expression(const Table* t, int depth);
@@ -62,7 +67,6 @@ class SqlGenerator {
   std::string insert();
   std::string update();
   std::string remove();
-  std::string ddl();
 
   std::mt19937_64 rng_;
   std::vector<Table> tables_;

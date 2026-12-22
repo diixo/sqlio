@@ -12,6 +12,7 @@
 #include "storage/versioned_table.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -47,6 +48,7 @@ class BtreeTableBase final : public TableBase {
   // Pager (M3-12a: the caller makes each commit durable first; from M3-12b
   // every commit is written to the WAL at once).
   Status begin_commit() override;
+  void inserted_up_to(std::int64_t rowid) noexcept override { commit_inserted_ = rowid; }
   Result<Rows> scan(const KeyRange& range, std::size_t max_rows) override;
   // Puts insert or replace the row (the value must be a record: MISUSE
   // otherwise), deletes remove it; an AUTOINCREMENT table's sqlite_sequence
@@ -71,6 +73,7 @@ class BtreeTableBase final : public TableBase {
   PageNumber sequence_root_ = 0;
   std::int64_t sequence_ = 0;          // sqlite_sequence value (committed)
   std::int64_t pending_sequence_ = 0;  // as applied, until abandon()
+  std::int64_t commit_inserted_ = std::numeric_limits<std::int64_t>::min();  // inserted_up_to, this commit
   bool applied_ = false;               // apply() ran in the current commit
   std::int64_t counter_floor_ = 0;
 };

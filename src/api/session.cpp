@@ -168,6 +168,7 @@ void Session::record(const Transaction& txn) noexcept {
   last_transaction_.commit = txn.commit_timestamp();
   last_transaction_.serialized = txn.serialization_timestamp();
   last_transaction_.committed = txn.committed();  // a snapshot (and so serialized) can be 0
+  ++last_transaction_.ended;
 }
 
 // sqlite3VdbeHalt: a statement's changes, 0 when it failed; the rowid of

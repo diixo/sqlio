@@ -341,6 +341,9 @@ TEST(ExecutorTest, SelectsGiveSqlitesRows) {
       "SELECT coalesce(a, b, 'none'), ifnull(c, 0), nullif(e, 'abc') FROM t", "SELECT * FROM t WHERE e LIKE 'a%'",
       "SELECT CASE a WHEN 1 THEN 'one' WHEN 'abc' THEN 'abc' ELSE 'other' END FROM t",
       "SELECT CASE WHEN a > 1 THEN 1 END, a IS NULL, a IS TRUE, b IS NOT FALSE FROM t",
+      // IS [NOT] DISTINCT FROM, the substring alias (from the Gate M4 audit).
+      "SELECT a IS DISTINCT FROM b, a IS NOT DISTINCT FROM b, NULL IS DISTINCT FROM a FROM t",
+      "SELECT id FROM t WHERE e IS NOT DISTINCT FROM 'abc'", "SELECT substring(e, 2), substring(e, -2, 1) FROM t",
       "SELECT * FROM t ORDER BY a, id", "SELECT * FROM t ORDER BY a DESC, id", "SELECT * FROM t ORDER BY e, id",
       "SELECT * FROM t ORDER BY f DESC, id", "SELECT * FROM t ORDER BY b COLLATE nocase, id",
       "SELECT * FROM t ORDER BY a NULLS LAST, id", "SELECT * FROM t ORDER BY a DESC NULLS FIRST, id",

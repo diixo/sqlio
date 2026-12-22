@@ -189,6 +189,9 @@ class VersionedTable {
   // inside pages an abandon drops (an in-memory table leaves it empty).
   Status prepare_install(const StagedWrites& writes, std::unique_lock<SharedLatch>* keep_latch = nullptr);
   Status begin_commit();  // TableBase::begin_commit; OK without a base
+  void inserted_up_to(std::int64_t rowid) noexcept {  // TableBase::inserted_up_to
+    if (base_ != nullptr) base_->inserted_up_to(rowid);
+  }
   void abandon_base() noexcept;
   bool durable() const noexcept { return base_ != nullptr; }
   void install_prepared(StagedWrites&& writes, Timestamp cts) noexcept;

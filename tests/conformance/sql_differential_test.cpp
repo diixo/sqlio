@@ -6,6 +6,9 @@
 
 #include "conformance/sql_differential.h"
 #include "conformance/sql_generator.h"
+#include "support/sqlite_oracle.h"
+
+#include <sqlite3.h>
 
 #include <gtest/gtest.h>
 
@@ -13,6 +16,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,7 +27,7 @@ namespace {
 using Verdict = SqlDifferential::Verdict;
 
 // SqlGeneratorTest.WorkloadsAreTheSameOnEveryPlatform's digest.
-constexpr std::uint64_t kWorkloadDigest = 3177538608484480484ULL;
+constexpr std::uint64_t kWorkloadDigest = 6247996985877343111ULL;
 
 std::uint64_t env_number(const char* name, std::uint64_t fallback) {
   std::string text;
@@ -67,6 +71,15 @@ TEST(SqlDifferentialTest, OutcomesAreComparedAndClassified) {
   const SqlDifferential::Result rowids = d.run("SELECT rowid, x FROM a ORDER BY rowid");
   EXPECT_EQ(rowids.verdict, Verdict::kDifferent);
   EXPECT_NE(rowids.detail.find("rows"), std::string::npos) << rowids.detail;
+  // The same primary code with another extended code is a difference.
+  SqlOutcome rowid_conflict;
+  rowid_conflict.code = 19;
+  rowid_conflict.extended = 2579;  // SQLITE_CONSTRAINT_ROWID
+  SqlOutcome key_conflict = rowid_conflict;
+  key_conflict.extended = 1555;  // SQLITE_CONSTRAINT_PRIMARYKEY
+  const SqlDifferential::Result codes = compare_outcomes("INSERT INTO a VALUES (1, 1)", rowid_conflict, key_conflict, true);
+  EXPECT_EQ(codes.verdict, Verdict::kDifferent);
+  EXPECT_NE(codes.detail.find("extended"), std::string::npos) << codes.detail;
 }
 
 // The generator gives the same statements everywhere (std::mt19937_64's
@@ -122,6 +135,47 @@ TEST(SqlGeneratorTest, RandomWorkloadsMatchSqlite) {
   std::cout << "\n";
   EXPECT_GT(verdicts["same"], static_cast<int>(seeds) * kStatements / 3) << "most statements run on both";
   EXPECT_GT(verdicts["both-failed"], 0);
+}
+
+// FR-FMT-02 through SQL: the file a generated workload leaves (DDL,
+// AUTOINCREMENT, INSERT, UPDATE, DELETE, transactions) passes SQLite's
+// integrity_check and holds what SQLite's own run of the workload holds:
+// the same sqlite_schema (root pages aside) and the same rows.
+TEST(SqlGeneratorTest, FilesWrittenThroughSqlAreSqlites) {
+  constexpr int kStatements = 400;
+  int tables = 0;
+  for (std::uint64_t seed = 1; seed <= 12; ++seed) {
+    test_support::TempDir dir;
+    SqlDifferential d(dir.path().string());
+    SqlGenerator gen(seed);
+    std::vector<std::string> texts = gen.schema();
+    for (int i = 0; i < kStatements; ++i) texts.push_back(gen.statement());
+    for (const std::string& text : texts) {
+      for (const std::string& statement : split_statements(text)) (void)d.run(statement);
+    }
+    (void)d.run("ROLLBACK");  // a transaction the workload left open ends alike on both
+    d.close_sqlite_mt();
+    sqlite3* ours = nullptr;
+    const int opened = sqlite3_open_v2(dir.file("sqlite_mt.db").c_str(), &ours, SQLITE_OPEN_READONLY, nullptr);
+    const std::unique_ptr<sqlite3, int (*)(sqlite3*)> close_ours(ours, sqlite3_close);  // also when an ASSERT returns
+    ASSERT_EQ(opened, SQLITE_OK);
+    const SqlOutcome check = run_on(ours, "PRAGMA integrity_check");
+    ASSERT_EQ(check.rows.size(), 1u) << "seed " << seed;
+    EXPECT_EQ(show_value(check.rows[0][0]), "'ok'") << "seed " << seed;
+    std::vector<std::string> queries = {"SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name"};
+    for (const auto& row : run_on(d.sqlite(), "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").rows) {
+      queries.push_back("SELECT rowid, * FROM \"" + row[0].bytes + "\" ORDER BY rowid");
+      ++tables;
+    }
+    for (const std::string& q : queries) {
+      const SqlOutcome theirs = run_on(d.sqlite(), q);
+      const SqlOutcome file = run_on(ours, q);
+      EXPECT_EQ(file.code, theirs.code) << "seed " << seed << ": " << q << ": " << file.message;
+      EXPECT_EQ(show_rows(file.rows), show_rows(theirs.rows)) << "seed " << seed << ": " << q;
+    }
+  }
+  std::cout << "[ sql files ] 12 workloads, " << tables << " tables read back by SQLite\n";
+  EXPECT_GT(tables, 12);
 }
 
 }  // namespace

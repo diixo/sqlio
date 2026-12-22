@@ -3,6 +3,7 @@
 #include "capi/result_codes.h"
 #include "sql/lexer.h"
 #include "sql/parser.h"
+#include "vfs/os_vfs.h"
 
 #include <sqlite3.h>
 
@@ -99,6 +100,23 @@ SqlDifferential::SqlDifferential() {
   session_ = std::make_unique<api::Session>(*db_);
 }
 
+SqlDifferential::SqlDifferential(const std::string& directory) {
+  const std::string theirs = directory + "/sqlite.db";
+  if (sqlite3_open(theirs.c_str(), &sqlite_) != SQLITE_OK) throw std::runtime_error("sqlite3_open failed");
+  vfs_ = std::make_unique<OsVfs>();
+  StorageOptions create;
+  create.create = true;
+  sqlite_mt::Result<std::unique_ptr<Database>> opened = Database::open(*vfs_, directory + "/sqlite_mt.db", create);
+  if (!opened.ok()) throw std::runtime_error("Database::open failed: " + opened.status().to_string());
+  db_ = std::move(opened).value();
+  session_ = std::make_unique<api::Session>(*db_);
+}
+
+void SqlDifferential::close_sqlite_mt() {
+  session_.reset();
+  db_.reset();
+}
+
 SqlDifferential::~SqlDifferential() {
   session_.reset();
   db_.reset();
@@ -125,6 +143,7 @@ SqlOutcome run_on(sqlite3* db, const std::string& statement) {
   }
   if (rc != SQLITE_OK) {  // the rows before the error stay: an application saw them
     o.code = sqlite3_errcode(sqlite_) & 0xff;
+    o.extended = sqlite3_extended_errcode(sqlite_);
     o.message = sqlite3_errmsg(sqlite_);
   }
   sqlite3_finalize(stmt);
@@ -139,6 +158,7 @@ SqlOutcome run_on(api::Session& session, const std::string& statement) {
   SqlOutcome o;
   const auto fail = [&o](const Status& s) {
     o.code = capi::extended_code(s) & 0xff;
+    o.extended = capi::extended_code(s);
     o.unsupported = s.code() == StatusCode::kUnsupported && s.detail() != StatusDetail::kReadOnly;
     o.message = s.to_string();
   };
@@ -147,7 +167,7 @@ SqlOutcome run_on(api::Session& session, const std::string& statement) {
     fail(prepared.status());
   } else if (prepared.value() != nullptr) {
     api::Statement& st = *prepared.value();
-    for (int c = 0; c < st.column_count(); ++c) o.columns.push_back(st.column_name(c));
+    for (int c = 0; c < st.column_count(); ++c) o.prepared_columns.push_back(st.column_name(c));
     for (;;) {
       const sqlite_mt::Result<bool> row = st.step();
       if (!row.ok()) {
@@ -159,6 +179,9 @@ SqlOutcome run_on(api::Session& session, const std::string& statement) {
       for (int c = 0; c < st.column_count(); ++c) values.push_back(st.column(c));
       o.rows.push_back(std::move(values));
     }
+    // The names after it ran: each run binds again, and another connection's
+    // DDL between prepare and step changes them, as SQLite's re-prepare does.
+    for (int c = 0; c < st.column_count(); ++c) o.columns.push_back(st.column_name(c));
   }
   o.changes = session_->changes();
   o.total_changes = session_->total_changes();
@@ -169,7 +192,15 @@ SqlOutcome run_on(api::Session& session, const std::string& statement) {
 SqlDifferential::Result SqlDifferential::run(const std::string& statement) {
   SqlOutcome sqlite = run_sqlite(statement);
   SqlOutcome sqlite_mt = run_sqlite_mt(statement);
-  return compare_outcomes(statement, std::move(sqlite), std::move(sqlite_mt), true);
+  // One connection, no DDL between prepare and step: the names an
+  // application reads after prepare are those it reads after the run.
+  const bool names_changed = sqlite_mt.code == 0 && sqlite_mt.prepared_columns != sqlite_mt.columns;
+  Result r = compare_outcomes(statement, std::move(sqlite), std::move(sqlite_mt), true);
+  if (names_changed && r.verdict == Verdict::kSame) {
+    r.verdict = Verdict::kDifferent;
+    r.detail = "column names after prepare differ from those after the run";
+  }
+  return r;
 }
 
 SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcome sqlite, SqlOutcome sqlite_mt,
@@ -193,6 +224,10 @@ SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcom
   if (o.code != t.code) {
     return differ("result code " + std::to_string(o.code) + " (" + o.message + ") where SQLite gives " +
                   std::to_string(t.code) + " (" + t.message + ")");
+  }
+  if (o.extended != t.extended) {
+    return differ("extended result code " + std::to_string(o.extended) + " (" + o.message + ") where SQLite gives " +
+                  std::to_string(t.extended) + " (" + t.message + ")");
   }
   if (o.autocommit != t.autocommit) return differ("autocommit differs");
   if (total_changes && o.total_changes != t.total_changes) {

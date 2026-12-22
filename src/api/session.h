@@ -103,6 +103,7 @@ struct TransactionRecord {
   Timestamp commit = kNoTimestamp;      // kNoTimestamp: read-only or not committed
   Timestamp serialized = kNoTimestamp;  // meaningful only if committed (0 is an empty database's snapshot)
   bool committed = false;
+  std::uint64_t ended = 0;  // how many transactions the session has ended (a statement that failed to prepare ends none)
 };
 
 class Session {

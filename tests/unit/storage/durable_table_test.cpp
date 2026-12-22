@@ -546,18 +546,19 @@ TEST(DurableTableTest, SqliteSequenceNeverGoesDown) {
   std::unique_ptr<VersionedTable> v = open_durable_table(*f.storage.pager, "v").value();  // after s
   {
     auto w = f.manager.begin();
-    w->put(*s, key(100), record("hundred"));
+    ASSERT_TRUE(w->insert_with_rowid(*s, 100, record("hundred")).ok());  // inserts move sqlite_sequence
     f.commit(*w);
   }
   for (VersionedTable* failing : {f.t.get(), v.get()}) {
     auto w = f.manager.begin();
     w->put(*failing, key(5), "not a record");
-    w->put(*s, key(120), record("never"));
+    ASSERT_TRUE(w->insert_with_rowid(*s, 120, record("never")).ok());
     EXPECT_EQ(f.manager.commit(*w).code(), StatusCode::kMisuse);
   }
   {
     auto w = f.manager.begin();
-    w->put(*s, key(50), record("fifty"));
+    ASSERT_TRUE(w->insert_with_rowid(*s, 50, record("fifty")).ok());
+    w->put(*s, key(300), record("put, as an UPDATE writes"));  // not an insert: no sqlite_sequence
     f.commit(*w);
   }
   OracleDb db(f.sqlite_copy());

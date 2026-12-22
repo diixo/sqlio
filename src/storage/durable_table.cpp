@@ -186,6 +186,7 @@ Status BtreeTableBase::begin_commit() {
   if (pager_.has_changes()) return kPendingCommit;
   sequence_ = pending_sequence_;  // the previous commit's value is committed now
   applied_ = false;
+  commit_inserted_ = std::numeric_limits<std::int64_t>::min();
   return Status::Ok();
 }
 
@@ -193,23 +194,23 @@ Status BtreeTableBase::apply(const StagedWrites& writes) {
   if (!writable_) return kReadOnlyTable;
   if (root_ == 0) return Status(StatusCode::kMisuse, "a created table's commit gave it no root page");
   applied_ = true;
-  std::int64_t largest = std::numeric_limits<std::int64_t>::min();
   for (const auto& write : writes) {
     const Result<std::int64_t> rowid = rowid_of(write.first);
     if (!rowid.ok()) return rowid.status();
     if (write.second.has_value()) {
       const Status inserted = btree::insert_row(pager_, root_, rowid.value(), view(*write.second));
       if (!inserted.ok()) return inserted;
-      largest = std::max(largest, rowid.value());
     } else {
       const Result<bool> deleted = btree::delete_row(pager_, root_, rowid.value());
       if (!deleted.ok()) return deleted.status();
     }
   }
-  if (autoincrement_ && largest > pending_sequence_) {
-    const Status written = write_sequence(largest);
+  // sqlite_sequence follows the rows INSERT statements inserted, not every
+  // row written (an UPDATE moving a row past it leaves it, as in SQLite).
+  if (autoincrement_ && commit_inserted_ > pending_sequence_) {
+    const Status written = write_sequence(commit_inserted_);
     if (!written.ok()) return written;
-    pending_sequence_ = largest;
+    pending_sequence_ = commit_inserted_;
   }
   return Status::Ok();
 }

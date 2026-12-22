@@ -4,6 +4,7 @@
 #include "core/test_points.h"
 
 #include <algorithm>
+#include <limits>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -211,6 +212,27 @@ void Transaction::begin_statement() {
 void Transaction::end_statement() noexcept {
   undo_.clear();
   in_statement_ = false;
+  // Every table here already has its entry (note_inserted_rowid): no allocation.
+  for (const auto& noted : statement_inserted_rowids_) {
+    std::int64_t& largest = inserted_rowids_.find(noted.first)->second;
+    largest = std::max(largest, noted.second);
+  }
+  statement_inserted_rowids_.clear();
+}
+
+void Transaction::note_inserted_rowid(VersionedTable& table, std::int64_t rowid) {
+  auto& ended = inserted_rowids_.emplace(&table, std::numeric_limits<std::int64_t>::min()).first->second;
+  if (!in_statement_) {
+    ended = std::max(ended, rowid);
+    return;
+  }
+  auto& running = statement_inserted_rowids_.emplace(&table, std::numeric_limits<std::int64_t>::min()).first->second;
+  running = std::max(running, rowid);
+}
+
+std::int64_t Transaction::largest_inserted_rowid(VersionedTable* table) const noexcept {
+  const auto it = inserted_rowids_.find(table);
+  return it == inserted_rowids_.end() ? std::numeric_limits<std::int64_t>::min() : it->second;
 }
 
 void Transaction::remember(VersionedTable& table, const std::string& key) {
@@ -227,6 +249,7 @@ void Transaction::remember(VersionedTable& table, const std::string& key) {
 
 void Transaction::rollback_statement() {
   SQLITE_MT_CHECK(in_statement_, "no statement to roll back");
+  statement_inserted_rowids_.clear();
   try {
     undo_statement();
   } catch (...) {
@@ -413,18 +436,23 @@ Result<std::int64_t> Transaction::insert_with_new_rowid(VersionedTable& table, s
     // A skipped id was never shown to the caller: no read to record.
     const Status status = insert_key(table, encode_rowid(rowid.value()), value,
                                      /*record_existing=*/false);
-    if (status.ok()) return rowid.value();
+    if (status.ok()) {
+      note_inserted_rowid(table, rowid.value());
+      return rowid.value();
+    }
     if (status.code() != StatusCode::kConstraint) return status;
     // The id is already live (written with an explicit id or a raw key):
     // skip it and take the next one.
   }
 }
 
-Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid,
-                                      std::string value) {
+Status Transaction::insert_with_rowid(VersionedTable& table, std::int64_t rowid, std::string value,
+                                      bool counts_for_sequence) {
   check_active();
   table.rowids().advance_past(rowid);  // before the check, so implicit ids move on
-  return insert(table, encode_rowid(rowid), std::move(value));
+  const Status status = insert(table, encode_rowid(rowid), std::move(value));
+  if (status.ok() && counts_for_sequence) note_inserted_rowid(table, rowid);
+  return status;
 }
 
 // --- TransactionManager -------------------------------------------------------
@@ -795,6 +823,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
     for (const auto& table_writes : txn.writes_) {
       if (table_writes.second.empty()) continue;
       held.emplace_back();  // within the reserved capacity: cannot throw
+      table_writes.first->inserted_up_to(txn.largest_inserted_rowid(table_writes.first));
       const Status prepared = table_writes.first->prepare_install(table_writes.second, &held.back());
       if (!prepared.ok()) {
         SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.prepare_failed");

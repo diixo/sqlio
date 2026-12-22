@@ -6,9 +6,9 @@
 // sqlite-mt, statement by statement, and every outcome is compared.
 //
 // Per statement:
-// - the error class: both succeed, or both fail with the same primary
-//   SQLite result code (sqlite-mt's status mapped as the C ABI maps it,
-//   ADR-0008). A statement sqlite-mt refuses as UNSUPPORTED is counted apart:
+// - the error class: both succeed, or both fail with the same primary and
+//   extended SQLite result code (sqlite-mt's status mapped as the C ABI
+//   maps it, ADR-0008). A statement sqlite-mt refuses as UNSUPPORTED is counted apart:
 //   fine where SQLite fails too, a gap where SQLite runs it;
 // - the rows, values compared exactly (type and bits); in order when the
 //   statement has ORDER BY, else as multisets (spec §2.4); when both fail,
@@ -38,9 +38,11 @@ namespace conformance {
 
 struct SqlOutcome {
   int code = 0;              // primary SQLite result code; 0 when it ran
+  int extended = 0;          // the extended result code (SQLITE_CONSTRAINT_PRIMARYKEY, ...)
   bool unsupported = false;  // sqlite-mt only: refused as UNSUPPORTED
   std::string message;
-  std::vector<std::string> columns;
+  std::vector<std::string> columns;           // after it ran (sqlite-mt binds each run again)
+  std::vector<std::string> prepared_columns;  // sqlite-mt: right after prepare
   std::vector<std::vector<sqlite_format::Value>> rows;
   std::int64_t changes = 0;
   std::int64_t total_changes = 0;
@@ -55,10 +57,13 @@ std::vector<std::string> split_statements(std::string_view script);
 SqlOutcome run_on(sqlite3* db, const std::string& statement);
 SqlOutcome run_on(api::Session& session, const std::string& statement);
 
-// One in-memory database per engine.
+// One in-memory database per engine, or one file each.
 class SqlDifferential {
  public:
   SqlDifferential();
+  // Files in `directory`: SQLite's sqlite.db, sqlite-mt's sqlite_mt.db (on
+  // the OS VFS), so that SQLite can read sqlite-mt's file afterwards.
+  explicit SqlDifferential(const std::string& directory);
   ~SqlDifferential();
   SqlDifferential(const SqlDifferential&) = delete;
   SqlDifferential& operator=(const SqlDifferential&) = delete;
@@ -83,9 +88,14 @@ class SqlDifferential {
   // Runs `statement` on both and compares.
   Result run(const std::string& statement);
 
+  // Closes sqlite-mt's database (an open transaction rolls back); then its
+  // file is SQLite's to open. The SQLite connection stays.
+  void close_sqlite_mt();
+  sqlite3* sqlite() const { return sqlite_; }
+
  private:
   sqlite3* sqlite_ = nullptr;
-  std::unique_ptr<MemoryVfs> vfs_;
+  std::unique_ptr<Vfs> vfs_;
   std::unique_ptr<Database> db_;
   std::unique_ptr<api::Session> session_;
 };
