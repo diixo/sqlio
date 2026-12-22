@@ -48,6 +48,7 @@ if(SQLITE_MT_BUILD_TESTS)
   include(Dependencies)
   add_subdirectory(tests/unit)
   add_subdirectory(tests/capi)
+  add_subdirectory(bench)  # sqlite_mt_bench (M4.5-1), with the oracle the tests bring
   if(SQLITE_MT_CONFORMANCE)
     add_subdirectory(tests/conformance)
   endif()

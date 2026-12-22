@@ -4,7 +4,12 @@ Actual status, evidence and known limitations. Update at the end of every task. 
 
 ## Current milestone: M4.5 — C++ performance
 
-Not started. Added by the owner at Gate M4 (2026-12-23), before the Python driver: a benchmark harness against SQLite 3.55.0 first, then profiling-led optimisations of the commit path and storage that M6 will not rewrite ([roadmap](roadmap.md#m45--c-performance-before-the-python-driver)). Tasks are refined at its start.
+In progress. Added by the owner at Gate M4 (2026-12-23), before the Python driver: a benchmark harness against SQLite 3.55.0 first, then profiling-led optimisations of the commit path and storage that M6 will not rewrite. Tasks M4.5-1 to M4.5-7 in the [roadmap](roadmap.md#m45--c-performance-before-the-python-driver) (refined and approved 2026-12-23).
+
+| Task | Status | Evidence |
+|---|---|---|
+| M4.5-1 Benchmark harness | In review (branch `m45/bench-harness`) | `bench/bench_main.cpp`, tool `sqlite_mt_bench` ([docs/benchmarks](benchmarks/README.md)): 13 workloads (single-row INSERTs with a commit each, a batched INSERT, point and range reads, UPDATE and DELETE in transactions of 100, sort with LIMIT, 1/2/4/8 writers on disjoint rows and 4 on a shared hot set, point reads under a writer) on sqlite-mt's C ABI and SQLite 3.55.0's C API with the same durability (SQLite: WAL, synchronous=FULL) and page size; warm-up, repetitions, median and p95, Markdown and JSON; both engines must leave the same rows (a checksum), and a read under a writer counts only if it found its row. CTest `Bench.Smoke` runs it at scale 0.002 in every CI job. A first Release run at scale 0.05 (not the baseline, which is M4.5-2's): writers 1.45x SQLite at 2 threads, 3.4x at 4, 5.7x at 8, 2.7x on a hot set; one commit per row at parity (both wait for the sync); single-threaded paths behind (sort with LIMIT 0.07, batched INSERT 0.14, range reads 0.27, UPDATE and DELETE about 0.3, point reads 0.45; reads under a writer 0.46). While building it, two harness errors showed and were fixed: a retried transaction drew new rows (so engines with different retry counts differed), and failed reads under a writer counted as reads. |
+
 
 ## M4 — SQL MVP (closed)
 
@@ -175,6 +180,8 @@ Beyond the gate, M3 also brought the race audit (M3-13: nine races fixed, each w
 2026-12-23: at the Gate M4 review the owner chose to do both deferred items (the memory growth and a fuzz target that executes SQL) in M4-14 before the gate, and to split the performance work: a new milestone M4.5, C++ performance (benchmarks against SQLite 3.55.0, then profiling-led optimisations M6 will not rewrite), before the Python driver; index paths, compiled expressions and external sort stay in M10 after M6.
 
 2026-12-23: the owner accepted Gate M4 as passed (record above); the current milestone is M4.5, C++ performance.
+
+2026-12-23: the owner approved the M4.5 tasks, with an own benchmark tool `sqlite_mt_bench` (no new dependency) and published numbers measured on the development machine (Windows MSVC Release and WSL clang Release, machine and settings recorded), CI running a short smoke only.
 
 ## Waivers
 

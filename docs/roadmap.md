@@ -106,10 +106,17 @@ Goal: the SQL subset of FR-SQL-01 on the transactions and storage of M2-M3, thro
 
 ## M4.5 — C++ performance (before the Python driver)
 
-Added by the owner on 2026-12-23: the part of M10 that M6 (indexes, joins) will not rewrite, done while the work is still in the C++ engine. Tasks are refined at its start.
+Added by the owner on 2026-12-23: the part of M10 that M6 (indexes, joins) will not rewrite, done while the work is still in the C++ engine. Refined and approved on 2026-12-23: an own benchmark tool (no new dependency; Google Benchmark may still come for micro-benchmarks in M7), and published numbers measured on the development machine (Windows MSVC Release and WSL Linux clang Release) with the machine, versions and settings recorded; CI runs a short smoke only. Tasks 3-7 may be reordered or dropped by what the M4.5-2 profile shows.
 
-1. A benchmark harness first: the same workloads through sqlite-mt's C ABI and SQLite 3.55.0's C API with matching settings (WAL, synchronous mode, page size), warm-up and repetitions: single-threaded inserts, point and range reads, UPDATE and DELETE, sort with LIMIT, concurrent writers on N threads, reads under concurrent writes. Results kept with their machine and versions.
-2. Profiling on those workloads, then changes where the time goes, each measured before and after: commit validation by intersecting read ranges with an ordered log of the writes committed since the snapshot (ADR-0001's first candidate) instead of re-scanning every range under the commit mutex; less work under the commit mutex; the WAL frame index looked up by hash; decoding only the columns a statement uses; a bounded cache of parsed schemas.
+| ID | Task | Depends on | Accept | Requirements |
+|---|---|---|---|---|
+| M4.5-1 | Benchmark harness `sqlite_mt_bench` (`bench/`): the same workloads through sqlite-mt's C ABI and SQLite 3.55.0's C API with matching settings (WAL, synchronous mode, page size): single-threaded inserts (one per transaction and batched), point reads, range reads, UPDATE, DELETE, sort with LIMIT, N concurrent writers (1/2/4/8 threads, disjoint and overlapping rows), reads under concurrent writes; warm-up, repetitions, median and p95; JSON and Markdown output; each run's results checked alike on both engines (row counts, final contents) | M4 | Both engines run every workload with the same results; a short CI run keeps the tool working | NFR-PERF-01, CON-10 |
+| M4.5-2 | Baseline numbers and profile: full runs on the development machine; profiling of each workload (perf in WSL, the Visual Studio profiler on Windows); `docs/benchmarks/` with sqlite-mt against SQLite, the hot spots and a ranked list of optimisations | M4.5-1 | The ranked list, backed by the profile, approved by the owner before code changes | NFR-PERF-01 |
+| M4.5-3 | Commit validation by a write log (ADR-0001's first candidate): an ordered log of the writes committed since the oldest snapshot; read ranges are intersected with it instead of re-scanned under the commit mutex | M4.5-2 | Every serializability check (M2 and M4-12 histories, TSan) passes, mutants caught; the gain measured on workloads with scans | FR-TX-04, NFR-PERF-01 |
+| M4.5-4 | Less work under the commit mutex: validation and preparation outside it, only the commit timestamp and publication inside | M4.5-3 | ADR-0001 amended; interleaving tests and TSan; the gain measured with concurrent writers | FR-TX-02, NFR-PERF-01 |
+| M4.5-5 | The WAL frame index by hash (as SQLite's) instead of an ordered map | M4.5-2 | WAL and recovery tests pass; the gain measured on reads under writes | NFR-PERF-01 |
+| M4.5-6 | Decoding only the columns a statement uses | M4.5-2 | Differential tests unchanged; the gain measured on wide tables | NFR-PERF-01 |
+| M4.5-7 | A bounded cache of parsed schemas (it grows without bound today) | M4.5-2 | Memory bounded; no regression on DDL workloads | NFR-SEC-02 |
 
 **Gate M4.5:** the benchmark harness runs in CI with published results; each optimisation shows its measured gain and no correctness regression (the full test, conformance and history suites pass).
 ## M3–M10 (first plan; M3 and M4 are refined above)

@@ -1,0 +1,6 @@
+# ThreadSanitizer suppressions for Bench.Smoke only (M4.5-1): SQLite reads its
+# WAL index header in shared memory without a lock and checks it by checksum
+# (walIndexTryHdr against walIndexWriteHdr), by design; with several
+# connections in one process TSan reports that. Nothing of sqlite-mt is
+# suppressed.
+race:sqlite3.c
