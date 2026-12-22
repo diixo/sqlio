@@ -146,6 +146,8 @@ Beyond the gate, M3 also brought the race audit (M3-13: nine races fixed, each w
 
 2026-12-22: the owner accepted the project's reading of the SLT scripts' licence: they carry no notice of their own and are redistributed under the permissive terms of the sqllogictest driver (`sqllogictest.c`), though `slt_sqlite.c` of the same program is GPL v2; they are test data, never built into the library.
 
+2026-12-22: the owner made macOS/AppleClang an optional, manually started CI workflow (`macos.yml`, ADR-0005 amendment), because hosted macOS runners were often unavailable and cancelled jobs turned whole runs red; it is to be run again when the current tasks are done.
+
 ## Waivers
 
 None.

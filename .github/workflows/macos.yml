@@ -1,0 +1,34 @@
+name: macOS
+
+# The engine on macOS/AppleClang, started by hand (Actions > macOS > Run
+# workflow, or `gh workflow run macos.yml --ref <branch>`). It is not a
+# required check (ADR-0005 amendment): hosted macOS runners are often not
+# available, and a job no runner takes is cancelled after a long wait.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs (tags can be moved); the comments name
+# the releases. Update both together, as in ci.yml.
+
+jobs:
+  build-test:
+    name: macOS AppleClang
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure, build and test
+        run: |
+          set -o pipefail
+          cmake --preset macos-clang 2>&1 | tee configure.log
+          cmake --build --preset macos-clang 2>&1 | tee build.log
+          ctest --preset macos-clang 2>&1 | tee test.log
+      - name: Report failures as annotations
+        if: failure()
+        run: tools/ci-annotate.sh configure.log build.log test.log

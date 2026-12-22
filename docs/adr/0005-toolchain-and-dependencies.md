@@ -20,3 +20,7 @@ The only local toolchain is MSVC 14.44 (Visual Studio 2022 Build Tools 17.14) wi
 - Fetching GoogleTest needs network access at the first configure; an offline mirror or vendored copy can replace it later without changing the tests.
 - Without a local TSan, data races found in CI need a CI round-trip to reproduce; deterministic interleaving tests reduce that dependence.
 - Opening pull requests and reading CI results from the agent requires installing `gh` and signing in.
+
+### Amendment (2026-12-22, project owner)
+
+macOS/AppleClang is no longer a required check. Hosted macOS runners were often unavailable: a job no runner took was cancelled after about 15 minutes and turned the whole CI run red with nothing tested (for example runs 51011439765 and 51070258195). The job moved to its own workflow, `.github/workflows/macos.yml`, started by hand (`workflow_dispatch`); the required matrix keeps Windows/MSVC, Linux/GCC, Linux/Clang, the sanitizers, the conformance jobs, the minimum CMake version and the fuzzers. The macOS workflow is to be run again once the current tasks are done; the preset `macos-clang` stays, and code is still written to build there.
