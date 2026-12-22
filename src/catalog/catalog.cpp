@@ -148,8 +148,14 @@ Status CatalogBase::apply(const StagedWrites& writes) {
       created_roots_[entry.object_id] = root.value();
     }
   }
+  // An entry the file needed besides (sqlite_sequence) is added unless the
+  // transaction staged it itself, which then names it with its root.
+  for (const CatalogEntry& entry : also) {
+    std::string key = catalog_key(entry.type, entry.name);
+    const bool staged = std::any_of(next.begin(), next.end(), [&key](const auto& n) { return n.first == key && n.second; });
+    if (!staged) next.emplace_back(std::move(key), encode_entry(entry));
+  }
   for (auto& change_to : next) change(change_to.first, std::move(change_to.second));
-  for (const CatalogEntry& entry : also) change(catalog_key(entry.type, entry.name), encode_entry(entry));
   return Status::Ok();
 }
 

@@ -216,6 +216,44 @@ TEST(DdlTest, AutoincrementCreatesSqliteSequence) {
   EXPECT_EQ(db.query("SELECT max(id) FROM b").at(0).at(0), "4");
 }
 
+// sqlite_sequence comes with the first AUTOINCREMENT table in its
+// transaction and stays when the table is dropped before the commit, as in
+// SQLite (whose root page for it may differ: spec §9, DDL page numbers).
+TEST(DdlTest, SqliteSequenceOutlivesATableDroppedBeforeItsCommit) {
+  TempDir dir;
+  const std::string path = dir.file("seq.db");
+  OsVfs vfs;
+  std::int64_t root = 0;
+  {
+    auto db = open_db(vfs, path, test_support::created_options());
+    auto txn = db->manager().begin();
+    require_ok(db->create_table(*txn, "CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT, v)"), "create a");
+    const auto staged = db->resolve_table(*txn, "sqlite_sequence");
+    ASSERT_TRUE(staged.ok());
+    EXPECT_TRUE(staged.value().has_value()) << "in the transaction already";
+    require_ok(db->drop_table(*txn, "a", false), "drop a");
+    require_ok(db->manager().commit(*txn), "commit");
+    auto look = db->manager().begin();
+    const auto found = db->resolve_table(*look, "sqlite_sequence");
+    ASSERT_TRUE(found.ok() && found.value().has_value());
+    root = found.value()->entry.root_page;
+    EXPECT_GT(root, 1);
+    db->manager().rollback(*look);
+    // The next AUTOINCREMENT table uses it.
+    auto again = db->manager().begin();
+    require_ok(db->create_table(*again, "CREATE TABLE b(id INTEGER PRIMARY KEY AUTOINCREMENT, v)"), "create b");
+    require_ok(db->manager().commit(*again), "commit b");
+    require_ok(db->close(), "close");
+  }
+  OracleDb db(path);
+  EXPECT_EQ(db.integrity_check(), "ok");
+  EXPECT_EQ(db.query("SELECT name, rootpage FROM sqlite_schema WHERE name = 'sqlite_sequence'"),
+            (std::vector<std::vector<std::string>>{{"sqlite_sequence", std::to_string(root)}}));
+  EXPECT_EQ(db.query("SELECT count(*) FROM sqlite_schema"), (std::vector<std::vector<std::string>>{{"2"}}));
+  db.exec("INSERT INTO b(v) VALUES ('z')");
+  EXPECT_EQ(db.query("SELECT name, seq FROM sqlite_sequence"), (std::vector<std::vector<std::string>>{{"b", "1"}}));
+}
+
 // --- Concurrency: the catalog row is a row like any other -----------------------------------
 
 // A transaction that used a table conflicts with a concurrent drop of it;

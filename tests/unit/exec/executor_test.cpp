@@ -697,6 +697,127 @@ TEST(ExecutorTest, ALimitStopsTheReading) {
 
 // INSERT ... SELECT from the table it writes reads all its rows first
 // (SQLite's temporary table): a table larger than one batch doubles once.
+// Which rows an ORDER BY evaluates (found by M4-11a's generator): an ORDER
+// BY that the rowid order satisfies needs no sort, so LIMIT stops the
+// reading, and DESC reads backwards; a sort with LIMIT keeps the first
+// LIMIT+OFFSET rows and computes the result of a row only if its key
+// enters them. abs(INT64_MIN) is an error, so the rows evaluated show.
+TEST(ExecutorTest, AnOrderByEvaluatesTheRowsSqliteEvaluates) {
+  Pair p("CREATE TABLE o(id INTEGER PRIMARY KEY, c, d TEXT);"
+         "INSERT INTO o VALUES (3, 'a', 'x'), (13, 5, 'y'), (15, 12, 'x'), (18, -9223372036854775808, 'z'),"
+         " (21, 7, 'y');"
+         "CREATE TABLE q(c, d);"
+         "INSERT INTO q(rowid, c, d) VALUES (1, -9223372036854775808, 1), (2, 2, 2), (3, 3, 3);"
+         // Rows whose ORDER BY order differs from their rowid order.
+         "CREATE TABLE r(id INTEGER PRIMARY KEY, c, d TEXT);"
+         "INSERT INTO r VALUES (3, 'a', 'x'), (15, 12, 'X'), (18, -9223372036854775808, 'X');"
+         "CREATE TABLE s(id INTEGER PRIMARY KEY, c, v);"
+         "INSERT INTO s VALUES (1, 5, 1), (2, '5', -9223372036854775808);"
+         "CREATE TABLE u(id INTEGER PRIMARY KEY, c, d);"
+         "INSERT INTO u VALUES (1, -9223372036854775808, NULL), (2, 1, NULL);");
+  const std::vector<std::string> cases = {
+      // The rowid order satisfies it: no sort.
+      "SELECT abs(c) FROM o ORDER BY id LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY id LIMIT 3 OFFSET 1",
+      "SELECT abs(c) FROM o ORDER BY rowid, c LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY id COLLATE nocase LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY id NULLS LAST LIMIT 2",
+      "SELECT abs(c), id FROM o ORDER BY 2 LIMIT 2",
+      "SELECT abs(c) AS a, id AS k FROM o ORDER BY k LIMIT 2",
+      "SELECT abs(c) FROM o WHERE id > 5 ORDER BY id LIMIT 1",
+      "SELECT abs(c) FROM q ORDER BY rowid DESC LIMIT 2",
+      "SELECT abs(c) FROM q ORDER BY oid DESC NULLS FIRST LIMIT 1",
+      "SELECT abs(c) FROM o ORDER BY id DESC LIMIT 1",
+      "SELECT abs(c) FROM o WHERE abs(c) < 10 ORDER BY id DESC LIMIT 1",
+      "SELECT abs(c) FROM q WHERE abs(c) < 10 ORDER BY rowid DESC LIMIT 2",
+      // A term held equal by WHERE, then the rowid.
+      "SELECT abs(c) FROM o WHERE d = 'x' ORDER BY d, id LIMIT 1",
+      "SELECT abs(c) FROM o WHERE 'x' = d ORDER BY d, id LIMIT 1",
+      "SELECT abs(c) FROM o WHERE d IS 'y' ORDER BY d DESC, id LIMIT 1",
+      "SELECT abs(c) FROM o WHERE d ISNULL ORDER BY d, id LIMIT 1",
+      "SELECT abs(c) FROM o WHERE d = 'x' COLLATE nocase ORDER BY d, id LIMIT 1",
+      "SELECT abs(c) FROM o WHERE d = 1 ORDER BY d, id LIMIT 1",
+      "SELECT abs(c) FROM o WHERE d = 'x' AND id > 0 ORDER BY d, id LIMIT 1",
+      // Not satisfied: a sort; the result only for rows that enter.
+      "SELECT abs(c) FROM o ORDER BY 1+1, id LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY 'x' LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY 'x' LIMIT 2 OFFSET 1",
+      "SELECT abs(c) FROM o ORDER BY +id LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY d, id LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY d DESC, id LIMIT 1",
+      "SELECT abs(c) FROM o ORDER BY -id LIMIT 2",
+      "SELECT abs(c) FROM o ORDER BY abs(c) LIMIT 1",
+      "SELECT id FROM o ORDER BY abs(c) LIMIT 1",
+      "SELECT abs(c) FROM o ORDER BY c IS NULL, id LIMIT 4",
+      "SELECT abs(c) FROM o ORDER BY id + 0 LIMIT -1",
+      "SELECT abs(c) FROM o ORDER BY 'x', id LIMIT 9223372036854775807 OFFSET 9223372036854775807",
+      "SELECT abs(c) FROM o ORDER BY 1+1 LIMIT 2 OFFSET -5",
+      "SELECT abs(c) FROM o WHERE d = 'x' ORDER BY c, id LIMIT 1",
+      // One row by its rowid: no sort, so ORDER BY is not evaluated.
+      "SELECT id FROM o WHERE id = 18 ORDER BY abs(c)",
+      // Satisfied by the rowid, the terms after it are never evaluated.
+      "SELECT id FROM o ORDER BY id, abs(c)",
+      "SELECT id FROM o ORDER BY id DESC, abs(c)",
+      "SELECT id FROM o ORDER BY id COLLATE nocase, abs(c)",
+      "SELECT id AS k FROM o ORDER BY k COLLATE rtrim DESC, abs(c)",
+      // The WHERE term must compare with the ORDER BY collation, and its
+      // constant have no affinity or the column's.
+      "SELECT abs(c) FROM r WHERE d = 'x' COLLATE nocase ORDER BY d, id LIMIT 1",
+      "SELECT abs(c) FROM r WHERE d = 'X' ORDER BY d, id LIMIT 1",
+      "SELECT abs(v) FROM s WHERE c = CAST(5 AS INTEGER) ORDER BY c DESC, id LIMIT 1",
+      "SELECT abs(v) FROM s WHERE c = 5 ORDER BY c DESC, id LIMIT 1",
+      "SELECT abs(v) FROM s WHERE c IS 5 ORDER BY c DESC, id LIMIT 1",
+      // Terms held by WHERE, then the rowid: the term after it is never
+      // evaluated (a sort would evaluate it on every row).
+      "SELECT id FROM o WHERE d = 'z' ORDER BY d, id, abs(c)",
+      "SELECT id FROM o WHERE 'z' = d ORDER BY d, id, abs(c)",
+      "SELECT id FROM o WHERE d IS 'z' ORDER BY d, id, abs(c)",
+      "SELECT id FROM u WHERE d ISNULL ORDER BY d, id, abs(c)",
+      "SELECT id FROM u WHERE d IS NULL ORDER BY d DESC, id DESC, abs(c)",
+      "SELECT id FROM o WHERE d = 'z' ORDER BY d",
+      // No FROM: the ORDER BY is never evaluated (nOBSat).
+      "SELECT 1 ORDER BY abs(-9223372036854775808)",
+      // A column `*` gave, by its number.
+      "SELECT * FROM o ORDER BY 1, abs(c)",
+      "SELECT *, abs(c) FROM o ORDER BY 1 DESC LIMIT 1",
+      "SELECT o.* FROM o WHERE d = 'z' ORDER BY 3, 1, abs(c)",
+      // One row only through rowid = or IS (WHERE_ONEROW); a range that
+      // holds one rowid is sorted.
+      "SELECT id FROM o WHERE id IS 18 ORDER BY abs(c)",
+      "SELECT id FROM o WHERE id COLLATE nocase = 18 ORDER BY abs(c)",
+      "SELECT id FROM o WHERE id IS TRUE ORDER BY id DESC",
+      "SELECT id FROM o WHERE id IS NOT FALSE AND rowid IS 1 = 0 ORDER BY id",
+      "SELECT id FROM o WHERE d IS TRUE ORDER BY d, id, abs(c)",
+      "SELECT id FROM o WHERE id BETWEEN 18 AND 18 ORDER BY abs(c)",
+      "SELECT id FROM o WHERE id >= 18 AND id <= 18 ORDER BY abs(c)",
+      // A WHERE column under COLLATE is still the column.
+      "SELECT abs(c) FROM r WHERE d COLLATE nocase = 'x' ORDER BY d COLLATE nocase, id LIMIT 1",
+      "SELECT abs(c) FROM r WHERE d COLLATE nocase = 'x' AND d = 'X' ORDER BY d, id LIMIT 1",
+      "SELECT id FROM r WHERE d COLLATE nocase = 'x' ORDER BY d COLLATE nocase, id, abs(c)",
+      "SELECT id FROM r WHERE 'x' = d COLLATE nocase ORDER BY d COLLATE nocase, id, abs(c)",
+      // INSERT ... SELECT: in the table's column order the result comes
+      // before the keys (dest.iSdst); otherwise as a SELECT.
+      "INSERT INTO n SELECT abs(c), 1 FROM o ORDER BY 'x' LIMIT 1",
+      "INSERT INTO n(x) SELECT abs(c) FROM o ORDER BY 'x' LIMIT 1",
+      "INSERT INTO n(y, x) SELECT abs(c), 1 FROM o ORDER BY 'x' LIMIT 1",
+      "INSERT INTO n(rowid, x) SELECT id + 1000, abs(c) FROM o ORDER BY 'x' LIMIT 1",
+  };
+  for (const std::string& text : cases) EXPECT_TRUE(p.same(text)) << text;
+}
+
+// A function under COLLATE is hidden from the parser's folding, as in
+// SQLite (EP_HasFunc is not set on a COLLATE node): the folded operand's
+// names are never resolved.
+TEST(ExecutorTest, CollateHidesAFunctionFromFolding) {
+  Pair p;
+  for (const char* text : {"SELECT id FROM t WHERE (ifnull('', nosuch) COLLATE nocase) IN ()",
+                           "SELECT (abs(nosuch) COLLATE nocase) NOT IN ()", "SELECT abs(nosuch) IN ()",
+                           "SELECT 0 AND (abs(nosuch) COLLATE nocase)", "SELECT 0 AND abs(nosuch)",
+                           "SELECT ((abs(nosuch) COLLATE nocase) + 1) IN ()"}) {
+    EXPECT_TRUE(p.same(text)) << text;
+  }
+}
+
 TEST(ExecutorTest, AnInsertFromItsOwnTableReadsBeforeWriting) {
   Pair p("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) "
          "INSERT INTO n SELECT x, x FROM c;");

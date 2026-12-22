@@ -19,6 +19,7 @@ namespace {
 constexpr Status kClosed(StatusCode::kMisuse, "the database is closed");
 constexpr Status kNoSuchTable(StatusCode::kNotFound, "no such table");
 constexpr Status kDroppedTable(StatusCode::kSnapshotTooOld, "the table was dropped by a later commit");
+constexpr const char* kSequenceSql = "CREATE TABLE sqlite_sequence(name,seq)";  // SQLite's exact text
 constexpr Status kReadOnly(StatusCode::kUnsupported, StatusDetail::kReadOnly, "the database is read-only");
 constexpr Status kNotCreateTable(StatusCode::kMisuse, "not a CREATE TABLE statement");
 constexpr Status kOtherName(StatusCode::kMisuse, "the statement creates another table");
@@ -129,6 +130,11 @@ Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, c
   Result<std::shared_ptr<const catalog::TableSchema>> schema = schema_of(resolved.entry.sql);
   if (!schema.ok()) return schema.status();
   resolved.schema = std::move(schema).value();
+  if (catalog::same_name(resolved.entry.name, "sqlite_sequence")) {
+    // Also while only staged in this transaction, which has no table for it.
+    resolved.table_status = Status(StatusCode::kUnsupported, "sqlite_sequence is kept by sqlite-mt, not opened as a table");
+    return std::optional<ResolvedTable>(std::move(resolved));
+  }
   Result<VersionedTable*> table = object_table(resolved.entry);
   if (table.ok()) {
     resolved.table = table.value();
@@ -302,6 +308,16 @@ Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& cre
   }
 
   if (!apply) return Status::Ok();
+  // The first AUTOINCREMENT table brings sqlite_sequence with it in its
+  // transaction (sqlite3EndTable): readers of sqlite_schema in the
+  // transaction see it, and it stays if the table is dropped before the
+  // commit, as in SQLite.
+  bool stage_sequence = false;
+  if (schema.value()->autoincrement) {
+    const Result<std::optional<catalog::CatalogEntry>> sequence = find_in_catalog(txn, *catalog_, "sqlite_sequence");
+    if (!sequence.ok()) return sequence.status();
+    stage_sequence = !sequence.value().has_value();
+  }
   catalog::CatalogEntry entry{"table", name, name, 0, stored, catalog_->new_object_id()};
   std::string key = catalog::catalog_key("table", name);
   std::string value = catalog::encode_entry(entry);
@@ -316,6 +332,12 @@ Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& cre
     created_bases_.emplace(entry.object_id, raw);
   }
   txn.put(catalog_->table(), std::move(key), std::move(value));
+  if (stage_sequence) {
+    // A later object id: created after the table at commit, SQLite's order.
+    const catalog::CatalogEntry sequence{"table", "sqlite_sequence", "sqlite_sequence", 0, kSequenceSql,
+                                         catalog_->new_object_id()};
+    txn.put(catalog_->table(), catalog::catalog_key("table", "sqlite_sequence"), catalog::encode_entry(sequence));
+  }
   return Status::Ok();
 }
 
@@ -410,6 +432,19 @@ Status Database::drop(const catalog::CatalogEntry& entry) {
 }
 
 Result<std::int64_t> Database::create(const catalog::CatalogEntry& entry, std::vector<catalog::CatalogEntry>* also) {
+  if (catalog::same_name(entry.name, "sqlite_sequence")) {
+    // Staged with an AUTOINCREMENT table: the file has it already if that
+    // table was created in this commit (below); otherwise (the table was
+    // dropped before the commit) it is made now.
+    const Result<std::vector<SchemaEntry>> rows = read_schema(*storage_.pager);
+    if (!rows.ok()) return rows.status();
+    for (const SchemaEntry& row : rows.value()) {
+      if (row.type == "table" && catalog::same_name(row.name, "sqlite_sequence")) return row.root_page;
+    }
+    const Result<PageNumber> created = btree::create_sequence_table(*storage_.pager);
+    if (!created.ok()) return created.status();
+    return static_cast<std::int64_t>(created.value());
+  }
   const Result<std::shared_ptr<const catalog::TableSchema>> schema = schema_of(entry.sql);
   if (!schema.ok()) return schema.status();
   // The table's root page and schema row first, then (the first
@@ -431,8 +466,8 @@ Result<std::int64_t> Database::create(const catalog::CatalogEntry& entry, std::v
       const Result<PageNumber> created = btree::create_sequence_table(*storage_.pager);
       if (!created.ok()) return created.status();
       sequence_root = created.value();
-      also->push_back({"table", "sqlite_sequence", "sqlite_sequence", sequence_root,
-                       "CREATE TABLE sqlite_sequence(name,seq)", catalog_->new_object_id()});
+      also->push_back({"table", "sqlite_sequence", "sqlite_sequence", sequence_root, kSequenceSql,
+                       catalog_->new_object_id()});
     }
   }
   std::lock_guard<std::mutex> guard(tables_mutex_);

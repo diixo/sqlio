@@ -182,6 +182,17 @@ TEST(SessionTest, ScriptsRunAsInSqlite) {
       "CREATE TABLE t(x); DROP TABLE nosuch; DROP TABLE IF EXISTS nosuch; CREATE TABLE IF NOT EXISTS t(x);",
       "SELECT nosuch FROM t; SELECT * FROM nosuch; SELECT 1;  ; ; SELECT 2; -- the end",
       "INSERT INTO t(v) VALUES ('new'); SELECT v FROM t WHERE v = 'new';",
+      // sqlite_sequence comes with the first AUTOINCREMENT table, in its
+      // transaction, and stays when that table goes (found by M4-11a's
+      // generator).
+      "BEGIN; CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT); SELECT name FROM sqlite_schema ORDER BY name;"
+      " COMMIT; SELECT name, sql FROM sqlite_schema ORDER BY name;",
+      "BEGIN; CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE a; SELECT name FROM sqlite_schema ORDER BY name;"
+      " COMMIT; SELECT name FROM sqlite_schema ORDER BY name; CREATE TABLE b(id INTEGER PRIMARY KEY AUTOINCREMENT);"
+      " SELECT name FROM sqlite_schema ORDER BY name;",
+      "BEGIN; CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT); ROLLBACK; SELECT name FROM sqlite_schema;",
+      "CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT); BEGIN; CREATE TABLE b(id INTEGER PRIMARY KEY AUTOINCREMENT);"
+      " SELECT name FROM sqlite_schema ORDER BY name; COMMIT; SELECT name FROM sqlite_schema ORDER BY name;",
   };
   for (const std::string& script : scripts) {
     SCOPED_TRACE(script);
@@ -723,6 +734,58 @@ TEST(SessionTest, AReadOnlyDatabaseRefusesWritesAsReadOnly) {
   EXPECT_TRUE(refused("INSERT INTO t VALUES (1)"));
   EXPECT_TRUE(refused("BEGIN IMMEDIATE"));
   EXPECT_TRUE(session.autocommit());
+}
+
+// sqlite_sequence is not read in M4 (spec §2.4): UNSUPPORTED also in the
+// transaction that brought it, never a false SNAPSHOT_TOO_OLD.
+TEST(SessionTest, SqliteSequenceIsUnsupportedAlsoInItsTransaction) {
+  Pair p(kSetup);
+  Session session(p.db());
+  const auto code = [&](const char* sql) {
+    Result<std::unique_ptr<Statement>> prepared = session.prepare(sql);
+    if (!prepared.ok()) return prepared.status().code();
+    const Result<bool> stepped = prepared.value()->step();
+    return stepped.ok() ? StatusCode::kOk : stepped.status().code();
+  };
+  ASSERT_EQ(code("BEGIN"), StatusCode::kOk);
+  ASSERT_EQ(code("CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT)"), StatusCode::kOk);
+  EXPECT_EQ(code("SELECT * FROM sqlite_sequence"), StatusCode::kUnsupported);
+  ASSERT_EQ(code("COMMIT"), StatusCode::kOk);
+  EXPECT_EQ(code("SELECT * FROM sqlite_sequence"), StatusCode::kUnsupported);
+}
+
+// Two transactions each bringing sqlite_sequence conflict (spec §9); an
+// autocommit CREATE runs again and succeeds.
+TEST(SessionTest, TwoFirstAutoincrementTablesConflictAndRetry) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  Pair p(kSetup);
+  Session a(p.db());
+  Session b(p.db());
+  ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(std::move(a.prepare("CREATE TABLE x(id INTEGER PRIMARY KEY AUTOINCREMENT)")).value()->step().ok());
+  ASSERT_TRUE(std::move(b.prepare("CREATE TABLE y(id INTEGER PRIMARY KEY AUTOINCREMENT)")).value()->step().ok());
+  const Result<bool> commit = std::move(a.prepare("COMMIT")).value()->step();
+  ASSERT_FALSE(commit.ok());
+  EXPECT_EQ(commit.status().code(), StatusCode::kConflict);
+  // In autocommit (a database without sqlite_sequence yet): the first
+  // attempt conflicts with another session's first AUTOINCREMENT table,
+  // the retry finds sqlite_sequence and succeeds.
+  Pair q(kSetup);
+  Session c(q.db());
+  Session d(q.db());
+  auto create = std::move(c.prepare("CREATE TABLE w(id INTEGER PRIMARY KEY AUTOINCREMENT)")).value();
+  int injected = 0;
+  test_points::ScopedHandler during("transaction.transaction.put.staged", [&] {
+    if (injected++ > 0) return;  // in c's first attempt
+    ASSERT_TRUE(std::move(d.prepare("CREATE TABLE z(id INTEGER PRIMARY KEY AUTOINCREMENT)")).value()->step().ok());
+  });
+  const Result<bool> created = create->step();
+  EXPECT_TRUE(created.ok()) << created.status().to_string();
+  EXPECT_GT(injected, 1) << "c ran again";
+  auto names = std::move(c.prepare("SELECT name FROM sqlite_schema ORDER BY name")).value();
+  std::vector<std::string> seen;
+  while (names->step().value()) seen.push_back(names->column(0).bytes);
+  EXPECT_EQ(seen, (std::vector<std::string>{"sqlite_sequence", "t", "w", "z"}));
 }
 
 // busy_timeout and limit change a session for what starts afterwards.

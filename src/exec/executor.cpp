@@ -207,9 +207,14 @@ const std::vector<Value>& no_parameters() {
 
 class SelectQuery final : public Query {
  public:
-  SelectQuery(const Context& c, const sql::BoundSelect& select)
+  // `defer`: with a LIMIT, a sorted row's result columns wait until its
+  // keys show it is kept (pDeferredRowLoad). Not for the rows of an INSERT
+  // whose columns are in the table's order (dest.iSdst preset): SQLite
+  // computes their results first.
+  SelectQuery(const Context& c, const sql::BoundSelect& select, bool defer = true)
       : c_(c),
         select_(select),
+        defer_(defer),
         evaluator_(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters(), &select.results) {}
 
   Status start() {
@@ -239,9 +244,17 @@ class SelectQuery final : public Query {
       const Result<Access> access = plan_access(*c_.statement, *c_.bound, &select_.results, select_.where, evaluator_);
       if (!access.ok()) return access.status();
       scanner_ = std::make_unique<Scanner>(c_, table_, access.value());
+      // sqlite_schema's entries are not read in rowid order: always sorted.
+      if (!select_.order_by.empty() && !select_.table->schema_table) {
+        order_ = scan_order(*c_.statement, *c_.bound, *select_.table, select_.results, select_.where,
+                            select_.order_by, access.value());
+      }
+    } else {
+      order_ = ScanOrder::kAscending;  // no FROM: one row, its ORDER BY never evaluated (nOBSat)
     }
-    if (!select_.order_by.empty()) return sort();
-    return Status::Ok();
+    if (select_.order_by.empty() || order_ == ScanOrder::kAscending) return Status::Ok();
+    if (order_ == ScanOrder::kDescending) return Status::Ok();  // read backwards, as rows are asked for
+    return sort();
   }
 
   Result<bool> next(std::vector<Value>* out) override {
@@ -279,7 +292,32 @@ class SelectQuery final : public Query {
   struct Sorted {
     std::vector<Value> keys;
     std::vector<Value> values;
+    std::uint64_t sequence = 0;  // the order it was read in (OP_Sequence)
   };
+
+  // The next row of the table in the order it is read: forwards, or (for
+  // an ORDER BY the rowid order satisfies descending) backwards, the rows
+  // read first and then given from the last, WHERE tested only as each is
+  // given, as SQLite's reverse scan does.
+  Result<bool> next_read(Row* row) {
+    if (order_ != ScanOrder::kDescending) return scanner_->next(row);
+    if (!backwards_read_) {
+      backwards_read_ = true;
+      for (;;) {
+        const Status interrupted = check_interrupt(c_);
+        if (!interrupted.ok()) return interrupted;
+        Row r;
+        Result<bool> found = scanner_->next(&r);
+        if (!found.ok()) return found.status();
+        if (!found.value()) break;
+        backwards_.push_back(std::move(r));
+      }
+    }
+    if (backwards_.empty()) return false;
+    *row = std::move(backwards_.back());
+    backwards_.pop_back();
+    return true;
+  }
 
   // The next row that passes WHERE.
   Result<bool> next_row(Row* row) {
@@ -290,7 +328,7 @@ class SelectQuery final : public Query {
         if (single_done_) return false;
         single_done_ = true;
       } else {
-        Result<bool> found = scanner_->next(row);
+        Result<bool> found = next_read(row);
         if (!found.ok() || !found.value()) return found;
       }
       if (select_.where == sql::kNoExpr) return true;
@@ -310,54 +348,115 @@ class SelectQuery final : public Query {
     return Status::Ok();
   }
 
-  // Every row first (pushOntoSorter computes the result of each), then
-  // sorted; ties keep the order rows were read in.
+  // pushOntoSorter: each row's ORDER BY keys first (a term naming a result
+  // column computes that column), then, with a LIMIT, a row whose keys do
+  // not come before the last of the LIMIT+OFFSET rows kept so far is passed
+  // over before its other result columns are computed (OP_IdxLE: a tie is
+  // passed over too); otherwise the result is computed and the row kept,
+  // the last one dropped if there are too many. Then sorted; ties keep the
+  // order rows were read in.
   Status sort() {
+    // OP_OffsetLimit: LIMIT plus a positive OFFSET; none for a negative
+    // LIMIT or an overflowing sum.
+    std::int64_t keep = -1;
+    if (limit_ > 0) {
+      keep = limit_;
+      if (offset_ > 0 && keep > std::numeric_limits<std::int64_t>::max() - offset_) {
+        keep = -1;
+      } else if (offset_ > 0) {
+        keep += offset_;
+      }
+    }
+    const bool deferred = defer_ && select_.limit != sql::kNoExpr;  // p->iLimit, nPrefixReg > 0
+    const auto later = [this](const Sorted& a, const Sorted& b) {  // a after b
+      const int c = compare_keys(a.keys, b.keys);
+      return c != 0 ? c > 0 : a.sequence > b.sequence;
+    };
+    // With a LIMIT, a max-heap of the rows kept: the last one on top.
+    const auto heap_order = [&later](const Sorted& a, const Sorted& b) { return later(b, a); };
+    std::uint64_t sequence = 0;
     for (;;) {
       Row row;
       Result<bool> found = next_row(&row);
       if (!found.ok()) return found.status();
       if (!found.value()) break;
       Sorted s;
-      Status status = results(row, &s.values);
-      if (!status.ok()) return status;
+      s.sequence = sequence++;
+      std::vector<std::optional<Value>> computed(select_.results.size());
+      if (!deferred) {  // the result first (innerLoopLoadRow), then the keys
+        for (std::size_t r = 0; r < select_.results.size(); ++r) {
+          Result<Value> v = evaluator_.result(select_.results[r], scanner_ ? &row : nullptr);
+          if (!v.ok()) return v.status();
+          computed[r] = std::move(v).value();
+        }
+      }
       for (const sql::OrderItem& item : select_.order_by) {
         if (item.result >= 0) {
-          s.keys.push_back(s.values[static_cast<std::size_t>(item.result)]);
+          const auto r = static_cast<std::size_t>(item.result);
+          if (!computed[r]) {
+            Result<Value> v = evaluator_.result(select_.results[r], scanner_ ? &row : nullptr);
+            if (!v.ok()) return v.status();
+            computed[r] = std::move(v).value();
+          }
+          s.keys.push_back(*computed[r]);
           continue;
         }
         Result<Value> v = evaluator_.evaluate(item.expr, scanner_ ? &row : nullptr);
         if (!v.ok()) return v.status();
         s.keys.push_back(std::move(v).value());
       }
-      rows_.push_back(std::move(s));
-    }
-    const std::vector<sql::OrderItem>& order = select_.order_by;
-    std::stable_sort(rows_.begin(), rows_.end(), [&order](const Sorted& a, const Sorted& b) {
-      for (std::size_t i = 0; i < order.size(); ++i) {
-        const Value& x = a.keys[i];
-        const Value& y = b.keys[i];
-        const bool desc = order[i].order == sql::SortOrder::kDesc;
-        const bool nulls_first = order[i].nulls == sql::NullsOrder::kFirst ||
-                                 (order[i].nulls == sql::NullsOrder::kUndefined && !desc);
-        const bool xn = x.type == Value::Type::kNull;
-        const bool yn = y.type == Value::Type::kNull;
-        if (xn || yn) {
-          if (xn && yn) continue;
-          return xn == nulls_first;
-        }
-        int c = sqlite_format::compare_values(x, y, order[i].collation);
-        if (desc) c = -c;
-        if (c != 0) return c < 0;
+      if (keep >= 0 && rows_.size() == static_cast<std::size_t>(keep) &&
+          compare_keys(s.keys, rows_.front().keys) >= 0) {
+        continue;  // it would not be kept: no result computed
       }
-      return false;
-    });
+      for (std::size_t r = 0; r < select_.results.size(); ++r) {
+        if (computed[r]) {
+          s.values.push_back(std::move(*computed[r]));
+          continue;
+        }
+        Result<Value> v = evaluator_.result(select_.results[r], scanner_ ? &row : nullptr);
+        if (!v.ok()) return v.status();
+        s.values.push_back(std::move(v).value());
+      }
+      rows_.push_back(std::move(s));
+      if (keep >= 0) {
+        std::push_heap(rows_.begin(), rows_.end(), heap_order);
+        if (rows_.size() > static_cast<std::size_t>(keep)) {
+          std::pop_heap(rows_.begin(), rows_.end(), heap_order);
+          rows_.pop_back();
+        }
+      }
+    }
+    std::sort(rows_.begin(), rows_.end(), [&later](const Sorted& a, const Sorted& b) { return later(b, a); });
     sorted_ = true;
     return Status::Ok();
   }
 
+  // The ORDER BY comparison of two rows' keys: <0, 0 or >0.
+  int compare_keys(const std::vector<Value>& a, const std::vector<Value>& b) const {
+    const std::vector<sql::OrderItem>& order = select_.order_by;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      const Value& x = a[i];
+      const Value& y = b[i];
+      const bool desc = order[i].order == sql::SortOrder::kDesc;
+      const bool nulls_first = order[i].nulls == sql::NullsOrder::kFirst ||
+                               (order[i].nulls == sql::NullsOrder::kUndefined && !desc);
+      const bool xn = x.type == Value::Type::kNull;
+      const bool yn = y.type == Value::Type::kNull;
+      if (xn || yn) {
+        if (xn && yn) continue;
+        return xn == nulls_first ? -1 : 1;
+      }
+      int c = sqlite_format::compare_values(x, y, order[i].collation);
+      if (desc) c = -c;
+      if (c != 0) return c < 0 ? -1 : 1;
+    }
+    return 0;
+  }
+
   Context c_;
   const sql::BoundSelect& select_;
+  const bool defer_;
   Evaluator evaluator_;
   TableRows table_;
   std::unique_ptr<Scanner> scanner_;
@@ -365,6 +464,9 @@ class SelectQuery final : public Query {
   std::int64_t offset_ = 0;
   bool single_done_ = false;
   bool sorted_ = false;
+  ScanOrder order_ = ScanOrder::kNone;
+  bool backwards_read_ = false;
+  std::vector<Row> backwards_;
   std::vector<Sorted> rows_;
   std::size_t index_ = 0;
 };
@@ -432,7 +534,14 @@ Status insert_rows(const Context& c, WriteResult* out) {
     }
     return Status::Ok();
   }
-  SelectQuery query(c, ins.select);
+  // bIdListInOrder: no column list, or one naming the table's columns from
+  // the first in order (no rowid name, no column twice).
+  bool in_order = true;
+  const std::size_t selected = ins.select.results.size();
+  for (std::size_t i = 0; i < selected && in_order; ++i) {
+    in_order = i < ins.column_values.size() && ins.column_values[i] == static_cast<std::int32_t>(i);
+  }
+  SelectQuery query(c, ins.select, !in_order);
   Status status = query.start();
   if (!status.ok()) return status;
   const bool same_table = ins.select.table && !ins.select.table->schema_table &&

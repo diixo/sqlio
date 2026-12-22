@@ -19,12 +19,27 @@ FetchContent_MakeAvailable(sqlite3_source)  # no CMakeLists: just unpacked
 add_executable(sqlite_mt_conformance_tests
   differential.cpp
   corpus.cpp
-  fuzz_corpus_test.cpp)
+  fuzz_corpus_test.cpp
+  sql_differential.cpp
+  sql_generator.cpp
+  sql_differential_test.cpp)
 # The failure sweeps, in a binary of their own: they replace the global
 # operator new, which would hide AddressSanitizer's new/delete checks from
 # the corpus run.
 add_executable(sqlite_mt_failure_sweep_tests
   failure_sweep_test.cpp)
+
+# The SQL differential tool (M4-11a): a workload on both engines.
+add_executable(sqlite_mt_sqldiff
+  sqldiff_main.cpp
+  sql_differential.cpp
+  sql_generator.cpp)
+target_link_libraries(sqlite_mt_sqldiff PRIVATE sqlite_mt::sqlite_mt sqlite3_oracle)
+target_include_directories(sqlite_mt_sqldiff PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+sqlite_mt_configure_target(sqlite_mt_sqldiff)
+# The tool itself: a generated workload, and its exit status.
+add_test(NAME SqlDiff.GeneratedWorkload COMMAND sqlite_mt_sqldiff --generate 1000 300)
+set_tests_properties(SqlDiff.GeneratedWorkload PROPERTIES TIMEOUT 300 LABELS conformance)
 
 foreach(target sqlite_mt_conformance_tests sqlite_mt_failure_sweep_tests)
   target_link_libraries(${target} PRIVATE

@@ -541,6 +541,10 @@ class Parser {
         if (failed_) return kNoExpr;
         node(id).text = std::move(collation);
         node(id).has_collate = true;
+        // sqlite3ExprAddCollateToken sets EP_Collate and EP_Skip only: a
+        // function under COLLATE is not seen above it (EP_HasFunc), so
+        // `(f(x) COLLATE c) IN ()` folds to 0 without x (found by M4-11a).
+        node(id).has_function = false;
         return id;
       }
       case Tk::kIsnull:
