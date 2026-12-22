@@ -72,7 +72,10 @@ class Database final : private catalog::CatalogFiles {
 
   // The durable table `name` as last committed (opened once, then the same
   // object; its row id counter continues from the file). NOT_FOUND if there
-  // is none; otherwise errors as open_durable_table.
+  // is none; otherwise errors as open_durable_table. The pointer is the
+  // database's: once the table is dropped, the next DDL statement may free
+  // it unless a transaction or cursor uses it (resolve_table holds it for
+  // its transaction).
   Result<VersionedTable*> table(const std::string& name);
 
   // CREATE TABLE in its own transaction (an autocommit statement, without
@@ -138,6 +141,15 @@ class Database final : private catalog::CatalogFiles {
   // A checkpoint, between commits.
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
 
+  // After a commit (api::Session calls it): every kGcEveryCommits commits,
+  // one garbage collection run over every table and the catalog (ADR-0001
+  // "Garbage collection", FR-TX-08), in the calling thread, with the
+  // default limits (no snapshot is expired: versions no snapshot can see
+  // are reclaimed). A run already going in another thread is not waited
+  // for. Never throws (out of memory: a later run continues).
+  void after_commit() noexcept;
+  static constexpr std::uint64_t kGcEveryCommits = 64;
+
   // Checkpoints (TRUNCATE) and deletes the WAL, as SQLite closes a WAL
   // database (close_storage). Commits already accepted finish first (they
   // become durable); a commit that starts later fails with MISUSE, and so
@@ -163,10 +175,23 @@ class Database final : private catalog::CatalogFiles {
   Result<std::shared_ptr<const schemadef::TableSchema>> schema_of(const std::string& sql);
   // The rows of catalog object `entry`, opened once; SNAPSHOT_TOO_OLD for
   // a table dropped (and its name maybe reused) since `entry` was read.
-  Result<VersionedTable*> object_table(const catalog::CatalogEntry& entry);
+  // Shared, so that a caller holds the table before a DDL statement's
+  // release_unreachable_tables can let it go.
+  Result<std::shared_ptr<VersionedTable>> object_table(const catalog::CatalogEntry& entry);
+
+ public:
+  // How many table objects the database keeps (tests: memory stays bounded).
+  std::size_t table_objects();
+
+ private:
   // Refuses DDL on a database sqlite-mt may not write.
   Status check_writable() const;
   Status create_table_impl(Transaction& txn, const sql::CreateTable& create, std::string_view text, bool apply);
+  // Lets go of the table objects nothing can reach through the catalog any
+  // more (M4-14): a table whose drop committed, and a created one whose
+  // creation never committed and that no transaction holds. Under the
+  // commit mutex, so no commit is dropping or attaching meanwhile.
+  void release_unreachable_tables();
   Status drop_table_impl(Transaction& txn, const std::string& name, bool if_exists, bool apply);
 
   Vfs* vfs_ = nullptr;
@@ -174,12 +199,14 @@ class Database final : private catalog::CatalogFiles {
   Storage storage_;
   std::unique_ptr<PagerCommitLog> log_;
   std::unique_ptr<TransactionManager> manager_;
-  // Every table object ever opened or created, by catalog object id; never
-  // erased while the database is open (a dropped table's object lives on
-  // for the transactions that still hold it). Never held while waiting
-  // for the commit mutex: a commit's catalog writes take it.
+  // The table objects opened or created, by catalog object id. A dropped
+  // table's object, and one whose creation will never commit, leave the map
+  // at the next DDL statement (release_unreachable_tables); transactions and
+  // cursors that still use one keep it alive (shared_ptr, VersionedTable).
+  // Never held while waiting for the commit mutex: a commit's catalog
+  // writes take it.
   std::mutex tables_mutex_;
-  std::map<std::uint64_t, std::unique_ptr<VersionedTable>> tables_;
+  std::map<std::uint64_t, std::shared_ptr<VersionedTable>> tables_;
   std::map<std::uint64_t, BtreeTableBase*> created_bases_;  // tables created by transactions
   // The current commit's catalog changes, to undo if it fails (under the
   // commit mutex).
@@ -193,6 +220,8 @@ class Database final : private catalog::CatalogFiles {
   std::mutex schemas_mutex_;
   std::map<std::string, std::shared_ptr<const schemadef::TableSchema>> schemas_;  // by CREATE TABLE text
   std::atomic<bool> closed_{false};
+  std::atomic<std::uint64_t> commits_since_gc_{0};
+  std::atomic<bool> gc_running_{false};
 };
 
 }  // namespace sqlite_mt

@@ -38,6 +38,7 @@ class BtreeTableBase final : public TableBase {
   static std::unique_ptr<BtreeTableBase> fresh(Pager& pager, const std::string& name, bool autoincrement);
   // The new table's root page, and sqlite_sequence's for an AUTOINCREMENT
   // table; root 0 takes it back (a failed commit).
+  PageNumber root() const noexcept { return root_; }  // 0 until a creating commit attaches it
   void attach(PageNumber root, PageNumber sequence_root) noexcept {
     root_ = root;
     sequence_root_ = sequence_root;

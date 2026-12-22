@@ -111,6 +111,7 @@ Result<std::unique_ptr<Cursor>> Transaction::open_cursor(VersionedTable& table, 
   }
   std::unique_ptr<Cursor> cursor(
       new Cursor(this, &table, std::move(range), std::move(registration).value(), metrics_));
+  cursor->kept_ = table.weak_from_this().lock();  // it may read on after the transaction ends
   cursors_.push_back(cursor.get());  // if this throws, ~Cursor finds nothing to detach
   return Result<std::unique_ptr<Cursor>>(std::move(cursor));
 }
@@ -196,8 +197,18 @@ const StagedWrites* Transaction::own_writes(const VersionedTable* table) const {
 }
 
 void Transaction::use_table(const VersionedTable& table) {
-  const auto it = tables_.emplace(table.id(), &table).first;  // may throw: no change
-  SQLITE_MT_CHECK(it->second == &table, "two tables with the same id in one transaction");
+  kept_tables_.reserve(kept_tables_.size() + 1);  // may throw: no change
+  const auto inserted = tables_.emplace(table.id(), &table);  // may throw: no change
+  SQLITE_MT_CHECK(inserted.first->second == &table, "two tables with the same id in one transaction");
+  if (inserted.second) {
+    std::shared_ptr<const VersionedTable> owner = table.weak_from_this().lock();
+    if (owner) kept_tables_.push_back(std::move(owner));  // within the reserved capacity
+  }
+}
+
+void Transaction::hold(const VersionedTable& table) {
+  check_active();
+  use_table(table);
 }
 
 void Transaction::discard_writes(VersionedTable& table) { writes_.erase(&table); }
@@ -490,6 +501,7 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) noex
   txn.writes_.clear();
   txn.inserts_.clear();
   txn.tables_.clear();
+  txn.kept_tables_.clear();  // may free a table nobody else holds (memory only)
   txn.snapshot_.release();
 }
 

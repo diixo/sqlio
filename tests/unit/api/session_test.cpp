@@ -1089,6 +1089,32 @@ TEST(SessionTest, SqliteSequenceIsWhatSqliteWrites) {
   EXPECT_EQ(sequence(theirs), "a=9223372036854775807 b=4 c=5 ");
 }
 
+// Garbage collection runs as commits go (Database::after_commit, every
+// kGcEveryCommits commits): old versions no snapshot can see are reclaimed,
+// so a row updated again and again does not keep every version (FR-TX-08).
+TEST(SessionTest, OldVersionsAreReclaimedAsCommitsGo) {
+  MemoryVfs vfs;
+  StorageOptions create;
+  create.create = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, "gc.db", create)).value();
+  Session s(*db);
+  const auto run = [&](const std::string& sql) {
+    Result<std::unique_ptr<Statement>> st = s.prepare(sql);
+    if (!st.ok()) return st.status();
+    for (;;) {
+      const Result<bool> row = st.value()->step();
+      if (!row.ok()) return row.status();
+      if (!row.value()) return Status::Ok();
+    }
+  };
+  ASSERT_TRUE(run("CREATE TABLE t(id INTEGER PRIMARY KEY, n)").ok());
+  ASSERT_TRUE(run("INSERT INTO t VALUES (1, 0)").ok());
+  for (int i = 0; i < 500; ++i) ASSERT_TRUE(run("UPDATE t SET n = n + 1 WHERE id = 1").ok());
+  const Metrics& metrics = db->manager().metrics();
+  EXPECT_GE(metrics.get(Counter::kGcRuns), 500 / Database::kGcEveryCommits);
+  EXPECT_GE(metrics.get(Counter::kVersionsReclaimed), 400u);
+}
+
 }  // namespace
 }  // namespace api
 }  // namespace sqlite_mt

@@ -292,6 +292,127 @@ TEST(DdlTest, AUserOfADroppedTableConflictsAndOldSnapshotsExpire) {
   EXPECT_EQ(db->table("t").status().code(), StatusCode::kNotFound);
 }
 
+// M4-14: the objects of tables nothing can reach go at the next DDL
+// statement, so CREATE ... ROLLBACK and CREATE/DROP loops keep memory
+// bounded; transactions and cursors that still use a dropped table keep its
+// object alive and get SNAPSHOT_TOO_OLD from it, never freed memory.
+TEST(DdlTest, UnreachableTableObjectsAreReleased) {
+  TempDir dir;
+  OsVfs vfs;
+  auto db = open_db(vfs, dir.file("release.db"), test_support::created_options());
+  require_ok(db->create_table("keep", "CREATE TABLE keep(a INTEGER PRIMARY KEY, b)"), "create keep");
+  // Creations that never commit: rolled back, or failing their commit.
+  for (int i = 0; i < 200; ++i) {
+    auto txn = db->manager().begin();
+    require_ok(db->create_table(*txn, "CREATE TABLE x(a INTEGER PRIMARY KEY, b)"), "create x");
+    VersionedTable* x = table_in(*db, *txn, "x");
+    ASSERT_NE(x, nullptr);
+    txn->put(*x, encode_rowid(1), record("x"));
+    db->manager().rollback(*txn);
+  }
+  {
+    auto first = db->manager().begin();
+    auto second = db->manager().begin();
+    require_ok(db->create_table(*first, "CREATE TABLE y(a)"), "create y");
+    require_ok(db->create_table(*second, "CREATE TABLE y(b)"), "create y again");
+    require_ok(db->manager().commit(*first), "commit y");
+    EXPECT_EQ(db->manager().commit(*second).code(), StatusCode::kConflict);
+  }
+  // Committed creations and drops.
+  for (int i = 0; i < 200; ++i) {
+    require_ok(db->create_table("z", "CREATE TABLE z(a INTEGER PRIMARY KEY, b)"), "create z");
+    auto txn = db->manager().begin();
+    require_ok(db->drop_table(*txn, "z", false), "drop z");
+    require_ok(db->manager().commit(*txn), "commit drop z");
+  }
+  // keep, y, and at most the last loop's leftovers.
+  EXPECT_LE(db->table_objects(), 4u);
+  // Drops alone release too (each DROP statement sweeps the earlier ones).
+  for (int i = 0; i < 50; ++i) {
+    const std::string name = "d" + std::to_string(i);
+    require_ok(db->create_table(name, "CREATE TABLE " + name + "(a)"), "create d");
+    auto use = db->manager().begin();
+    ASSERT_NE(table_in(*db, *use, name), nullptr);  // opens its object
+    db->manager().rollback(*use);
+  }
+  const std::size_t with_d = db->table_objects();
+  for (int i = 0; i < 50; ++i) {
+    auto txn = db->manager().begin();
+    require_ok(db->drop_table(*txn, "d" + std::to_string(i), false), "drop d");
+    require_ok(db->manager().commit(*txn), "commit drop d");
+  }
+  EXPECT_LE(db->table_objects(), with_d - 49);
+  // A creation still running stays, though another DDL statement sweeps.
+  {
+    auto txn = db->manager().begin();
+    require_ok(db->create_table(*txn, "CREATE TABLE a(x)"), "create a");
+    require_ok(db->create_table(*txn, "CREATE TABLE b(x)"), "create b, which sweeps");
+    EXPECT_NE(table_in(*db, *txn, "a"), nullptr);
+    db->manager().rollback(*txn);
+  }
+
+  // A reader and a cursor that use a table keep it past its drop.
+  require_ok(db->create_table("t", "CREATE TABLE t(a INTEGER PRIMARY KEY, b)"), "create t");
+  {
+    auto fill = db->manager().begin();
+    VersionedTable* t = table_in(*db, *fill, "t");
+    for (int i = 1; i <= 50; ++i) fill->put(*t, encode_rowid(i), record("r"));
+    require_ok(db->manager().commit(*fill), "fill t");
+  }
+  auto reader = db->manager().begin();
+  VersionedTable* t = table_in(*db, *reader, "t");
+  ASSERT_NE(t, nullptr);
+  Result<std::unique_ptr<Cursor>> cursor = reader->open_cursor(*t, KeyRange::all());
+  ASSERT_TRUE(cursor.ok());
+  ASSERT_TRUE(cursor.value()->next(10).ok());
+  auto late = db->manager().begin();  // an old snapshot that has not used t yet
+  auto resolver = db->manager().begin();  // has found t, not read it yet
+  VersionedTable* found = table_in(*db, *resolver, "t");
+  ASSERT_EQ(found, t);
+  {
+    auto dropper = db->manager().begin();
+    require_ok(db->drop_table(*dropper, "t", false), "drop t");
+    require_ok(db->manager().commit(*dropper), "commit drop t");
+  }
+  const std::size_t before = db->table_objects();
+  require_ok(db->create_table("u", "CREATE TABLE u(a)"), "a DDL statement releases t");
+  EXPECT_LE(db->table_objects(), before) << "t left the database, u came";
+  EXPECT_EQ(reader->get(*t, encode_rowid(1)).status().code(), StatusCode::kSnapshotTooOld);
+  EXPECT_EQ(cursor.value()->next(10).status().code(), StatusCode::kSnapshotTooOld);
+  EXPECT_EQ(resolver->get(*found, encode_rowid(1)).status().code(), StatusCode::kSnapshotTooOld);
+  db->manager().rollback(*resolver);
+  const auto resolved = db->resolve_table(*late, "t");
+  ASSERT_TRUE(resolved.ok());
+  ASSERT_TRUE(resolved.value().has_value()) << "the old snapshot still sees t in the catalog";
+  EXPECT_EQ(resolved.value()->table_status.code(), StatusCode::kSnapshotTooOld);
+  cursor.value().reset();
+  db->manager().rollback(*reader);
+  db->manager().rollback(*late);
+
+  // A cursor reading on after its transaction committed is the only holder
+  // of its table when the table is dropped and released.
+  require_ok(db->create_table("c", "CREATE TABLE c(a INTEGER PRIMARY KEY, b)"), "create c");
+  {
+    auto fill = db->manager().begin();
+    VersionedTable* c = table_in(*db, *fill, "c");
+    for (int i = 1; i <= 50; ++i) fill->put(*c, encode_rowid(i), record("r"));
+    require_ok(db->manager().commit(*fill), "fill c");
+  }
+  auto detached = db->manager().begin();
+  Result<std::unique_ptr<Cursor>> after_commit = detached->open_cursor(*table_in(*db, *detached, "c"), KeyRange::all());
+  ASSERT_TRUE(after_commit.ok());
+  ASSERT_TRUE(after_commit.value()->next(10).ok());
+  require_ok(db->manager().commit(*detached), "commit the cursor's transaction");
+  detached.reset();
+  {
+    auto dropper = db->manager().begin();
+    require_ok(db->drop_table(*dropper, "c", false), "drop c");
+    require_ok(db->manager().commit(*dropper), "commit drop c");
+  }
+  require_ok(db->create_table("v", "CREATE TABLE v(a)"), "a DDL statement releases c");
+  EXPECT_EQ(after_commit.value()->next(10).status().code(), StatusCode::kSnapshotTooOld);
+}
+
 // A transaction that dropped a table and then wrote to it through a
 // pointer kept from before cannot commit: the writes would reach freed
 // pages. Nothing of the commit stays.
@@ -671,7 +792,11 @@ TEST(DdlTest, AFailedDdlCommitLeavesEverythingAsItWas) {
   ASSERT_NE(earlier_table, nullptr);
   earlier->put(*earlier_table, encode_rowid(1), record("earlier"));
   require_ok(db->manager().commit(*earlier), "commit earlier");
-  VersionedTable* gone = db->table("gone").value();
+  // A transaction from before the drop holds gone (the database lets its
+  // object go at the next DDL statement, M4-14).
+  auto gone_reader = db->manager().begin();
+  VersionedTable* gone = table_in(*db, *gone_reader, "gone");
+  ASSERT_NE(gone, nullptr);
   auto drop_gone = db->manager().begin();
   require_ok(db->drop_table(*drop_gone, "gone", false), "drop gone");
   require_ok(db->manager().commit(*drop_gone), "commit drop gone");
@@ -685,13 +810,23 @@ TEST(DdlTest, AFailedDdlCommitLeavesEverythingAsItWas) {
   ASSERT_NE(fresh, nullptr);
   txn->put(*fresh, "not a row id", record("x"));  // refused at apply
   EXPECT_NE(db->manager().commit(*txn).code(), StatusCode::kOk);
+  // fresh's object never got installed: the next DDL statement lets it go,
+  // though the finished transaction object still exists (M4-14).
+  const std::size_t with_fresh = db->table_objects();
+  {
+    auto sweep = db->manager().begin();
+    require_ok(db->drop_table(*sweep, "nothing", true), "a DDL statement");
+    db->manager().rollback(*sweep);
+  }
+  EXPECT_EQ(db->table_objects(), with_fresh - 1);
 
   EXPECT_EQ(db->table("old").value(), old_table);
   EXPECT_EQ(db->table("fresh").status().code(), StatusCode::kNotFound);
   auto reader = db->manager().begin();
   EXPECT_EQ(reader->get(*old_table, encode_rowid(1)).value().value, record("kept"));
   EXPECT_EQ(reader->get(*earlier_table, encode_rowid(1)).value().value, record("earlier"));
-  EXPECT_EQ(reader->get(*gone, encode_rowid(1)).status().code(), StatusCode::kSnapshotTooOld);
+  EXPECT_EQ(gone_reader->get(*gone, encode_rowid(1)).status().code(), StatusCode::kSnapshotTooOld);
+  db->manager().rollback(*gone_reader);
   db->manager().rollback(*reader);
   auto writer = db->manager().begin();
   writer->put(*earlier_table, encode_rowid(2), record("later"));

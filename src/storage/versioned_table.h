@@ -77,7 +77,10 @@ struct VersionInfo {
 // under the exclusive latch and only after setting the flag, so a reader
 // either sees the flag or reads versions that are still there. An expired
 // read returns `expired` and no data, never wrong rows.
-class VersionedTable {
+// A table owned through a std::shared_ptr (a database's tables) can be kept
+// alive by those who use it (transactions, cursors) after its owner lets
+// it go (enable_shared_from_this; a table owned otherwise is not).
+class VersionedTable : public std::enable_shared_from_this<VersionedTable> {
  public:
   VersionedTable();                    // a unique automatic id
   // A durable table (M3-12): `base` holds the latest committed version of
@@ -114,6 +117,7 @@ class VersionedTable {
   // table's (prepare_install hands it over), and a read that starts now
   // finds the pages as they were.
   void undo_dropped() noexcept;
+  bool dropped() const noexcept { return dropped_.load(std::memory_order_acquire); }
 
   // The durable base, or nullptr (for the catalog's DDL, M4-5).
   TableBase* base() noexcept { return base_.get(); }

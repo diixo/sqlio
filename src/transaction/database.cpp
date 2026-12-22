@@ -135,9 +135,10 @@ Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, c
     resolved.table_status = Status(StatusCode::kUnsupported, "sqlite_sequence is kept by sqlite-mt, not opened as a table");
     return std::optional<ResolvedTable>(std::move(resolved));
   }
-  Result<VersionedTable*> table = object_table(resolved.entry);
+  Result<std::shared_ptr<VersionedTable>> table = object_table(resolved.entry);
   if (table.ok()) {
-    resolved.table = table.value();
+    txn.hold(*table.value());  // before `table` goes: a DDL statement may let the database's reference go
+    resolved.table = table.value().get();
   } else {
     resolved.table_status = table.status();
   }
@@ -153,7 +154,9 @@ Result<VersionedTable*> Database::table(const std::string& name) {
   const Result<std::optional<catalog::CatalogEntry>> entry = committed_entry(name);
   if (!entry.ok()) return entry.status();
   if (!entry.value() || entry.value()->type != "table") return kNoSuchTable;
-  return object_table(*entry.value());
+  Result<std::shared_ptr<VersionedTable>> table = object_table(*entry.value());
+  if (!table.ok()) return table.status();
+  return table.value().get();
 }
 
 Result<std::optional<catalog::CatalogEntry>> Database::committed_entry(const std::string& name) {
@@ -167,24 +170,24 @@ Result<std::optional<catalog::CatalogEntry>> Database::committed_entry(const std
   return std::optional<catalog::CatalogEntry>(std::move(entry).value());
 }
 
-Result<VersionedTable*> Database::object_table(const catalog::CatalogEntry& entry) {
+Result<std::shared_ptr<VersionedTable>> Database::object_table(const catalog::CatalogEntry& entry) {
   {
     std::lock_guard<std::mutex> guard(tables_mutex_);
     const auto it = tables_.find(entry.object_id);
-    if (it != tables_.end()) return it->second.get();
+    if (it != tables_.end()) return it->second;
   }
   // Not opened yet: a committed table, opened from the file between commits
   // (page 1 may be changing in one), and registered before the commit
   // mutex is released, so that a commit dropping it finds it and marks it
   // dropped. tables_mutex_ is taken under the commit mutex, as commits do.
-  VersionedTable* result = nullptr;
+  std::shared_ptr<VersionedTable> result;
   const Status status = manager_->run_exclusive([&]() -> Status {
     if (closed_) return kClosed;  // close() sets it before it takes the mutex
     {
       std::lock_guard<std::mutex> guard(tables_mutex_);
       const auto it = tables_.find(entry.object_id);
       if (it != tables_.end()) {  // another thread opened it meanwhile
-        result = it->second.get();
+        result = it->second;
         return Status::Ok();
       }
     }
@@ -196,8 +199,8 @@ Result<VersionedTable*> Database::object_table(const catalog::CatalogEntry& entr
     Result<std::unique_ptr<VersionedTable>> table = open_durable_table(*storage_.pager, entry.name);
     if (!table.ok()) return table.status();
     std::lock_guard<std::mutex> guard(tables_mutex_);
-    result = table.value().get();
-    tables_.emplace(entry.object_id, std::move(table).value());
+    result = std::shared_ptr<VersionedTable>(std::move(table).value());
+    tables_.emplace(entry.object_id, result);
     return Status::Ok();
   });
   if (!status.ok()) return status;
@@ -255,6 +258,7 @@ Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& cre
                                    bool apply) {
   if (closed_) return kClosed;
   if (catalog_ == nullptr) return catalog_status_;
+  if (apply) release_unreachable_tables();
   const std::string& name = create.table.name;
   if (!create.table.schema.empty() && !schemadef::same_name(create.table.schema, "main")) {
     return Status(StatusCode::kUnsupported, "a schema other than main is not supported");
@@ -325,11 +329,19 @@ Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& cre
   // leaves at most an object nothing names.
   std::unique_ptr<BtreeTableBase> base = BtreeTableBase::fresh(*storage_.pager, name, schema.value()->autoincrement);
   BtreeTableBase* raw = base.get();
-  auto table = std::make_unique<VersionedTable>(std::unique_ptr<TableBase>(std::move(base)));
+  auto table = std::make_shared<VersionedTable>(std::unique_ptr<TableBase>(std::move(base)));
+  txn.hold(*table);  // until the transaction ends: nothing else can reach it before its commit
   {
+    // created_bases_ first: a table registered without it would never count
+    // as a creation the sweep may let go.
     std::lock_guard<std::mutex> guard(tables_mutex_);
-    tables_.emplace(entry.object_id, std::move(table));
     created_bases_.emplace(entry.object_id, raw);
+    try {
+      tables_.emplace(entry.object_id, std::move(table));
+    } catch (...) {
+      created_bases_.erase(entry.object_id);
+      throw;
+    }
   }
   txn.put(catalog_->table(), std::move(key), std::move(value));
   if (stage_sequence) {
@@ -352,6 +364,7 @@ Status Database::check_drop_table(Transaction& txn, const std::string& name, boo
 Status Database::drop_table_impl(Transaction& txn, const std::string& name, bool if_exists, bool apply) {
   if (closed_) return kClosed;
   if (catalog_ == nullptr) return catalog_status_;
+  if (apply) release_unreachable_tables();
   // The schema table is found under both names and may not be dropped
   // (sqlite3LocateTable, tableMayNotBeDropped).
   if (schemadef::same_name(name, "sqlite_master") || schemadef::same_name(name, "sqlite_schema")) {
@@ -401,6 +414,58 @@ Status Database::drop_table_impl(Transaction& txn, const std::string& name, bool
   const auto it = tables_.find(entry.object_id);
   if (it != tables_.end()) txn.discard_writes(*it->second);
   return Status::Ok();
+}
+
+void Database::release_unreachable_tables() {
+  // The objects go out of the locks: a dropped table may hold every version
+  // written to it, and freeing that under the commit mutex would hold up
+  // every commit (map nodes move without allocating).
+  std::map<std::uint64_t, std::shared_ptr<VersionedTable>> released;
+  (void)manager_->run_exclusive([&]() -> Status {
+    std::lock_guard<std::mutex> guard(tables_mutex_);
+    for (auto it = tables_.begin(); it != tables_.end();) {
+      const auto created = created_bases_.find(it->first);
+      const bool never_installed = created != created_bases_.end() && created->second->root() == 0;
+      // use_count under tables_mutex_: object_table, the only way to the
+      // object for a transaction that does not hold it, needs this mutex.
+      if (it->second->dropped() || (never_installed && it->second.use_count() == 1)) {
+        if (created != created_bases_.end()) created_bases_.erase(created);
+        released.insert(tables_.extract(it++));  // freed below, or by its last holder
+      } else {
+        ++it;
+      }
+    }
+    return Status::Ok();
+  });
+}
+
+void Database::after_commit() noexcept {
+  if (closed_ || commits_since_gc_.fetch_add(1) + 1 < kGcEveryCommits) return;
+  if (gc_running_.exchange(true)) return;
+  commits_since_gc_.store(0);
+  try {
+    // Held while the run goes: a DDL statement may let the database's
+    // references go meanwhile.
+    std::vector<std::shared_ptr<VersionedTable>> held;
+    {
+      std::lock_guard<std::mutex> guard(tables_mutex_);
+      held.reserve(tables_.size());
+      for (const auto& entry : tables_) held.push_back(entry.second);
+    }
+    std::vector<VersionedTable*> tables;
+    tables.reserve(held.size() + 1);
+    for (const auto& table : held) tables.push_back(table.get());
+    if (catalog_ != nullptr) tables.push_back(&catalog_->table());
+    (void)manager_->collect_garbage(tables);
+  } catch (const std::bad_alloc&) {
+    // Nothing lost: the versions stay for a later run.
+  }
+  gc_running_.store(false);
+}
+
+std::size_t Database::table_objects() {
+  std::lock_guard<std::mutex> guard(tables_mutex_);
+  return tables_.size();
 }
 
 // --- CatalogFiles: inside a commit, under the commit mutex -----------------------

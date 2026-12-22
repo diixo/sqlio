@@ -172,6 +172,10 @@ class Transaction {
   // and installs them (ascending table id); for tests and diagnostics.
   std::vector<const VersionedTable*> written_tables() const;
 
+  // Keeps `table` alive until the transaction ends, as using it does (for
+  // a table it created and has not used yet: Database::create_table).
+  void hold(const VersionedTable& table);
+
  private:
   friend class Cursor;
   friend class TransactionManager;
@@ -247,6 +251,9 @@ class Transaction {
   // table first and aborts if another table with the same id is there.
   std::map<TableId, const VersionedTable*> tables_;
   void use_table(const VersionedTable& table);
+  // A table this transaction used stays alive while the transaction runs
+  // (one its database owns through a shared_ptr; see VersionedTable).
+  std::vector<std::shared_ptr<const VersionedTable>> kept_tables_;
   // The entries for `table`, created if needed (use_table already ran).
   StagedWrites& writes_for(VersionedTable& table);
   std::set<std::string, std::less<>>& inserts_for(VersionedTable& table);
@@ -321,6 +328,7 @@ class Cursor {
   State state_ = State::kAttached;
   Transaction* txn_;  // while attached
   VersionedTable* table_;
+  std::shared_ptr<const VersionedTable> kept_;  // the table, alive while the cursor is (see VersionedTable)
   KeyRange remaining_;
   Snapshot registration_;
   StagedWrites frozen_;  // after commit: own writes in the unread range

@@ -151,6 +151,7 @@ Status Session::commit() {
   }
   record(*txn_);
   txn_.reset();
+  if (committed.ok()) db_.after_commit();
   return committed;
 }
 
@@ -447,6 +448,7 @@ Status Statement::run_autocommit() {
     if (txn->active()) manager.rollback(*txn);  // timed out waiting for the exclusive writer
     session_.record(*txn);
     if (status.ok()) {
+      session_.db_.after_commit();
       if (dml) session_.count(result);  // the attempt that committed
       return status;
     }
@@ -467,6 +469,7 @@ Status Statement::run_autocommit() {
         }
         status = manager.commit(*exclusive.value());
         session_.record(*exclusive.value());
+        if (status.ok()) session_.db_.after_commit();
         if (status.ok()) manager.metrics().add(Counter::kAutocommitRetries);
         return status.ok() ? status : failed(status, &result);
       }
