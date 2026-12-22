@@ -1,6 +1,6 @@
 # Requirements
 
-**Status:** Draft for M0 owner review. Nothing here is approved until [`progress.md`](progress.md) records the approval.
+**Status:** Approved at the M0 review (recorded in [`progress.md`](progress.md)); changes since are recorded there.
 **Source:** [`SQLITE_CPP17_SDLC.md`](SQLITE_CPP17_SDLC.md) (specification v0.1). Section references such as §5.3 point into that document.
 
 Each requirement has an ID. Tests, ADRs and pull requests cite these IDs so every requirement can be traced to code and evidence ([`roadmap.md`](roadmap.md) keeps the trace table).
@@ -77,7 +77,7 @@ These come straight from the specification. Changing any of them needs an ADR an
 |---|---|---|
 | FR-SQL-01 | SQL MVP: CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, WHERE, expressions, parameters, ORDER BY, LIMIT, INTEGER/REAL/TEXT/BLOB/NULL, PRIMARY KEY, BEGIN/COMMIT/ROLLBACK. | M4 |
 | FR-SQL-02 | Prepared statements with real value binding (qmark first, named later). | M4 |
-| FR-SQL-03 | ORM baseline: joins, aggregates, GROUP BY/HAVING, DISTINCT, OFFSET, secondary indexes, UNIQUE/NOT NULL/CHECK, foreign keys, introspection. | M6 |
+| FR-SQL-03 | ORM baseline: joins, aggregates, GROUP BY/HAVING, DISTINCT, secondary indexes, UNIQUE/NOT NULL/CHECK, foreign keys, introspection (OFFSET came with LIMIT in M4). | M6 |
 | FR-SQL-04 | Unsupported syntax fails with a clear error; nothing is silently approximated. | M4 onward |
 | FR-SQL-05 | Compatibility is tracked in [`compatibility/matrix.md`](compatibility/matrix.md) and checked by differential tests against a pinned SQLite. | M4 onward |
 

@@ -1,6 +1,6 @@
 # Architecture
 
-**Status:** Draft for M0 owner review. Decisions referenced here are recorded in [`adr/`](adr/). Code sketches are illustrative interfaces, not existing code.
+**Status:** Approved at the M0 review and kept current through M4. Decisions referenced here are recorded in [`adr/`](adr/). Code sketches are illustrative interfaces; the code is the reference where they differ.
 
 ## 1. Module map and dependency rules
 
@@ -40,7 +40,7 @@ Rules:
 - Exceptions are not used for control flow. `std::bad_alloc` and other exceptions from the standard library are caught at the C ABI boundary and converted to codes (CON-09).
 - After `IO_ERROR` during commit or `COMMIT_OUTCOME_UNKNOWN`, the database enters a *read-only-until-reopen* state; it never reports success or rollback it cannot prove (spec §6.2).
 
-## 3. Core interfaces (M1–M2)
+## 3. Core interfaces (from M1–M2)
 
 ```cpp
 // core: bounded, checked decoding of untrusted bytes (FR-DUR-05)
@@ -133,7 +133,7 @@ Each invariant names the test family that checks it ([`testing/strategy.md`](tes
 - One shared `Engine` per database file per process (`api/database_registry`, M4-10: the C ABI's connections share it; it closes with its last connection; an engine opened read-only is not reopened for writing while in use, such an open fails with `SQLITE_BUSY`). The registry is keyed by OS file identity (`FILE_ID_INFO` from `GetFileInformationByHandleEx` on Windows, which is unique on ReFS too; `st_dev` + `st_ino` on POSIX), not by path, so aliases share one engine (spec §5.2).
 - Client threads execute their own transactions; the engine does not move user transactions to internal threads.
 - The internal worker pool (M2 skeleton, used from M3 for group commit and from M7 for parallel operators) has a fixed configurable size. Tasks never block waiting for subtasks queued on the same pool; a waiting parent runs the subtask it waits for itself if it has not started (help-while-waiting), and blocks only on a subtask already running elsewhere, so an exhausted pool cannot deadlock (spec §5.2). M2: `ThreadPool` in `src/scheduler/`, FIFO queue with an optional bound (`LIMIT_EXCEEDED` when full), exceptions rethrown to the waiter.
-- Interruption: each connection has an atomic cancel flag checked before every operation of a statement and between scan batches (M2; between rows and operators once there is an executor); `interrupt()` from another thread sets it. It is cleared when a statement starts, so it affects only statements running at that time, and an interrupted statement rolls back its transaction.
+- Interruption: each connection has an atomic cancel flag checked before every operation of a statement and between scan batches (M2; and between rows in the executor since M4-7); `interrupt()` from another thread sets it. It is cleared when a statement starts while no other statement of the session runs, so it affects only statements running at that time; an interrupted write takes back its own changes and, in an explicit transaction, rolls the transaction back (SQL spec §2.6), an interrupted read just stops.
 - `timeout` (D23) bounds every wait the engine does on behalf of a statement: the process lock at open, latch acquisition, the total of internal autocommit retries including the wait for `visible_ts` (ADR-0001), and the waits for the exclusive-writer token: at `BEGIN IMMEDIATE`/`EXCLUSIVE` (with its wait for `visible_ts`) and at the commit of a transaction with writes while another transaction holds it (ADR-0008). When it expires the statement fails with `BUSY_TIMEOUT`. Conflicts of explicit transactions are returned immediately and do not wait.
 
 ## 7. Multi-process policy until M8
@@ -142,4 +142,4 @@ On open, the engine takes SQLite's exclusive lock on the database file itself: b
 
 ## 8. Observability
 
-Counters from M2 (`core/metrics.h`, owned by the `TransactionManager`; roadmap M2-11): transactions begun, read-write and read-only commits, rollbacks, failed commits by reason (`CONFLICT`, `CONSTRAINT`, `NO_MEMORY`, `SNAPSHOT_TOO_OLD`), reads failed with `SNAPSHOT_TOO_OLD`, autocommit retries, interrupts, busy timeouts, GC runs, versions reclaimed, registrations expired, total commit critical-section hold time (which contains validation), and read- and scan-set entries validated; the oldest active snapshot's age (in commits) is a gauge, `oldest_snapshot_lag()`, and GC reports the bytes held by old versions. Version chain length distributions and timing histograms come with the benchmarks (M7). Exposed through the C ABI as a key/value snapshot by name and later through Python.
+Counters from M2 (`core/metrics.h`, owned by the `TransactionManager`; roadmap M2-11): transactions begun, read-write and read-only commits, rollbacks, failed commits by reason (`CONFLICT`, `CONSTRAINT`, `NO_MEMORY`, `SNAPSHOT_TOO_OLD`), reads failed with `SNAPSHOT_TOO_OLD`, autocommit retries, interrupts, busy timeouts, GC runs, versions reclaimed, registrations expired, total commit critical-section hold time (which contains validation), and read- and scan-set entries validated; the oldest active snapshot's age (in commits) is a gauge, `oldest_snapshot_lag()`, and GC reports the bytes held by old versions. Version chain length distributions and timing histograms come with the benchmarks (M7). Not in the C ABI yet; to be exposed through it (and through Python) later.

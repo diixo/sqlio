@@ -7,11 +7,11 @@
 
 An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. The name stands for SQLite-like, multithreaded ("mt").
 
-Databases are stored in SQLite format 3, so files created by SQLite 3 are meant to be opened and written directly ([ADR-0007](docs/adr/0007-sqlite-format-3-compatibility.md); not implemented yet, M3–M4).
+Databases are stored in SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written, and sqlite-mt's files open in SQLite ([ADR-0007](docs/adr/0007-sqlite-format-3-compatibility.md)); content outside the supported subset opens read-only.
 
 sqlite-mt is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
 
-**Status: milestone M2 (concurrent transactions); M0 and M1 are done. There is no SQL engine yet, only core building blocks**, and nothing in the [compatibility matrix](docs/compatibility/matrix.md) is implemented. Do not use this for data.
+**Status: milestone M4 (SQL MVP) is in progress: its last tasks (M4-13) and its gate are under review; M0–M3 are done.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlite_mt_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
 
 ## Documents
 
@@ -20,7 +20,9 @@ sqlite-mt is an independent project. It is not affiliated with, sponsored by or 
 | [Specification](docs/SQLITE_CPP17_SDLC.md) | Original product and SDLC brief |
 | [Requirements](docs/requirements.md) | Requirement IDs, ambiguities and proposed resolutions |
 | [Architecture](docs/architecture.md) | Modules, transaction lifecycle, invariants |
-| [ADRs](docs/adr/) | Concurrency control, storage, SQL front end, Python bindings, toolchain |
+| [ADRs](docs/adr/) | Concurrency control, storage, SQL front end, Python bindings, toolchain and CI, packaging, SQLite format 3, SQLite API equivalents and exclusive transactions, the conformance toolset, the C ABI |
+| [SQL subset](docs/sql/spec.md) | The M4 SQL subset, value semantics and the differences from SQLite |
+| [Compatibility matrix](docs/compatibility/matrix.md) | What is implemented, partial, unsupported or planned |
 | [Testing strategy](docs/testing/strategy.md) | Test families and rules |
 | [Roadmap](docs/roadmap.md) | Milestones, backlog with acceptance criteria, risks, traceability |
 | [Progress](docs/progress.md) | Actual status, owner decisions, waivers |

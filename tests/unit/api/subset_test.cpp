@@ -112,6 +112,12 @@ TEST(SubsetTest, EverythingOutsideTheSubsetIsUnsupported) {
     }
   }
   sqlite3_close(oracle);
+
+  // Threat model T9: no extension loading (the oracle is built without it,
+  // so it is checked on sqlite-mt alone).
+  Result<std::unique_ptr<Statement>> load = session.prepare("SELECT load_extension('x')");
+  Status loaded = load.ok() ? load.value()->step().status() : load.status();
+  EXPECT_EQ(loaded.code(), StatusCode::kUnsupported) << loaded.to_string();
 }
 
 }  // namespace

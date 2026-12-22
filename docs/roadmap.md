@@ -1,8 +1,8 @@
 # Roadmap and backlog
 
-**Status:** Draft for M0 owner review. Milestones and gates come from spec §12; a milestone starts only after the previous gate passes or a waiver is recorded in [`progress.md`](progress.md) (CON-11).
+**Status:** Approved at the M0 review; M1–M4 refined with the owner (recorded in [`progress.md`](progress.md)). Milestones and gates come from spec §12; a milestone starts only after the previous gate passes or a waiver is recorded in [`progress.md`](progress.md) (CON-11).
 
-Each task is one reviewable pull request (a vertical slice where possible). "Accept" lists the evidence that closes it. M1 and M2 are detailed; later milestones are refined at the end of the milestone before them.
+Each task is one reviewable pull request (a vertical slice where possible). "Accept" lists the evidence that closes it. M1–M4 are detailed; later milestones are refined at the end of the milestone before them.
 
 ## M0 — Discovery
 
@@ -102,7 +102,7 @@ Goal: the SQL subset of FR-SQL-01 on the transactions and storage of M2-M3, thro
 | M4-13 | Gate M4 gaps (from the gate audit, 2026-12-22, owner's choice of scope), in three parts: M4-13a SQLITE_LIMIT_LENGTH during execution (values, records, column names, schema rows) and `max_result_buffer` on what a statement buffers; M4-13b tests: every construct outside the subset gives UNSUPPORTED, SQL histories with DDL and exclusive transactions, a transaction conflicting with DDL on its table at the SQL level, files written through SQL checked by SQLite, the differential gaps (`IS DISTINCT FROM`, `substring`, parameters and `LIMIT m, n` in the generator, extended result codes); M4-13c the compatibility matrix and the documents still describing M0-M2. Left for later with the owner's agreement: a fuzz target that executes SQL, and the memory of objects from rolled-back CREATEs | M4-12 | Each part's tests pass in CI; the matrix states M4 | NFR-SEC-02, FR-SQL-04, FR-SQL-05, FR-TX-09, FR-FMT-02 |
 
 **Gate M4:** differential tests for the supported subset; transactional SQL concurrency tests.
-## M3–M10 (refined later)
+## M3–M10 (first plan; M3 and M4 are refined above)
 
 | Milestone | First tasks | Gate (spec §12) |
 |---|---|---|

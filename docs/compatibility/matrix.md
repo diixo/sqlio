@@ -1,27 +1,35 @@
 # Compatibility matrix
 
-**Status:** Baseline at M0. Nothing is implemented yet.
-**Levels:** ✅ implemented and tested · 🟡 partial (limits listed) · ❌ unsupported (fails with a clear error) · ⏳ planned for the milestone shown.
-**Reference versions (to pin at M4):** SQLite 3.x for differential tests, Python 3.11–3.14, Django 5.2 LTS.
+**Status:** M4 (SQL MVP), checked against the pinned SQLite 3.55.0 by the differential tests (ADR-0009; [`../sql/spec.md`](../sql/spec.md) is the full subset). Python and Django come in M5–M6.
+**Levels:** ✅ implemented and tested · 🟡 partial (limits listed) · ❌ unsupported (fails with a clear error, `UNSUPPORTED`) · ⏳ planned for the milestone shown.
+**Reference versions:** SQLite 3.55.0 for the differential tests (pinned, ADR-0009), Python 3.11–3.14, Django 5.2 LTS.
 
 ## SQL
 
 | Feature | Status | Milestone | Notes |
 |---|---|---|---|
-| CREATE TABLE / DROP TABLE | ⏳ | M4 | |
-| INSERT / SELECT / UPDATE / DELETE | ⏳ | M4 | |
-| WHERE, expressions, ORDER BY, LIMIT | ⏳ | M4 | |
-| Bound parameters `?` | ⏳ | M4 | Named parameters `:name` at M5 |
-| INTEGER, REAL, TEXT, BLOB, NULL with SQLite affinity rules | ⏳ | M4 | Requirements §5 item 1 |
-| PRIMARY KEY | ⏳ | M4 | |
-| BEGIN / COMMIT / ROLLBACK | ⏳ | M4 | `BEGIN IMMEDIATE`/`EXCLUSIVE`: an exclusive transaction that never conflicts; other writers' commits wait while it runs, readers are not blocked (ADR-0008) |
-| Joins, aggregates, GROUP BY/HAVING, DISTINCT, OFFSET | ⏳ | M6 | |
-| Secondary indexes, UNIQUE, NOT NULL, CHECK, FOREIGN KEY | ⏳ | M6 | |
-| SAVEPOINT / RELEASE | ⏳ | M6 | |
-| ALTER TABLE | ⏳ | M6 | Strategy driven by Django's schema editor |
-| CTEs, window functions, triggers, UPSERT, views | ⏳ | M9+ | |
-| `PRAGMA` | ⏳ | M6 | Only pragmas the Python driver or Django need (`journal_mode`, `wal_checkpoint`, `foreign_keys`, `table_info`, ..., ADR-0008), each listed here when added |
-| Extensions (FTS5, R*Tree, `load_extension`) | ❌ | — | Non-goal (spec §2) |
+| CREATE TABLE [IF NOT EXISTS] | ✅ | M4 | Columns with any declared type (affinity as SQLite); `INTEGER PRIMARY KEY` in its column and table forms (the rowid), `AUTOINCREMENT` with `sqlite_sequence` (SQLite's exact text); transactional (ADR-0001) |
+| DROP TABLE [IF EXISTS] | ✅ | M4 | Transactional; frees the pages at commit; removes the table's `sqlite_sequence` row |
+| INSERT | ✅ | M4 | VALUES (several rows), `INSERT ... SELECT`, DEFAULT VALUES, with or without a column list |
+| SELECT | ✅ | M4 | One table or none; WHERE; expressions; ORDER BY (COLLATE, NULLS FIRST/LAST, result numbers and aliases); LIMIT/OFFSET and `LIMIT m, n`; `sqlite_schema`/`sqlite_master` read as the transaction sees it |
+| UPDATE / DELETE | ✅ | M4 | WHERE; an UPDATE may move a row by its rowid |
+| Expressions | 🟡 | M4 | Arithmetic, comparison, logical, bitwise and `\|\|` operators; CAST; CASE; IN lists; BETWEEN; LIKE/ESCAPE; `IS [NOT] DISTINCT FROM`; integer overflow to REAL; NULL logic, as SQLite. ❌: GLOB, REGEXP, MATCH, `->`/`->>`, `IN (SELECT ...)`, `EXISTS` |
+| Functions | 🟡 | M4 | `abs`, `coalesce`, `ifnull`, `length`, `lower`, `upper`, `nullif`, `round`, `substr`/`substring`, `typeof` (LIKE only as an operator); any other function is ❌ until M6 |
+| Collations BINARY, NOCASE, RTRIM | ✅ | M4 | Other collations ❌ |
+| Bound parameters `?`, `?NNN` | ✅ | M4 | Named parameters (`:name`, `@name`, `$name`) ❌ until M5 |
+| INTEGER, REAL, TEXT, BLOB, NULL with SQLite affinity rules | ✅ | M4 | SQL on a UTF-16 database is ❌ in M4; such files open read-only |
+| BEGIN [DEFERRED / IMMEDIATE / EXCLUSIVE], COMMIT/END, ROLLBACK | ✅ | M4 | `BEGIN IMMEDIATE`/`EXCLUSIVE`: an exclusive transaction that never conflicts; other writers' commits wait while it runs, readers are not blocked (ADR-0008) |
+| Tables SQLite wrote | 🟡 | M4 | Read, except `WITHOUT ROWID` and `STRICT` tables, tables with generated columns, `sqlite_sequence` and `sqlite_stat*` (❌ until M6). INSERT and UPDATE refused (M6) for tables with indexes, `NOT NULL` beyond the rowid or `CHECK`, and an INSERT that leaves out a column with a `DEFAULT`; writes to `sqlite_sequence` and `sqlite_stat*` refused. `WITHOUT ROWID`, `STRICT`, generated columns, virtual tables, views and triggers make the whole file read-only (`SQLITE_READONLY`) |
+| Limits | ✅ | M4 | `SQLITE_LIMIT_LENGTH` checked where SQLite checks it; lower defaults than SQLite (SQL text 16 MiB, values 64 MiB, parser nesting 200 levels); a statement's buffers bounded by `max_result_buffer` (1 GiB) |
+| C ABI (`sqlite_mt_*`) and C++ façade | ✅ | M4 | 42 functions mirroring SQLite's (ADR-0010); result codes per ADR-0008 |
+| Joins, subqueries, compound selects, aggregates, GROUP BY/HAVING, DISTINCT, window functions, `VALUES` as a select | ❌ | M6 | |
+| Secondary indexes, UNIQUE, NOT NULL, CHECK, FOREIGN KEY, DEFAULT, COLLATE on a column, a PRIMARY KEY that is not the rowid | ❌ | M6 | |
+| Conflict clauses, `REPLACE`, upsert, `RETURNING` | ❌ | M6+ | |
+| SAVEPOINT / RELEASE / ROLLBACK TO | ❌ | M6 | |
+| ALTER TABLE | ❌ | M6 | Strategy driven by Django's schema editor |
+| CTEs (`WITH`), triggers, views | ❌ | M9+ | |
+| `PRAGMA`, `ATTACH`, `VACUUM`, `ANALYZE`, `REINDEX`, `EXPLAIN` | ❌ | M6+ | Only pragmas the Python driver or Django need (`journal_mode`, `wal_checkpoint`, `foreign_keys`, `table_info`, ..., ADR-0008), each listed here when added |
+| Extensions (FTS5, R*Tree, `load_extension`) | ❌ | — | Not provided (ADR-0008; NFR-SEC-01; project specification §2, non-goals) |
 
 ## Documented intentional differences
 
@@ -31,10 +39,21 @@
 | Commit of an explicit transaction | Fails only on I/O, constraints, busy | May also fail with a conflict error, reported as `SQLITE_BUSY_SNAPSHOT` so SQLite retry loops apply; the caller retries. A lost uniqueness race is a constraint error. `BEGIN IMMEDIATE` transactions never conflict | ADR-0001, ADR-0008 |
 | Transaction state | `txn_state` is NONE after a deferred `BEGIN` until the first read | READ from `BEGIN` (the snapshot is taken at begin) | ADR-0008 |
 | Hooks | `commit_hook`/`update_hook` run inside the commit | Split into a pre-validation hook and a post-commit notification (M9) | ADR-0008 |
-| Rowid allocation | `max+1`, may reuse; `AUTOINCREMENT` never reuses, gaps only in some failure cases | Per-table counter outside validation, so concurrent inserts do not conflict; gaps after rollback; explicit rowids advance the counter. After the file is opened the counter starts at `max(rowid)+1` (`sqlite_sequence` for `AUTOINCREMENT`), as in SQLite, because the format has no place for it | Requirements §5 item 3, ADR-0007 |
-| File format | SQLite format 3 | SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written; our files open in SQLite. Content outside the supported subset (see below as it grows: triggers, `WITHOUT ROWID`, virtual tables, expression and partial indexes, UTF-16, auto-vacuum, reserved bytes) opens read-only. Not yet implemented (M3) | CON-08, ADR-0007 |
+| Rowid allocation | `max+1`, may reuse; `AUTOINCREMENT` never reuses, gaps only in some failure cases | Per-table counter outside validation, so concurrent inserts do not conflict; gaps after rollback; explicit rowids advance the counter. After the file is opened the counter starts at `max(rowid)+1` (`sqlite_sequence` for `AUTOINCREMENT`), as in SQLite, because the format has no place for it. Once the counter has handed out `INT64_MAX`, an insert without an explicit rowid is `SQLITE_FULL`, also without AUTOINCREMENT, where SQLite picks random free rowids | Requirements §5 item 3, ADR-0007 |
+| File format | SQLite format 3 | SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written; our files open in SQLite. Content outside the supported subset (triggers, views, `WITHOUT ROWID`, `STRICT`, virtual tables, generated columns, expression and partial indexes, UTF-16, auto-vacuum, reserved bytes) opens read-only (M3–M4) | CON-08, ADR-0007 |
 | Same file used by SQLite and sqlite-mt | Many SQLite processes share a file | One engine at a time: while sqlite-mt has it open, SQLite gets `SQLITE_BUSY`; shared access decided in M8 | ADR-0007 |
 | Multi-process write access | Supported | Second process rejected until M8 | Spec §5.5 |
+| `sqlite_sequence` before a positive rowid | An INSERT into an AUTOINCREMENT table writes `(table, 0)` even if it inserted no row | Written once a rowid above 0 is inserted; then the same value | SQL spec §9 |
+| Reads of a table dropped after the snapshot | A reader keeps its WAL snapshot of the table until its read transaction ends | `SNAPSHOT_TOO_OLD` (`SQLITE_ABORT`); a DDL commit that fails may have made such readers fail while it ran | SQL spec §9 |
+| A SELECT whose transaction rolled back | A read-only statement goes on reading (only cursors that write are tripped, `sqlite3RollbackAll`) | `SQLITE_ABORT_ROLLBACK` | SQL spec §9 (owner decision 2026-12-21) |
+| Constants with a function | Computed in the statement's prologue (an `integer overflow` even with `WHERE 0`; any oversized constant under a low `SQLITE_LIMIT_LENGTH`) | Computed when reached | SQL spec §9 |
+| DDL | — | The first AUTOINCREMENT table created by two concurrent transactions conflicts (`sqlite_sequence` comes with it); several CREATE/DROP in one transaction can give other root pages than SQLite | SQL spec §9 |
+| Parser nesting | 2500 parser-stack entries | 200 levels (a few entries each): every text within sqlite-mt's limit is within SQLite's | SQL spec §9 |
+| Failed statement | Transaction rolled back on `TOOBIG`, `FULL`, `NOMEM` without a statement journal | Only the statement is taken back | SQL spec §2.6, §9 |
+| Statement buffers | Sorts spill to temporary files | Each buffer bounded by `max_result_buffer` (1 GiB; C++ setting) | SQL spec §3.9 |
+| Connections to one file in a process | Each has its own pager | Share one engine; a read-write open fails with `SQLITE_BUSY` while it is open read-only; `:memory:` and the empty name are private databases (at most 1 GiB); `cache=shared` and `vfs=` refused | ADR-0010 |
+| C ABI calls | Serialized per connection (FULLMUTEX); a read-write open of a read-only file falls back to read-only | A call while another thread is inside a call on the same connection is `SQLITE_MISUSE`; such an open is `SQLITE_CANTOPEN`; unknown open flags are `SQLITE_MISUSE`; `txn_state`/`db_readonly` know only `main`; no `column_decltype` | ADR-0008, ADR-0010, SQL spec §9 |
+| Error messages | Contain names and values | Fixed texts (NFR-SEC-03) | Threat model T8 |
 
 Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its snapshot after `commit()` (ADR-0001).
 
@@ -63,7 +82,7 @@ Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its
 
 | Platform | Build | Tests | Wheels |
 |---|---|---|---|
-| Windows x64, MSVC | ⏳ M1 | ⏳ M1 | ⏳ M5 |
-| Linux x64, GCC and Clang | ⏳ M1 | ⏳ M1 | ⏳ M5 |
-| macOS ARM64, AppleClang | ⏳ M1 | ⏳ M1 | ⏳ M5 |
+| Windows x64, MSVC | ✅ CI | ✅ CI (Debug, Release, conformance) | ⏳ M5 |
+| Linux x64, GCC and Clang | ✅ CI | ✅ CI (ASan+UBSan, TSan, conformance, fuzzing, CMake 3.20) | ⏳ M5 |
+| macOS ARM64, AppleClang | ✅ manual workflow | 🟡 run by hand (hosted runners often unavailable; ADR-0005 amendment) | ⏳ M5 |
 | Linux ARM64, Windows ARM64 | ⏳ when CI runners are available | | |
