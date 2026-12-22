@@ -1,18 +1,27 @@
 // sqlite_mt_bench (roadmap M4.5-1): the same workloads through sqlite-mt's C
 // ABI and SQLite 3.55.0's C API, with the same durability (sqlite-mt makes
 // every commit durable; SQLite runs with journal_mode=WAL and
-// synchronous=FULL), the same page size (4096) and the same data. Each
-// workload is set up untimed, warmed up, then timed `--repetitions` times
-// on a fresh database; its result is checked alike on both engines (a
-// checksum of every row), so that a fast engine cannot also be a wrong one.
+// synchronous=FULL), the same page size (4096), page caches of the same
+// size (8 MiB: sqlite-mt's pager, SQLite's cache_size=-8192) and the same
+// data. SQLite runs without its memory statistics (SQLITE_CONFIG_MEMSTATUS
+// off: a global mutex on every allocation otherwise).
+//
+// Only the work is timed: connections are opened and statements prepared
+// before the clock starts, and closed (sqlite-mt checkpoints then) after it
+// stops; threads of a concurrent workload start together on a barrier.
+// Each workload runs on a fresh database, once to warm up, then
+// `--repetitions` times with the two engines in alternating order. Results
+// are checked alike on both engines: a checksum of the rows a read workload
+// returned, or of the table after a write workload, so that a fast engine
+// cannot also be a wrong one.
 //
 // Concurrent writers use each engine's way: SQLite's BEGIN IMMEDIATE (one
 // writer at a time, the others wait in busy_timeout), sqlite-mt's plain
-// BEGIN with a retry after a conflict (SQLITE_BUSY_SNAPSHOT).
+// BEGIN with a retry after a conflict (SQLITE_BUSY_SNAPSHOT); retries are
+// reported.
 //
 // Usage: sqlite_mt_bench [--scale S] [--repetitions N] [--only NAME]
 //                        [--json FILE] [--dir DIR]
-// Prints a Markdown table; --json writes every measurement.
 
 #include "sqlite_mt/sqlite_mt.h"
 
@@ -28,8 +37,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <random>
-#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -63,12 +72,13 @@ struct Theirs {
     const auto* t = reinterpret_cast<const char*>(sqlite3_column_text(st, c));
     return t == nullptr ? std::string() : std::string(t, static_cast<std::size_t>(sqlite3_column_bytes(st, c)));
   }
+  static std::int64_t changes(Db* db) { return sqlite3_changes64(db); }
   static int busy_timeout(Db* db, int ms) { return sqlite3_busy_timeout(db, ms); }
   static const char* errmsg(Db* db) { return sqlite3_errmsg(db); }
-  // WAL (kept in the file) and full durability (per connection), as
-  // sqlite-mt always has.
+  // WAL (kept in the file), and per connection full durability and a page
+  // cache of 8 MiB, as sqlite-mt's.
   static const char* setup_sql() { return "PRAGMA page_size=4096; PRAGMA journal_mode=WAL"; }
-  static const char* connection_sql() { return "PRAGMA synchronous=FULL"; }
+  static const char* connection_sql() { return "PRAGMA synchronous=FULL; PRAGMA cache_size=-8192"; }
   static const char* write_begin() { return "BEGIN IMMEDIATE"; }
 };
 
@@ -95,9 +105,12 @@ struct Ours {
     const auto* t = reinterpret_cast<const char*>(sqlite_mt_column_text(st, c));
     return t == nullptr ? std::string() : std::string(t, static_cast<std::size_t>(sqlite_mt_column_bytes(st, c)));
   }
+  static std::int64_t changes(Db* db) { return sqlite_mt_changes64(db); }
   static int busy_timeout(Db* db, int ms) { return sqlite_mt_busy_timeout(db, ms); }
   static const char* errmsg(Db* db) { return sqlite_mt_errmsg(db); }
-  static const char* setup_sql() { return ""; }  // a WAL in SQLite's format, every commit durable, 4096-byte pages
+  // A WAL in SQLite's format, every commit durable, 4096-byte pages and an
+  // 8 MiB page cache (storage/pager.h) are sqlite-mt's defaults.
+  static const char* setup_sql() { return ""; }
   static const char* connection_sql() { return ""; }
   static const char* write_begin() { return "BEGIN"; }
 };
@@ -112,13 +125,33 @@ constexpr int kDone = 101;
   std::exit(2);
 }
 
+// The first error a worker thread met; the main thread dies with it after
+// joining (exiting from a worker while others use the engines is undefined).
+class Failure {
+ public:
+  void set(const std::string& what) {
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (what_.empty()) what_ = what;
+    failed_ = true;
+  }
+  bool failed() const { return failed_; }
+  void die_if_failed() {
+    if (failed_) die(what_);
+  }
+
+ private:
+  std::mutex mutex_;
+  std::string what_;
+  std::atomic<bool> failed_{false};
+};
+
 template <class Api>
 class Connection {
  public:
   explicit Connection(const std::string& path) {
     if (Api::open(path.c_str(), &db_) != kOk) die(std::string(Api::kName) + ": cannot open " + path);
     Api::busy_timeout(db_, 30000);
-    must(Api::connection_sql());  // per connection (SQLite's synchronous)
+    must(Api::connection_sql());
   }
   ~Connection() {
     for (auto& entry : cache_) Api::finalize(entry.second);
@@ -147,6 +180,7 @@ class Connection {
     if (rc != kOk) die(std::string(Api::kName) + ": " + sql + ": " + Api::errmsg(db_));
   }
   // A prepared statement kept for the connection's life, reset before use.
+  // Calling it once before the clock starts takes the prepare out of it.
   typename Api::Stmt* statement(const std::string& sql) {
     for (auto& entry : cache_) {
       if (entry.first == sql) {
@@ -160,39 +194,50 @@ class Connection {
     return st;
   }
   typename Api::Db* db() { return db_; }
+  std::string error() { return Api::errmsg(db_); }
 
  private:
   typename Api::Db* db_ = nullptr;
   std::vector<std::pair<std::string, typename Api::Stmt*>> cache_;
 };
 
+// FNV-1a.
+struct Hash {
+  std::uint64_t h = 1469598103934665603ULL;
+  void add(const std::string& s) {
+    for (const char ch : s) h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ULL;
+    h = (h ^ 0xffu) * 1099511628211ULL;  // a separator
+  }
+  void add(std::int64_t v) { add(std::to_string(v)); }
+};
+
 // Runs `body` in a write transaction, again after a conflict or a busy
-// writer (a commit that failed rolled back); returns how many retries.
+// writer (a commit that failed rolled back); returns the retries, or -1
+// with `error` set.
 template <class Api>
-int write_transaction(Connection<Api>& c, const std::function<int()>& body) {
+int write_transaction(Connection<Api>& c, const std::function<int()>& body, std::string* error) {
   for (int retries = 0;; ++retries) {
     int rc = c.exec(Api::write_begin());
     if (rc == kOk) rc = body();
     if (rc == kOk) rc = c.exec("COMMIT");
     if (rc == kOk) return retries;
+    *error = std::string(Api::kName) + ": a write transaction failed: " + c.error();
     c.exec("ROLLBACK");  // harmless when the failed commit already rolled back
-    if (rc != kBusy) die(std::string(Api::kName) + ": a write transaction failed: " + Api::errmsg(c.db()));
-    if (retries > 100000) die("too many retries");
+    if (rc != kBusy || retries > 100000) return -1;
   }
 }
 
-// FNV-1a over every row of t, in rowid order.
 template <class Api>
-std::uint64_t checksum(Connection<Api>& c) {
-  std::uint64_t h = 1469598103934665603ULL;
+std::uint64_t table_checksum(const std::string& path) {
+  Connection<Api> c(path);
+  Hash hash;
   auto* st = c.statement("SELECT id, a, b FROM t ORDER BY id");
   while (Api::step(st) == kRow) {
-    const std::string row = std::to_string(Api::column_int64(st, 0)) + "|" + std::to_string(Api::column_int64(st, 1)) +
-                            "|" + Api::column_text(st, 2) + "\n";
-    for (const char ch : row) h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ULL;
+    hash.add(Api::column_int64(st, 0));
+    hash.add(Api::column_int64(st, 1));
+    hash.add(Api::column_text(st, 2));
   }
-  Api::reset(st);
-  return h;
+  return hash.h;
 }
 
 // --- Workloads ----------------------------------------------------------------------------
@@ -206,351 +251,531 @@ struct Sizes {
   int updates;       // UPDATEs, kPerTxn per transaction
   int deletes;
   int sorts;         // ORDER BY b LIMIT 10 over the whole table
-  int concurrent;    // transactions per writer thread, kPerTxn UPDATEs each
+  int concurrent;    // transactions per writer thread, kConcurrentUpdates UPDATEs each
   double read_seconds;
 };
 constexpr int kRange = 100;
 constexpr int kPerTxn = 100;
 constexpr int kConcurrentUpdates = 5;
+constexpr int kHotSet = 64;
 
 Sizes sizes_for(double scale) {
   const auto n = [scale](double base) { return std::max(1, static_cast<int>(base * scale)); };
-  return {n(100000), n(1000), n(100000), n(100000), n(2000), n(20000), n(20000), n(200), n(200), std::max(0.2, 2.0 * scale)};
+  return {std::max(n(100000), 2 * kRange), n(1000), n(100000), n(100000), n(2000), n(20000), n(20000), n(200), n(200),
+          std::max(0.2, 2.0 * scale)};
 }
 
 std::string payload(std::int64_t i) { return "value-" + std::to_string(i * 7919 % 100003); }
 
-template <class Api>
-void populate(Connection<Api>& c, int rows) {
-  c.must("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT)");
-  c.must("BEGIN");
-  auto* st = c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
-  for (int i = 1; i <= rows; ++i) {
-    Api::reset(st);
-    Api::bind_int64(st, 1, i);
-    Api::bind_int64(st, 2, i % 1000);
-    Api::bind_text(st, 3, payload(i));
-    if (Api::step(st) != kDone) die(std::string(Api::kName) + ": populate");
-  }
-  c.must("COMMIT");
-}
+// What one timed run gives.
+struct Run {
+  std::int64_t operations = 0;
+  double seconds = 0;
+  std::uint64_t checksum = 0;  // of what it read; 0 for a write workload (the table is checked after)
+  std::int64_t retries = 0;    // concurrent writers
+  std::int64_t side = 0;       // reads under a writer: the writer's commits
+};
 
-// One workload: `setup` (untimed) then `run` (timed) on a fresh database at
-// `path`; `run` returns the operations it did. `check` gives the result to
-// compare (0 when it depends on timing).
-struct Workload {
-  std::string name;
-  std::string unit;  // what an operation is
-  std::function<void(const std::string& path, const Sizes&)> setup_theirs, setup_ours;
-  std::function<std::int64_t(const std::string& path, const Sizes&)> run_theirs, run_ours;
-  std::function<std::uint64_t(const std::string& path)> check_theirs, check_ours;
+class Timer {
+ public:
+  void start() { start_ = Clock::now(); }
+  double stop() const { return std::chrono::duration<double>(Clock::now() - start_).count(); }
+
+ private:
+  Clock::time_point start_;
 };
 
 template <class Api>
-void open_and_setup(const std::string& path, const std::function<void(Connection<Api>&)>& f) {
+void insert_row(Connection<Api>& c, std::int64_t i) {
+  auto* st = c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
+  Api::bind_int64(st, 1, i);
+  Api::bind_int64(st, 2, i % 1000);
+  Api::bind_text(st, 3, payload(i));
+  if (Api::step(st) != kDone) die(std::string(Api::kName) + ": insert: " + c.error());
+}
+
+template <class Api>
+void setup(const std::string& path, int rows) {
   Connection<Api> c(path);
   c.must(Api::setup_sql());
-  f(c);
-}
-
-template <class Api>
-std::uint64_t check_rows(const std::string& path) {
-  Connection<Api> c(path);
-  return checksum(c);
-}
-
-template <class Api>
-void setup_populated(const std::string& path, const Sizes& s) {
-  open_and_setup<Api>(path, [&](Connection<Api>& c) { populate(c, s.rows); });
-}
-
-template <class Api>
-void setup_empty(const std::string& path, const Sizes&) {
-  open_and_setup<Api>(path, [](Connection<Api>& c) { c.must("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"); });
-}
-
-template <class Api>
-std::int64_t run_insert_autocommit(const std::string& path, const Sizes& s) {
-  Connection<Api> c(path);
-  for (int i = 1; i <= s.autocommit; ++i) {
-    auto* st = c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
-    Api::bind_int64(st, 1, i);
-    Api::bind_int64(st, 2, i % 1000);
-    Api::bind_text(st, 3, payload(i));
-    if (Api::step(st) != kDone) die(std::string(Api::kName) + ": insert");
-  }
-  return s.autocommit;
-}
-
-template <class Api>
-std::int64_t run_insert_batch(const std::string& path, const Sizes& s) {
-  Connection<Api> c(path);
+  c.must("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT)");
+  if (rows == 0) return;
   c.must("BEGIN");
-  for (int i = 1; i <= s.batch; ++i) {
-    auto* st = c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
-    Api::bind_int64(st, 1, i);
-    Api::bind_int64(st, 2, i % 1000);
-    Api::bind_text(st, 3, payload(i));
-    if (Api::step(st) != kDone) die(std::string(Api::kName) + ": insert");
-  }
+  for (int i = 1; i <= rows; ++i) insert_row(c, i);
   c.must("COMMIT");
-  return s.batch;
 }
 
 template <class Api>
-std::int64_t run_point_reads(const std::string& path, const Sizes& s) {
+Run run_insert_autocommit(const std::string& path, const Sizes& s) {
   Connection<Api> c(path);
+  c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
+  Run run;
+  Timer timer;
+  timer.start();
+  for (int i = 1; i <= s.autocommit; ++i) insert_row(c, i);
+  run.seconds = timer.stop();
+  run.operations = s.autocommit;
+  return run;
+}
+
+template <class Api>
+Run run_insert_batch(const std::string& path, const Sizes& s) {
+  Connection<Api> c(path);
+  c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
+  Run run;
+  Timer timer;
+  timer.start();
+  c.must("BEGIN");
+  for (int i = 1; i <= s.batch; ++i) insert_row(c, i);
+  c.must("COMMIT");
+  run.seconds = timer.stop();
+  run.operations = s.batch;
+  return run;
+}
+
+template <class Api>
+Run run_point_reads(const std::string& path, const Sizes& s) {
+  Connection<Api> c(path);
+  const std::string sql = "SELECT a, b FROM t WHERE id = ?1";
+  c.statement(sql);
   std::mt19937_64 rng(1);
+  Hash hash;
   std::int64_t found = 0;
+  Run run;
+  Timer timer;
+  timer.start();
   for (int i = 0; i < s.point_reads; ++i) {
-    auto* st = c.statement("SELECT a, b FROM t WHERE id = ?1");
+    auto* st = c.statement(sql);
     Api::bind_int64(st, 1, static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(s.rows)) + 1);
-    while (Api::step(st) == kRow) found += Api::column_int64(st, 0) >= 0 ? 1 : 0;
+    while (Api::step(st) == kRow) {
+      hash.add(Api::column_int64(st, 0));
+      hash.add(Api::column_text(st, 1));
+      ++found;
+    }
   }
+  run.seconds = timer.stop();
   if (found != s.point_reads) die(std::string(Api::kName) + ": point reads found " + std::to_string(found));
-  return s.point_reads;
+  run.operations = s.point_reads;
+  run.checksum = hash.h;
+  return run;
 }
 
 template <class Api>
-std::int64_t run_range_reads(const std::string& path, const Sizes& s) {
+Run run_range_reads(const std::string& path, const Sizes& s) {
   Connection<Api> c(path);
+  const std::string sql = "SELECT id, a, b FROM t WHERE id BETWEEN ?1 AND ?2";
+  c.statement(sql);
   std::mt19937_64 rng(2);
+  Hash hash;
   std::int64_t rows = 0;
+  Run run;
+  Timer timer;
+  timer.start();
   for (int i = 0; i < s.range_reads; ++i) {
-    auto* st = c.statement("SELECT id, a, b FROM t WHERE id BETWEEN ?1 AND ?2");
-    const std::int64_t low = static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(std::max(1, s.rows - kRange))) + 1;
+    auto* st = c.statement(sql);
+    const std::int64_t low = static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(s.rows - kRange)) + 1;
     Api::bind_int64(st, 1, low);
     Api::bind_int64(st, 2, low + kRange - 1);
-    while (Api::step(st) == kRow) ++rows;
+    while (Api::step(st) == kRow) {
+      hash.add(Api::column_int64(st, 0));
+      hash.add(Api::column_int64(st, 1));
+      hash.add(Api::column_text(st, 2));
+      ++rows;
+    }
   }
-  return rows;
+  run.seconds = timer.stop();
+  if (rows != static_cast<std::int64_t>(s.range_reads) * kRange) die(std::string(Api::kName) + ": range rows " + std::to_string(rows));
+  run.operations = rows;
+  run.checksum = hash.h;
+  return run;
 }
 
 template <class Api>
-std::int64_t run_updates(const std::string& path, const Sizes& s) {
+Run run_updates(const std::string& path, const Sizes& s) {
   Connection<Api> c(path);
+  const std::string sql = "UPDATE t SET a = a + 1, b = ?2 WHERE id = ?1";
+  c.statement(sql);
   std::mt19937_64 rng(3);
+  Run run;
+  Timer timer;
+  timer.start();
+  std::int64_t updated = 0;
   for (int done = 0; done < s.updates; done += kPerTxn) {
     c.must("BEGIN");
     for (int k = 0; k < kPerTxn; ++k) {
-      auto* st = c.statement("UPDATE t SET a = a + 1, b = ?2 WHERE id = ?1");
+      auto* st = c.statement(sql);
       const std::int64_t id = static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(s.rows)) + 1;
       Api::bind_int64(st, 1, id);
       Api::bind_text(st, 2, payload(id + 1));
-      if (Api::step(st) != kDone) die(std::string(Api::kName) + ": update");
+      if (Api::step(st) != kDone || Api::changes(c.db()) != 1) die(std::string(Api::kName) + ": update: " + c.error());
+      ++updated;
     }
     c.must("COMMIT");
   }
-  return s.updates;
+  run.seconds = timer.stop();
+  run.operations = updated;
+  return run;
 }
 
 template <class Api>
-std::int64_t run_deletes(const std::string& path, const Sizes& s) {
+Run run_deletes(const std::string& path, const Sizes& s) {
   Connection<Api> c(path);
+  const std::string sql = "DELETE FROM t WHERE id = ?1";
+  c.statement(sql);
   const int deletes = std::min(s.deletes, s.rows);
+  Run run;
+  Timer timer;
+  timer.start();
+  std::int64_t deleted = 0;
   for (int done = 0; done < deletes; done += kPerTxn) {
     c.must("BEGIN");
     for (int k = done; k < std::min(deletes, done + kPerTxn); ++k) {
-      auto* st = c.statement("DELETE FROM t WHERE id = ?1");
+      auto* st = c.statement(sql);
       Api::bind_int64(st, 1, static_cast<std::int64_t>(k) * 3 % s.rows + 1);  // spread over the table
-      if (Api::step(st) != kDone) die(std::string(Api::kName) + ": delete");
+      if (Api::step(st) != kDone) die(std::string(Api::kName) + ": delete: " + c.error());
+      deleted += Api::changes(c.db());
     }
     c.must("COMMIT");
   }
-  return deletes;
+  run.seconds = timer.stop();
+  run.operations = deleted;
+  return run;
 }
 
 template <class Api>
-std::int64_t run_sorts(const std::string& path, const Sizes& s) {
+Run run_sorts(const std::string& path, const Sizes& s) {
   Connection<Api> c(path);
+  const std::string sql = "SELECT id, b FROM t ORDER BY b LIMIT 10";
+  c.statement(sql);
+  Hash hash;
   std::int64_t rows = 0;
+  Run run;
+  Timer timer;
+  timer.start();
   for (int i = 0; i < s.sorts; ++i) {
-    auto* st = c.statement("SELECT id, b FROM t ORDER BY b LIMIT 10");
-    while (Api::step(st) == kRow) ++rows;
+    auto* st = c.statement(sql);
+    while (Api::step(st) == kRow) {
+      hash.add(Api::column_int64(st, 0));
+      hash.add(Api::column_text(st, 1));
+      ++rows;
+    }
   }
-  if (rows != static_cast<std::int64_t>(s.sorts) * std::min(10, s.rows)) die(std::string(Api::kName) + ": sort rows");
-  return s.sorts;
+  run.seconds = timer.stop();
+  if (rows != static_cast<std::int64_t>(s.sorts) * 10) die(std::string(Api::kName) + ": sort rows " + std::to_string(rows));
+  run.operations = s.sorts;
+  run.checksum = hash.h;
+  return run;
 }
 
-// `threads` writers, each with its own connection, each committing
-// s.concurrent transactions of kConcurrentUpdates UPDATEs: on rows of its
-// own (`overlapping` false) or on a hot set every writer shares.
+// Threads that open their connections, then start together and are timed
+// from the start to the last one's end; they close after the clock stopped.
+class Start {
+ public:
+  explicit Start(int threads) : threads_(threads) {}
+  // In a worker: ready, then wait for the start.
+  void ready_and_wait() {
+    ready_.fetch_add(1);
+    while (!go_) std::this_thread::yield();
+  }
+  // In a worker: its work is done; wait until it may close.
+  void done_and_wait() {
+    done_.fetch_add(1);
+    while (!release_) std::this_thread::yield();
+  }
+  // In the main thread: wait for every worker, start the clock.
+  void start(Timer* timer) {
+    while (ready_ < threads_) std::this_thread::yield();
+    timer->start();
+    go_ = true;
+  }
+  void wait_done() const {
+    while (done_ < threads_) std::this_thread::yield();
+  }
+  void release() { release_ = true; }
+
+ private:
+  const int threads_;
+  std::atomic<int> ready_{0}, done_{0};
+  std::atomic<bool> go_{false}, release_{false};
+};
+
+// `threads` writers, each committing s.concurrent transactions of
+// kConcurrentUpdates UPDATEs: on rows of its own (`overlapping` false) or on
+// a hot set every writer shares.
 template <class Api>
-std::int64_t run_writers(const std::string& path, const Sizes& s, int threads, bool overlapping) {
-  std::vector<std::thread> workers;
+Run run_writers(const std::string& path, const Sizes& s, int threads, bool overlapping) {
+  Start start(threads);
+  Failure failure;
   std::atomic<std::int64_t> retries{0};
+  std::vector<std::thread> workers;
   for (int w = 0; w < threads; ++w) {
     workers.emplace_back([&, w] {
       Connection<Api> c(path);
+      const std::string sql = "UPDATE t SET a = a + 1 WHERE id = ?1";
+      c.statement(sql);
       std::mt19937_64 rng(static_cast<std::uint64_t>(100 + w));
-      for (int t = 0; t < s.concurrent; ++t) {
+      const std::int64_t span = overlapping ? std::min(kHotSet, s.rows) : s.rows / threads;
+      const std::int64_t base = overlapping ? 0 : span * w;
+      start.ready_and_wait();
+      for (int t = 0; t < s.concurrent && !failure.failed(); ++t) {
         // The rows first: a retry updates the same ones, so the final state
         // does not depend on how many retries each engine needed.
         std::int64_t ids[kConcurrentUpdates];
-        const std::int64_t span = std::max<std::int64_t>(1, overlapping ? 64 : s.rows / threads);
-        const std::int64_t base = overlapping ? 0 : span * w;
         for (std::int64_t& id : ids) id = base + static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(span)) + 1;
-        retries += write_transaction<Api>(c, [&]() -> int {
+        std::string error;
+        const int r = write_transaction<Api>(c, [&]() -> int {
           for (const std::int64_t id : ids) {
-            auto* st = c.statement("UPDATE t SET a = a + 1 WHERE id = ?1");
+            auto* st = c.statement(sql);
             Api::bind_int64(st, 1, id);
             const int rc = Api::step(st);
             if (rc != kDone) return rc;
           }
           return kOk;
-        });
+        }, &error);
+        if (r < 0) {
+          failure.set(error);
+          break;
+        }
+        retries += r;
       }
+      start.done_and_wait();
     });
   }
+  Timer timer;
+  start.start(&timer);
+  start.wait_done();
+  Run run;
+  run.seconds = timer.stop();
+  start.release();
   for (auto& t : workers) t.join();
-  return static_cast<std::int64_t>(threads) * s.concurrent;
+  failure.die_if_failed();
+  run.operations = static_cast<std::int64_t>(threads) * s.concurrent;
+  run.retries = retries;
+  return run;
 }
 
 // One writer updating as fast as it can and `readers` threads doing point
-// reads for s.read_seconds; the reads are the operations.
+// reads during a window of s.read_seconds; the reads that found their row
+// are the operations, the writer's commits are reported beside them.
 template <class Api>
-std::int64_t run_reads_under_writes(const std::string& path, const Sizes& s, int readers) {
+Run run_reads_under_writes(const std::string& path, const Sizes& s, int readers) {
+  Start start(readers + 1);
+  Failure failure;
   std::atomic<bool> stop{false};
-  std::atomic<std::int64_t> reads{0};
-  std::atomic<std::int64_t> failed_reads{0};
-  std::thread writer([&] {
-    Connection<Api> c(path);
-    std::mt19937_64 rng(7);
-    while (!stop) {
-      write_transaction<Api>(c, [&]() -> int {
-        auto* st = c.statement("UPDATE t SET a = a + 1 WHERE id = ?1");
-        Api::bind_int64(st, 1, static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(s.rows)) + 1);
-        return Api::step(st) == kDone ? kOk : kBusy;
-      });
-    }
-  });
+  std::atomic<std::int64_t> reads{0}, commits{0};
   std::vector<std::thread> workers;
+  workers.emplace_back([&] {
+    Connection<Api> c(path);
+    const std::string sql = "UPDATE t SET a = a + 1 WHERE id = ?1";
+    c.statement(sql);
+    std::mt19937_64 rng(7);
+    std::int64_t mine = 0;
+    start.ready_and_wait();
+    while (!stop && !failure.failed()) {
+      const std::int64_t id = static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(s.rows)) + 1;
+      std::string error;
+      const int r = write_transaction<Api>(c, [&]() -> int {
+        auto* st = c.statement(sql);
+        Api::bind_int64(st, 1, id);
+        const int rc = Api::step(st);
+        return rc == kDone ? kOk : rc;
+      }, &error);
+      if (r < 0) {
+        failure.set(error);
+        break;
+      }
+      ++mine;
+    }
+    commits += mine;
+    start.done_and_wait();
+  });
   for (int r = 0; r < readers; ++r) {
     workers.emplace_back([&, r] {
       Connection<Api> c(path);
+      const std::string sql = "SELECT a FROM t WHERE id = ?1";
+      c.statement(sql);
       std::mt19937_64 rng(static_cast<std::uint64_t>(200 + r));
       std::int64_t mine = 0;
-      while (!stop) {
-        auto* st = c.statement("SELECT a FROM t WHERE id = ?1");
+      start.ready_and_wait();
+      while (!stop && !failure.failed()) {
+        auto* st = c.statement(sql);
         Api::bind_int64(st, 1, static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(s.rows)) + 1);
         int rc = Api::step(st);
         if (rc == kRow) {
           ++mine;  // only a read that found its row counts
           rc = Api::step(st);
         }
-        if (rc != kDone) failed_reads += 1;
+        if (rc != kDone) {
+          failure.set(std::string(Api::kName) + ": a read under the writer failed: " + c.error());
+          break;
+        }
       }
       reads += mine;
+      start.done_and_wait();
     });
   }
+  Timer timer;
+  start.start(&timer);
   std::this_thread::sleep_for(std::chrono::duration<double>(s.read_seconds));
   stop = true;
-  writer.join();
+  Run run;
+  run.seconds = timer.stop();
+  start.wait_done();
+  start.release();
   for (auto& t : workers) t.join();
-  if (failed_reads != 0) die(std::string(Api::kName) + ": " + std::to_string(failed_reads.load()) + " reads failed under the writer");
-  return reads;
+  failure.die_if_failed();
+  run.operations = reads;
+  run.side = commits;
+  return run;
 }
 
-template <class Run>
-std::function<std::int64_t(const std::string&, const Sizes&)> as_run(Run run) {
-  return [run](const std::string& path, const Sizes& s) { return run(path, s); };
-}
+struct Workload {
+  std::string name;
+  std::string unit;   // what an operation is
+  int rows;           // rows set up before the run (0: an empty table)
+  bool check_table;   // compare the table after the run (a write workload)
+  std::function<Run(const std::string&, const Sizes&)> theirs, ours;
+};
 
-std::vector<Workload> workloads() {
+std::vector<Workload> workloads(const Sizes& s) {
   std::vector<Workload> w;
-  const auto add = [&w](std::string name, std::string unit, bool populated, auto run_theirs, auto run_ours, bool checked) {
-    Workload x;
-    x.name = std::move(name);
-    x.unit = std::move(unit);
-    x.setup_theirs = populated ? setup_populated<Theirs> : setup_empty<Theirs>;
-    x.setup_ours = populated ? setup_populated<Ours> : setup_empty<Ours>;
-    x.run_theirs = as_run(run_theirs);
-    x.run_ours = as_run(run_ours);
-    if (checked) {
-      x.check_theirs = check_rows<Theirs>;
-      x.check_ours = check_rows<Ours>;
-    }
-    w.push_back(std::move(x));
+  const auto add = [&w](std::string name, std::string unit, int rows, bool check_table, auto theirs, auto ours) {
+    w.push_back({std::move(name), std::move(unit), rows, check_table, theirs, ours});
   };
-  add("insert, one commit each", "rows", false, run_insert_autocommit<Theirs>, run_insert_autocommit<Ours>, true);
-  add("insert, one transaction", "rows", false, run_insert_batch<Theirs>, run_insert_batch<Ours>, true);
-  add("point reads", "reads", true, run_point_reads<Theirs>, run_point_reads<Ours>, true);
-  add("range reads (100 rows)", "rows", true, run_range_reads<Theirs>, run_range_reads<Ours>, true);
-  add("updates (100 per transaction)", "updates", true, run_updates<Theirs>, run_updates<Ours>, true);
-  add("deletes (100 per transaction)", "deletes", true, run_deletes<Theirs>, run_deletes<Ours>, true);
-  add("sort, ORDER BY b LIMIT 10", "queries", true, run_sorts<Theirs>, run_sorts<Ours>, true);
+  add("insert, one commit each", "rows", 0, true, run_insert_autocommit<Theirs>, run_insert_autocommit<Ours>);
+  add("insert, one transaction", "rows", 0, true, run_insert_batch<Theirs>, run_insert_batch<Ours>);
+  add("point reads", "reads", s.rows, false, run_point_reads<Theirs>, run_point_reads<Ours>);
+  add("range reads (100 rows)", "rows", s.rows, false, run_range_reads<Theirs>, run_range_reads<Ours>);
+  add("updates (100 per transaction)", "updates", s.rows, true, run_updates<Theirs>, run_updates<Ours>);
+  add("deletes (100 per transaction)", "deletes", s.rows, true, run_deletes<Theirs>, run_deletes<Ours>);
+  add("sort, ORDER BY b LIMIT 10", "queries", s.rows, false, run_sorts<Theirs>, run_sorts<Ours>);
   for (const int threads : {1, 2, 4, 8}) {
-    add("writers, disjoint rows, " + std::to_string(threads) + " threads", "transactions", true,
-        [threads](const std::string& p, const Sizes& s) { return run_writers<Theirs>(p, s, threads, false); },
-        [threads](const std::string& p, const Sizes& s) { return run_writers<Ours>(p, s, threads, false); }, true);
+    add("writers, disjoint rows, " + std::to_string(threads) + (threads == 1 ? " thread" : " threads"), "transactions", s.rows, true,
+        [threads](const std::string& p, const Sizes& z) { return run_writers<Theirs>(p, z, threads, false); },
+        [threads](const std::string& p, const Sizes& z) { return run_writers<Ours>(p, z, threads, false); });
   }
-  add("writers, a shared hot set, 4 threads", "transactions", true,
-      [](const std::string& p, const Sizes& s) { return run_writers<Theirs>(p, s, 4, true); },
-      [](const std::string& p, const Sizes& s) { return run_writers<Ours>(p, s, 4, true); }, true);
-  add("point reads under a writer, 4 readers", "reads", true,
-      [](const std::string& p, const Sizes& s) { return run_reads_under_writes<Theirs>(p, s, 4); },
-      [](const std::string& p, const Sizes& s) { return run_reads_under_writes<Ours>(p, s, 4); }, false);
+  add("writers, a shared hot set, 4 threads", "transactions", s.rows, true,
+      [](const std::string& p, const Sizes& z) { return run_writers<Theirs>(p, z, 4, true); },
+      [](const std::string& p, const Sizes& z) { return run_writers<Ours>(p, z, 4, true); });
+  add("point reads under a writer, 4 readers", "reads", s.rows, false,
+      [](const std::string& p, const Sizes& z) { return run_reads_under_writes<Theirs>(p, z, 4); },
+      [](const std::string& p, const Sizes& z) { return run_reads_under_writes<Ours>(p, z, 4); });
   return w;
 }
 
 // --- Measuring ----------------------------------------------------------------------------
 
 struct Measurement {
-  std::vector<double> seconds;
-  std::int64_t operations = 0;
-  std::uint64_t check = 0;
-  double median() const {
-    std::vector<double> v = seconds;
+  std::vector<Run> runs;
+  std::uint64_t check = 0;  // the same for every run, or it differs
+  bool consistent = true;
+  static double median_of(std::vector<double> v) {
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
   }
-  double p95() const {
-    std::vector<double> v = seconds;
-    std::sort(v.begin(), v.end());
-    return v[std::min(v.size() - 1, static_cast<std::size_t>(0.95 * static_cast<double>(v.size())))];
+  double median_rate() const {
+    std::vector<double> v;
+    for (const Run& r : runs) v.push_back(static_cast<double>(r.operations) / r.seconds);
+    return median_of(v);
   }
-  double ops_per_second() const { return static_cast<double>(operations) / median(); }
+  double median_seconds() const {
+    std::vector<double> v;
+    for (const Run& r : runs) v.push_back(r.seconds);
+    return median_of(v);
+  }
+  double max_seconds() const {
+    double m = 0;
+    for (const Run& r : runs) m = std::max(m, r.seconds);
+    return m;
+  }
+  std::int64_t median_retries() const {
+    std::vector<double> v;
+    for (const Run& r : runs) v.push_back(static_cast<double>(r.retries));
+    return static_cast<std::int64_t>(median_of(v));
+  }
+  double median_side_rate() const {
+    std::vector<double> v;
+    for (const Run& r : runs) v.push_back(static_cast<double>(r.side) / r.seconds);
+    return median_of(v);
+  }
 };
 
 void remove_database(const std::string& path) {
-  std::error_code ignored;
   for (const char* suffix : {"", "-wal", "-shm", "-journal"}) {
-    std::filesystem::remove(path + suffix, ignored);
+    const std::string file = path + suffix;
+    for (int attempt = 0;; ++attempt) {
+      std::error_code error;
+      std::filesystem::remove(file, error);
+      if (!error) break;
+      if (attempt >= 50) die("cannot remove " + file + ": " + error.message());
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));  // a scanner holding it briefly
+    }
   }
 }
 
-Measurement measure(const std::string& path, const Sizes& s, int repetitions,
-                    const std::function<void(const std::string&, const Sizes&)>& setup,
-                    const std::function<std::int64_t(const std::string&, const Sizes&)>& run,
-                    const std::function<std::uint64_t(const std::string&)>& check) {
-  Measurement m;
-  for (int r = -1; r < repetitions; ++r) {  // r == -1: the warm-up
-    remove_database(path);
-    setup(path, s);
-    const Clock::time_point start = Clock::now();
-    const std::int64_t ops = run(path, s);
-    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-    if (r < 0) continue;
-    m.seconds.push_back(seconds);
-    m.operations = ops;
-    if (check) m.check = check(path);
+// The page size and the WAL mode as the file header says (bytes 16-19).
+void check_header(const std::string& path, const char* engine) {
+  std::ifstream in(path, std::ios::binary);
+  unsigned char header[100] = {};
+  in.read(reinterpret_cast<char*>(header), sizeof header);
+  const unsigned page = static_cast<unsigned>(header[16]) << 8 | header[17];
+  if (!in || page != 4096 || header[18] != 2 || header[19] != 2) {
+    die(std::string(engine) + ": the file is not a WAL database of 4096-byte pages (" + path + ")");
   }
+}
+
+template <class Api>
+void one_run(const std::string& path, const Sizes& s, const Workload& w,
+             const std::function<Run(const std::string&, const Sizes&)>& run, bool keep, Measurement* m) {
   remove_database(path);
-  return m;
+  setup<Api>(path, w.rows);
+  check_header(path, Api::kName);
+  const Run r = run(path, s);
+  if (!keep) return;
+  const std::uint64_t check = w.check_table ? table_checksum<Api>(path) : r.checksum;
+  if (m->runs.empty()) {
+    m->check = check;
+  } else if (check != m->check) {
+    m->consistent = false;
+  }
+  m->runs.push_back(r);
 }
 
-std::string json_escape(const std::string& s) {
-  std::string out;
-  for (const char ch : s) {
-    if (ch == '"' || ch == '\\') out += '\\';
-    out += ch;
-  }
-  return out;
+std::string number(double v) {
+  char buffer[40];
+  std::snprintf(buffer, sizeof buffer, "%.9g", v);
+  return buffer;
+}
+
+std::string build_description() {
+  std::string d;
+#if defined(_MSC_VER) && !defined(__clang__)
+  d = "MSVC " + std::to_string(_MSC_VER);
+#elif defined(__clang__)
+  d = "Clang " + std::to_string(__clang_major__) + "." + std::to_string(__clang_minor__);
+#elif defined(__GNUC__)
+  d = "GCC " + std::to_string(__GNUC__) + "." + std::to_string(__GNUC_MINOR__);
+#endif
+#ifdef NDEBUG
+  d += ", optimised (NDEBUG)";
+#else
+  d += ", DEBUG BUILD: the numbers mean nothing";
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+  d += ", WITH A SANITIZER";
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+  d += ", WITH A SANITIZER";
+#endif
+#endif
+  return d;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Before SQLite initialises: no global mutex on every allocation.
+  sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
   double scale = 1.0;
   int repetitions = 5;
   std::string only, json_path;
@@ -577,32 +802,61 @@ int main(int argc, char** argv) {
   }
   std::filesystem::create_directories(dir);
   const Sizes s = sizes_for(scale);
-  std::printf("sqlite_mt_bench: %s against SQLite %s, scale %g, %d repetitions (median, p95), pages of 4096 bytes, "
-              "every commit durable (SQLite: WAL, synchronous=FULL)\n\n",
-              sqlite_mt_libversion(), sqlite3_libversion(), scale, repetitions);
-  std::printf("| Workload | sqlite-mt | SQLite | sqlite-mt / SQLite |\n|---|---|---|---|\n");
+  const std::string build = build_description();
+  std::printf("sqlite_mt_bench: sqlite-mt %s against SQLite %s; %s; scale %g (%d rows), %d repetitions in "
+              "alternating order (median rate, max time); 4096-byte pages, 8 MiB page caches, every commit durable "
+              "(SQLite: WAL, synchronous=FULL, no memory statistics)\n\n",
+              sqlite_mt_libversion(), sqlite3_libversion(), build.c_str(), scale, s.rows, repetitions);
+  std::printf("| Workload | sqlite-mt | SQLite | sqlite-mt / SQLite | notes |\n|---|---|---|---|---|\n");
   std::string json = "{\"sqlite_mt\":\"" + std::string(sqlite_mt_libversion()) + "\",\"sqlite\":\"" + sqlite3_libversion() +
-                     "\",\"scale\":" + std::to_string(scale) + ",\"repetitions\":" + std::to_string(repetitions) +
-                     ",\"workloads\":[";
+                     "\",\"build\":\"" + build + "\",\"scale\":" + number(scale) + ",\"rows\":" + std::to_string(s.rows) +
+                     ",\"repetitions\":" + std::to_string(repetitions) + ",\"workloads\":[";
   bool first = true;
   int mismatches = 0;
-  for (const Workload& w : workloads()) {
+  const std::string theirs_path = (dir / "theirs.db").string();
+  const std::string ours_path = (dir / "ours.db").string();
+  for (const Workload& w : workloads(s)) {
     if (!only.empty() && w.name.find(only) == std::string::npos) continue;
-    const Measurement theirs =
-        measure((dir / "theirs.db").string(), s, repetitions, w.setup_theirs, w.run_theirs, w.check_theirs);
-    const Measurement ours = measure((dir / "ours.db").string(), s, repetitions, w.setup_ours, w.run_ours, w.check_ours);
-    const bool same = !w.check_ours || theirs.check == ours.check;
+    Measurement theirs, ours;
+    for (int r = -1; r < repetitions; ++r) {  // r == -1: the warm-up
+      const bool keep = r >= 0;
+      if ((r + 2) % 2 == 0) {
+        one_run<Ours>(ours_path, s, w, w.ours, keep, &ours);
+        one_run<Theirs>(theirs_path, s, w, w.theirs, keep, &theirs);
+      } else {
+        one_run<Theirs>(theirs_path, s, w, w.theirs, keep, &theirs);
+        one_run<Ours>(ours_path, s, w, w.ours, keep, &ours);
+      }
+    }
+    remove_database(theirs_path);
+    remove_database(ours_path);
+    // Reads under a writer read what the writer happened to write; every
+    // other workload must give one checksum, the same on both engines.
+    const bool timed = w.name.find("under a writer") != std::string::npos;
+    const bool same = timed || (ours.consistent && theirs.consistent && ours.check == theirs.check);
     if (!same) ++mismatches;
-    std::printf("| %s | %.0f %s/s (p95 %.3f s) | %.0f %s/s (p95 %.3f s) | %.2f%s |\n", w.name.c_str(), ours.ops_per_second(),
-                w.unit.c_str(), ours.p95(), theirs.ops_per_second(), w.unit.c_str(), theirs.p95(),
-                ours.ops_per_second() / theirs.ops_per_second(), same ? "" : " (RESULTS DIFFER)");
+    std::string notes;
+    if (w.name.find("writers") != std::string::npos) {
+      notes = "retries: sqlite-mt " + std::to_string(ours.median_retries()) + ", SQLite " + std::to_string(theirs.median_retries());
+    } else if (timed) {
+      notes = "writer commits/s: sqlite-mt " + std::to_string(static_cast<std::int64_t>(ours.median_side_rate())) +
+              ", SQLite " + std::to_string(static_cast<std::int64_t>(theirs.median_side_rate()));
+    }
+    if (!same) notes += " RESULTS DIFFER";
+    std::printf("| %s | %.0f %s/s (max %.3f s) | %.0f %s/s (max %.3f s) | %.2f | %s |\n", w.name.c_str(), ours.median_rate(),
+                w.unit.c_str(), ours.max_seconds(), theirs.median_rate(), w.unit.c_str(), theirs.max_seconds(),
+                ours.median_rate() / theirs.median_rate(), notes.c_str());
     std::fflush(stdout);
-    json += std::string(first ? "" : ",") + "{\"name\":\"" + json_escape(w.name) + "\",\"unit\":\"" + w.unit + "\"";
+    json += std::string(first ? "" : ",") + "{\"name\":\"" + w.name + "\",\"unit\":\"" + w.unit + "\"";
     for (const auto& [engine, m] : {std::make_pair("sqlite_mt", &ours), std::make_pair("sqlite", &theirs)}) {
-      json += std::string(",\"") + engine + "\":{\"operations\":" + std::to_string(m->operations) +
-              ",\"median_seconds\":" + std::to_string(m->median()) + ",\"p95_seconds\":" + std::to_string(m->p95()) +
-              ",\"ops_per_second\":" + std::to_string(m->ops_per_second()) + ",\"seconds\":[";
-      for (std::size_t i = 0; i < m->seconds.size(); ++i) json += (i ? "," : "") + std::to_string(m->seconds[i]);
+      json += std::string(",\"") + engine + "\":{\"median_ops_per_second\":" + number(m->median_rate()) +
+              ",\"median_seconds\":" + number(m->median_seconds()) + ",\"max_seconds\":" + number(m->max_seconds()) +
+              ",\"median_retries\":" + std::to_string(m->median_retries()) +
+              ",\"median_side_per_second\":" + number(m->median_side_rate()) + ",\"runs\":[";
+      for (std::size_t i = 0; i < m->runs.size(); ++i) {
+        json += std::string(i ? "," : "") + "{\"operations\":" + std::to_string(m->runs[i].operations) +
+                ",\"seconds\":" + number(m->runs[i].seconds) + "}";
+      }
       json += "]}";
     }
     json += std::string(",\"same_results\":") + (same ? "true" : "false") + "}";

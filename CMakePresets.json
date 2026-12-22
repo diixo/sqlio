@@ -57,6 +57,14 @@
       }
     },
     {
+      "name": "linux-clang-release",
+      "displayName": "Clang, Release (the published benchmark numbers, docs/benchmarks)",
+      "inherits": "linux-clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "macos-clang",
       "displayName": "AppleClang, Debug",
       "inherits": "base",
@@ -157,6 +165,10 @@
       "configurePreset": "linux-clang"
     },
     {
+      "name": "linux-clang-release",
+      "configurePreset": "linux-clang-release"
+    },
+    {
       "name": "macos-clang",
       "configurePreset": "macos-clang"
     },
@@ -226,6 +238,16 @@
     {
       "name": "linux-clang",
       "configurePreset": "linux-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "linux-clang-release",
+      "configurePreset": "linux-clang-release",
       "output": {
         "outputOnFailure": true
       },
