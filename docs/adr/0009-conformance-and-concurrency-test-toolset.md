@@ -70,6 +70,10 @@ Option C. A conformance toolset in `tests/conformance/`, separate from the unit 
 - The concurrency layer needs TSan, which MSVC lacks, so its full runs are on Linux (CI or WSL).
 - Every run prints its seeds and the pinned SQLite version.
 
+### Amendment (M4-11b, 2026-12-22, project owner)
+
+The SQL Logic Test subset is committed instead of fetched: `tests/conformance/slt/` holds 27 scripts (23.4 MB; `test/evidence`, `select1`-`select5` and the first ten of `test/random/expr`) byte for byte as the mirror `gregrahn/sqllogictest` publishes them at commit `c93ac41`, with each file's SHA-256 in its README.md, checked by a test. Reasons: CI does not download them on every run, and does not depend on a third-party mirror or on sqlite.org's fossil server, which refused automated requests. The rest of SLT (`index`, `random/aggregates`, `groupby`, `select`, the other `random/expr` files) is not committed; `sqlite_mt_slt` runs any file of a checkout. The manifest is `tests/conformance/manifests/slt.txt`: per file the pass, skip, fail and not-for-SQLite counts, which must match exactly, and every failure with its reason. M4-11b result: 51,569 records pass, 59,746 are skipped (outside the M4 subset: aggregate functions, DISTINCT, subqueries, joins, indexes, views, triggers, and the records after such a statement), none fails.
+
 ## Consequences
 
 - Coverage relative to SQLite becomes measurable: pass and skip counts per imported suite, published in `docs/progress.md` at each milestone gate.

@@ -1,0 +1,48 @@
+# SQL Logic Test results of sqlite-mt (ADR-0009 layer 2; roadmap M4-11b),
+# over the files in tests/conformance/slt (their origin in its README.md).
+# SltTest.EveryFileGivesItsManifestCounts runs every file listed here and
+# fails if a file's counts differ from its line, in either direction (a
+# pass that is lost is a regression; a new pass must be recorded), or if a
+# record fails that is not listed below (or fails for another reason than
+# the one listed), or a listed one passes, or a file under tests/conformance/slt
+# has no line here. sqlite_mt_slt --manifest DIR FILE... prints these lines.
+#
+#   <file> pass=N skip=N fail=N not-for-sqlite=N
+#   fail <file>:<line> # <reason>
+#
+# - pass: the result (or the error expectation) of sqllogictest's verify
+#   mode, with the values rendered as its SQLite engine renders them;
+# - skip: sqlite-mt refused the record as UNSUPPORTED, outside the M4
+#   subset (the reasons are printed by the test: aggregate functions,
+#   DISTINCT, subqueries, joins, indexes, views, triggers...), or the record
+#   came after a skipped or failed statement of its file;
+# - not-for-sqlite: a skipif sqlite / onlyif <other engine> record.
+#
+# No record fails (M4-11b).
+evidence/in1.test pass=10 skip=204 fail=0 not-for-sqlite=4
+evidence/in2.test pass=48 skip=5 fail=0 not-for-sqlite=1
+evidence/slt_lang_aggfunc.test pass=4 skip=76 fail=0 not-for-sqlite=1
+evidence/slt_lang_createtrigger.test pass=4 skip=22 fail=0 not-for-sqlite=1
+evidence/slt_lang_createview.test pass=4 skip=19 fail=0 not-for-sqlite=2
+evidence/slt_lang_dropindex.test pass=4 skip=4 fail=0 not-for-sqlite=0
+evidence/slt_lang_droptable.test pass=4 skip=8 fail=0 not-for-sqlite=0
+evidence/slt_lang_droptrigger.test pass=4 skip=8 fail=0 not-for-sqlite=1
+evidence/slt_lang_dropview.test pass=4 skip=9 fail=0 not-for-sqlite=0
+evidence/slt_lang_reindex.test pass=4 skip=3 fail=0 not-for-sqlite=3
+evidence/slt_lang_replace.test pass=6 skip=8 fail=0 not-for-sqlite=2
+evidence/slt_lang_update.test pass=4 skip=23 fail=0 not-for-sqlite=0
+random/expr/slt_good_0.test pass=4835 skip=5177 fail=0 not-for-sqlite=5414
+random/expr/slt_good_1.test pass=5646 skip=4366 fail=0 not-for-sqlite=3871
+random/expr/slt_good_10.test pass=4591 skip=5421 fail=0 not-for-sqlite=5811
+random/expr/slt_good_100.test pass=4569 skip=5443 fail=0 not-for-sqlite=5878
+random/expr/slt_good_101.test pass=4573 skip=5439 fail=0 not-for-sqlite=5838
+random/expr/slt_good_102.test pass=4556 skip=5456 fail=0 not-for-sqlite=5899
+random/expr/slt_good_103.test pass=4521 skip=5491 fail=0 not-for-sqlite=5901
+random/expr/slt_good_104.test pass=4669 skip=5343 fail=0 not-for-sqlite=5798
+random/expr/slt_good_105.test pass=4624 skip=5388 fail=0 not-for-sqlite=5775
+random/expr/slt_good_106.test pass=4598 skip=5414 fail=0 not-for-sqlite=5871
+select1.test pass=506 skip=525 fail=0 not-for-sqlite=0
+select2.test pass=500 skip=531 fail=0 not-for-sqlite=0
+select3.test pass=1559 skip=1792 fail=0 not-for-sqlite=0
+select4.test pass=1018 skip=2839 fail=0 not-for-sqlite=0
+select5.test pass=704 skip=732 fail=0 not-for-sqlite=0

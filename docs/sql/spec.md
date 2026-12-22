@@ -230,7 +230,7 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
 
 - M4-2: every rule of §3 and §4 has rows in a table of cases run on both engines, and a fuzz target compares random expressions.
 - M4-3: texts SQLite accepts are parsed or `UNSUPPORTED`; texts SQLite rejects are rejected; a fuzz target.
-- M4-11: SQLite's SQL Logic Test files over this subset, with a manifest of what is skipped and why (M4-11b), and a random SQL generator over this grammar comparing both engines (M4-11a: `tests/conformance/sql_generator`, through the SQL differential harness `tests/conformance/sql_differential`; `sqlite_mt_sqldiff` runs a script or a seed's workload on both).
+- M4-11: SQLite's SQL Logic Test files over this subset, with a manifest of what is skipped and why (M4-11b: `tests/conformance/slt`, `tests/conformance/manifests/slt.txt`, `sqlite_mt_slt`; 51,569 records pass, 59,746 skipped, none fails), and a random SQL generator over this grammar comparing both engines (M4-11a: `tests/conformance/sql_generator`, through the SQL differential harness `tests/conformance/sql_differential`; `sqlite_mt_sqldiff` runs a script or a seed's workload on both).
 - M4-12: SQL histories from many connections, checked against SQLite in commit order.
 
 ## 9. Differences by design (not compared by the tests)
