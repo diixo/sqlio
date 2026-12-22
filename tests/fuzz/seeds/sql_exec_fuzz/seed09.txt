@@ -1,0 +1,1 @@
+0SELECT abs(-9223372036854775808), round(2.5), substr('abcdef', -3, 2), typeof(x'00')

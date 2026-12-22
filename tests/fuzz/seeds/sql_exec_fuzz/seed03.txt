@@ -1,0 +1,1 @@
+0INSERT INTO t VALUES (10, 'x', 'y'); UPDATE t SET a = a + 1 WHERE id > 1; DELETE FROM t WHERE id = 2

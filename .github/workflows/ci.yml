@@ -135,8 +135,14 @@ jobs:
         run: |
           set -e
           for target in build/fuzz/tests/fuzz/*_fuzz; do
-            echo "::group::$(basename "$target")"
-            "$target" -max_total_time=60 -print_final_stats=1 -create_missing_dirs=1 "build/fuzz/corpus-$(basename "$target")"
+            name="$(basename "$target")"
+            echo "::group::$name"
+            # A committed seed corpus and dictionary, where the target has them.
+            extra=()
+            if [ -f "tests/fuzz/$name.dict" ]; then extra+=("-dict=tests/fuzz/$name.dict"); fi
+            seeds=()
+            if [ -d "tests/fuzz/seeds/$name" ]; then seeds+=("tests/fuzz/seeds/$name"); fi
+            "$target" -max_total_time=60 -print_final_stats=1 -create_missing_dirs=1 "${extra[@]}" "build/fuzz/corpus-$name" "${seeds[@]}"
             echo "::endgroup::"
           done
       - name: Report failures as annotations

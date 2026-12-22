@@ -1,0 +1,1 @@
+0SELECT CASE WHEN a > 1 THEN 'big' ELSE coalesce(b, 'none') END FROM t

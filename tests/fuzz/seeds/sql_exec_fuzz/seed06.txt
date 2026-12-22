@@ -1,0 +1,1 @@
+0BEGIN IMMEDIATE; UPDATE t SET b = upper(b); COMMIT

@@ -1,0 +1,1 @@
+0SELECT * FROM t WHERE b LIKE 'o%' ESCAPE '!' AND a IN (1, 2.5, 'abc')

@@ -1,0 +1,1 @@
+0SELECT length(b), lower(b), nullif(a, 10), ifnull(b, a) FROM t

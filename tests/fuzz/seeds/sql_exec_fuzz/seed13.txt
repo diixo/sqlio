@@ -1,0 +1,1 @@
+0SELECT type, name, sql FROM sqlite_schema ORDER BY name

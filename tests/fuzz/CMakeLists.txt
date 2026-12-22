@@ -24,3 +24,6 @@ target_link_libraries(sql_value_fuzz PRIVATE sqlite3_oracle)  # the oracle (ADR-
 sqlite_mt_add_fuzzer(sql_parse_fuzz sql_parse_fuzz.cpp)
 target_link_libraries(sql_parse_fuzz PRIVATE sqlite3_oracle)  # the oracle (ADR-0007)
 target_include_directories(sql_parse_fuzz PRIVATE "${PROJECT_SOURCE_DIR}/tests")  # support/sqlite_verdict.h
+sqlite_mt_add_fuzzer(sql_exec_fuzz sql_exec_fuzz.cpp)  # SQL executed through api::Session (M4-14b)
+target_sources(sql_exec_fuzz PRIVATE "${PROJECT_SOURCE_DIR}/tests/conformance/sql_generator.cpp")
+target_include_directories(sql_exec_fuzz PRIVATE "${PROJECT_SOURCE_DIR}/tests")

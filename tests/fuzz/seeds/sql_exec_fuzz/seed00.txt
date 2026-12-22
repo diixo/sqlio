@@ -1,0 +1,1 @@
+0SELECT * FROM t ORDER BY a, b LIMIT 1
