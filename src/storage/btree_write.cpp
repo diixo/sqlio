@@ -22,7 +22,7 @@ using Bytes = std::vector<std::uint8_t>;
 constexpr Status kTooDeep(StatusCode::kCorrupt, "b-tree deeper than SQLite allows (or a cycle)");
 constexpr Status kNotATable(StatusCode::kCorrupt, "expected a table b-tree");
 constexpr Status kNotAnIndex(StatusCode::kCorrupt, "expected an index b-tree");
-constexpr Status kPayloadTooLarge(StatusCode::kLimitExceeded, "row larger than allowed");
+constexpr Status kPayloadTooLarge(StatusCode::kLimitExceeded, StatusDetail::kTooBig, "row larger than allowed");
 constexpr Status kNoTable(StatusCode::kNotFound, "no such table");
 constexpr Status kBrokenChain(StatusCode::kCorrupt, "overflow chain broken or looping");
 constexpr Status kEmptyInterior(StatusCode::kCorrupt, "interior page without cells");
@@ -854,7 +854,7 @@ Status table_is_writable(Pager& pager, const std::string& name) {
   const Result<sqlite_format::Writability> file = classify_file(pager);
   if (!file.ok()) return file.status();
   if (!file.value().writable) {
-    return Status(StatusCode::kUnsupported, "database is read-only for sqlite-mt");
+    return Status(StatusCode::kUnsupported, StatusDetail::kReadOnly, "database is read-only for sqlite-mt");
   }
   return table_definition(pager, name).status();
 }

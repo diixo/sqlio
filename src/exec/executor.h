@@ -46,8 +46,8 @@ namespace exec {
 
 // The messages of a taken rowid (SQLITE_CONSTRAINT_PRIMARYKEY and
 // SQLITE_CONSTRAINT_ROWID, sqlite3RowidConstraint).
-inline constexpr Status kPrimaryKeyConflict(StatusCode::kConstraint, "UNIQUE constraint failed: INTEGER PRIMARY KEY");
-inline constexpr Status kRowidConflict(StatusCode::kConstraint, "UNIQUE constraint failed: rowid");
+inline constexpr Status kPrimaryKeyConflict(StatusCode::kConstraint, StatusDetail::kPrimaryKey, "UNIQUE constraint failed: INTEGER PRIMARY KEY");
+inline constexpr Status kRowidConflict(StatusCode::kConstraint, StatusDetail::kRowid, "UNIQUE constraint failed: rowid");
 
 // What a statement works with. The statement, its binding and the
 // parameters must outlive the run (and a Query).

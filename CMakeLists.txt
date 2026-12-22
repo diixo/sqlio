@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(sqlite-mt
   VERSION 0.0.1
   DESCRIPTION "Embedded SQL database engine with concurrent write transactions"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 # Strict ISO C++17 for every target (CON-01, CON-02).
 set(CMAKE_CXX_STANDARD 17)
@@ -47,6 +47,7 @@ if(SQLITE_MT_BUILD_TESTS)
   enable_testing()
   include(Dependencies)
   add_subdirectory(tests/unit)
+  add_subdirectory(tests/capi)
   if(SQLITE_MT_CONFORMANCE)
     add_subdirectory(tests/conformance)
   endif()

@@ -22,7 +22,7 @@ constexpr Status kCountBeyondFile(StatusCode::kCorrupt,
                                   "database header counts more pages than the file holds");
 constexpr Status kReadOnlyFile(StatusCode::kUnsupported, "database is read-only for sqlite-mt");
 constexpr Status kNotNew(StatusCode::kMisuse, "initialize() needs a new, empty database");
-constexpr Status kFull(StatusCode::kLimitExceeded, "database has the maximum number of pages");
+constexpr Status kFull(StatusCode::kFull, "database has the maximum number of pages");
 constexpr Status kBadRelease(StatusCode::kMisuse, "releasing a page outside the database");
 constexpr Status kNoWal(StatusCode::kMisuse, "no WAL in use");
 constexpr Status kPendingChanges(StatusCode::kMisuse, "a checkpoint needs every change committed first");

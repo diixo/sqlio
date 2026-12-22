@@ -19,7 +19,7 @@ namespace {
 constexpr Status kClosed(StatusCode::kMisuse, "the database is closed");
 constexpr Status kNoSuchTable(StatusCode::kNotFound, "no such table");
 constexpr Status kDroppedTable(StatusCode::kSnapshotTooOld, "the table was dropped by a later commit");
-constexpr Status kReadOnly(StatusCode::kUnsupported, "the database is read-only");
+constexpr Status kReadOnly(StatusCode::kUnsupported, StatusDetail::kReadOnly, "the database is read-only");
 constexpr Status kNotCreateTable(StatusCode::kMisuse, "not a CREATE TABLE statement");
 constexpr Status kOtherName(StatusCode::kMisuse, "the statement creates another table");
 constexpr int kMaxColumns = 2000;  // SQLITE_MAX_COLUMN
@@ -211,7 +211,7 @@ Result<std::shared_ptr<const catalog::TableSchema>> Database::schema_of(const st
 
 Status Database::check_writable() const {
   if (log_ == nullptr) return kReadOnly;
-  if (!writability_.writable) return Status(StatusCode::kUnsupported, "the file is read-only for sqlite-mt");
+  if (!writability_.writable) return Status(StatusCode::kUnsupported, StatusDetail::kReadOnly, "the file is read-only for sqlite-mt");
   return Status::Ok();
 }
 

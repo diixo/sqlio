@@ -22,7 +22,11 @@ add_library(sqlite_mt
   format/wal_format.cpp
   format/database_header.cpp
   format/sqlite_codec.cpp
+  api/database_registry.cpp
   api/session.cpp
+  capi/capi.cpp
+  capi/open_target.cpp
+  capi/result_codes.cpp
   catalog/catalog.cpp
   catalog/table_schema.cpp
   exec/evaluator.cpp
@@ -70,4 +74,47 @@ if(SQLITE_MT_TEST_POINTS)
   target_compile_definitions(sqlite_mt PUBLIC SQLITE_MT_TEST_POINTS=1)
 endif()
 
+# Linked into the shared library below, so position-independent.
+set_target_properties(sqlite_mt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 sqlite_mt_configure_target(sqlite_mt)
+
+# sqlite_mt_sourceid (ADR-0010): the commit the build was configured from
+# (fixed at configure time: a later commit shows after CMake runs again).
+find_package(Git QUIET)
+set(sqlite_mt_source_id "sqlite-mt ${PROJECT_VERSION}")
+if(GIT_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE sqlite_mt_commit OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE sqlite_mt_git_result ERROR_QUIET)
+  if(sqlite_mt_git_result EQUAL 0)
+    string(APPEND sqlite_mt_source_id " ${sqlite_mt_commit}")
+  endif()
+endif()
+set_source_files_properties(capi/capi.cpp PROPERTIES
+  COMPILE_DEFINITIONS "SQLITE_MT_SOURCE_ID=\"${sqlite_mt_source_id}\"")
+
+# The C ABI as a shared library (FR-API-01, ADR-0010). It exports the
+# sqlite_mt_* functions and nothing else: a version script on ELF, an
+# exported-symbols list on Mach-O, __declspec(dllexport) on Windows.
+add_library(sqlite_mt_shared SHARED capi/capi.cpp)
+add_library(sqlite_mt::shared ALIAS sqlite_mt_shared)
+target_link_libraries(sqlite_mt_shared PRIVATE sqlite_mt)
+target_include_directories(sqlite_mt_shared
+  PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+  PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_compile_definitions(sqlite_mt_shared PRIVATE SQLITE_MT_C_EXPORTS)
+set_target_properties(sqlite_mt_shared PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+  # Beside the executables, so Windows finds the DLL when tests run.
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+if(APPLE)
+  target_link_options(sqlite_mt_shared PRIVATE
+    "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/capi/exports.txt")
+elseif(NOT WIN32)
+  target_link_options(sqlite_mt_shared PRIVATE
+    "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/capi/exports.map")
+endif()
+sqlite_mt_configure_target(sqlite_mt_shared)

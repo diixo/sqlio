@@ -33,7 +33,8 @@ TEST(StatusCodeTest, NumericValuesAreStable) {
   EXPECT_EQ(static_cast<int>(StatusCode::kError), 15);
   EXPECT_EQ(static_cast<int>(StatusCode::kMismatch), 16);
   EXPECT_EQ(static_cast<int>(StatusCode::kAbort), 17);
-  EXPECT_EQ(kStatusCodeCount, 18);
+  EXPECT_EQ(static_cast<int>(StatusCode::kFull), 18);
+  EXPECT_EQ(kStatusCodeCount, 19);
 }
 
 TEST(StatusCodeTest, EveryCodeHasADistinctName) {
@@ -85,6 +86,23 @@ TEST(StatusTest, PublicConstructorRejectsCharPointers) {
   EXPECT_TRUE((std::is_constructible<Status, StatusCode, const char (&)[6]>::value));
   EXPECT_FALSE((std::is_constructible<Status, StatusCode, const char*>::value));
   EXPECT_FALSE((std::is_constructible<Status, StatusCode, std::string>::value));
+}
+
+// The detail picks one of SQLite's extended result codes for the C ABI
+// (ADR-0010); it is no part of equality, like the message.
+TEST(StatusTest, DetailIsKeptAndNoneByDefault) {
+  EXPECT_EQ(Status().detail(), StatusDetail::kNone);
+  EXPECT_EQ(Status(StatusCode::kConstraint, "x").detail(), StatusDetail::kNone);
+  const Status s(StatusCode::kConstraint, StatusDetail::kRowid, "UNIQUE constraint failed: rowid");
+  EXPECT_EQ(s.code(), StatusCode::kConstraint);
+  EXPECT_EQ(s.detail(), StatusDetail::kRowid);
+  EXPECT_STREQ(s.message(), "UNIQUE constraint failed: rowid");
+  EXPECT_EQ(s, Status(StatusCode::kConstraint, StatusDetail::kPrimaryKey, "y"));
+  static const char kMessage[] = "string or blob too big";
+  const char* pointer = kMessage;
+  const Status big = Status::FromStaticString(StatusCode::kLimitExceeded, pointer, StatusDetail::kTooBig);
+  EXPECT_EQ(big.detail(), StatusDetail::kTooBig);
+  EXPECT_EQ(big.message(), pointer);
 }
 
 TEST(StatusTest, EqualityComparesCodesOnly) {

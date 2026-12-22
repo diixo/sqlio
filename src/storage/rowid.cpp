@@ -7,7 +7,7 @@ namespace {
 
 constexpr std::uint64_t kSignBit = std::uint64_t{1} << 63;
 constexpr Status kWrongSize(StatusCode::kCorrupt, "row id key is not 8 bytes");
-constexpr Status kNoMoreRowids(StatusCode::kLimitExceeded, "no row id left in this table");
+constexpr Status kNoMoreRowids(StatusCode::kFull, "no row id left in this table");
 
 }  // namespace
 

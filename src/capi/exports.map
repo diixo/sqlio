@@ -1,0 +1,7 @@
+/* Symbols the shared library exports (ADR-0010): the C ABI only. */
+{
+  global:
+    sqlite_mt_*;
+  local:
+    *;
+};

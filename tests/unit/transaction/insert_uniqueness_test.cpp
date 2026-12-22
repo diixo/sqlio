@@ -410,7 +410,7 @@ TEST(RowidTest, TheCounterSaturatesInsteadOfOverflowing) {
   auto txn = manager.begin();
   ASSERT_TRUE(txn->insert_with_rowid(table, std::numeric_limits<std::int64_t>::max(), "last").ok());
   const auto next = txn->insert_with_new_rowid(table, "beyond");
-  EXPECT_EQ(next.status().code(), StatusCode::kLimitExceeded);
+  EXPECT_EQ(next.status().code(), StatusCode::kFull);
   EXPECT_EQ(table.rowids().next_value(), std::numeric_limits<std::int64_t>::max());  // stays put
 }
 
@@ -430,7 +430,7 @@ TEST(RowidTest, TheCounterSaturatesOnceUnderContention) {
         if (id.ok()) {
           got[t].push_back(id.value());
         } else {
-          EXPECT_EQ(id.status().code(), StatusCode::kLimitExceeded);
+          EXPECT_EQ(id.status().code(), StatusCode::kFull);
           ++failures;
         }
       }
@@ -448,7 +448,7 @@ TEST(RowidTest, TheCounterSaturatesOnceUnderContention) {
   EXPECT_EQ(*ids.begin(), kMax - 100);
   EXPECT_EQ(*ids.rbegin(), kMax);
   EXPECT_EQ(failures.load(), 8 * 40 - 101);
-  EXPECT_EQ(counter.allocate().status().code(), StatusCode::kLimitExceeded);
+  EXPECT_EQ(counter.allocate().status().code(), StatusCode::kFull);
 }
 
 TEST(RowidTest, NegativeExplicitRowidsDoNotMoveTheCounter) {

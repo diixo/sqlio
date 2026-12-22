@@ -34,6 +34,11 @@
 //   INSERT, UPDATE or DELETE did in the attempt that committed (never in
 //   an autocommit attempt that was run again); DDL leaves them unchanged.
 //
+// A read-only session (SessionOptions::read_only, SQLITE_OPEN_READONLY)
+// refuses INSERT, UPDATE, DELETE, DDL and BEGIN IMMEDIATE/EXCLUSIVE when
+// they run, with UNSUPPORTED (SQLITE_READONLY); so does BEGIN IMMEDIATE on
+// a database that cannot be written.
+//
 // A session and its statements are used by one thread at a time;
 // interrupt() may be called from any thread. Statements must go before
 // their session.
@@ -70,6 +75,9 @@ struct SessionOptions {
   std::chrono::microseconds backoff{100};      // before the first retry, doubled up to max_backoff
   std::chrono::microseconds max_backoff{10000};
   sql::ParseLimits limits;
+  // A read-only connection (SQLITE_OPEN_READONLY): INSERT, UPDATE, DELETE,
+  // DDL and BEGIN IMMEDIATE/EXCLUSIVE fail with UNSUPPORTED (SQLITE_READONLY).
+  bool read_only = false;
 };
 
 // sqlite3_txn_state: no transaction, one that has only read, one that wrote.
@@ -100,6 +108,11 @@ class Session {
   bool is_interrupted() const noexcept { return interrupted_.load(std::memory_order_acquire); }
 
   Database& database() noexcept { return db_; }
+  const SessionOptions& options() const noexcept { return options_; }
+  // busy_timeout and limit: for statements that start from now on (the
+  // limits for texts prepared from now on).
+  void set_timeout(std::chrono::milliseconds timeout) noexcept { options_.timeout = timeout; }
+  void set_limits(const sql::ParseLimits& limits) noexcept { options_.limits = limits; }
 
  private:
   friend class Statement;
@@ -111,7 +124,7 @@ class Session {
   void count(const exec::WriteResult& result);
 
   Database& db_;
-  const SessionOptions options_;
+  SessionOptions options_;
   std::unique_ptr<Transaction> txn_;
   std::set<Statement*> statements_;  // alive
   std::atomic<bool> interrupted_{false};
@@ -136,7 +149,9 @@ class Statement {
   // true with a row (column()), false once done. A step after the end
   // runs the statement again (as SQLite resets it).
   Result<bool> step();
-  // Back to the start: a SELECT's transaction ends; bindings stay.
+  // Back to the start: a SELECT's transaction ends; bindings stay. The
+  // row and the column names stay valid until the next step or reset,
+  // and the names until they change (a re-bind after a schema change).
   void reset();
 
   std::int32_t column_count() const noexcept { return static_cast<std::int32_t>(names_.size()); }

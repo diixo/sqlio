@@ -194,11 +194,16 @@ Each error carries an sqlite-mt code and the SQLite result code an application e
 |---|---|
 | Syntax error; unknown table, column or function; wrong number of arguments; an out-of-range `?NNN`, ORDER BY term or column count; expression too deep; `abs` overflow | `SQLITE_ERROR` |
 | Outside this subset | `SQLITE_ERROR` (sqlite-mt's `UNSUPPORTED`, naming the construct) |
-| A write to a file that is read-only for sqlite-mt | `SQLITE_READONLY` |
+| A write (or BEGIN IMMEDIATE/EXCLUSIVE) on a connection opened read-only, or to a file that is read-only for sqlite-mt | `SQLITE_READONLY` |
 | `datatype mismatch` | `SQLITE_MISMATCH` |
 | Duplicate rowid | `SQLITE_CONSTRAINT_PRIMARYKEY` with an INTEGER PRIMARY KEY, else `SQLITE_CONSTRAINT_ROWID` |
 | Statement or value too long | `SQLITE_TOOBIG` |
 | No rowid left (§9) | `SQLITE_FULL` |
+| A bind index out of range; a column read without a row or outside the row | `SQLITE_RANGE` |
+| An I/O error, nothing committed | `SQLITE_IOERR` |
+| A COMMIT whose outcome is unknown (written, not made durable) | `SQLITE_IOERR_FSYNC` (M4-10) |
+
+The C ABI (M4-10) returns these codes, the primary code unless extended codes are on, and every row of ADR-0008's table but `NO_MEMORY` is provoked through it in `tests/unit/capi/capi_test.cpp` (`NO_MEMORY` is checked as a mapping in `result_codes_test.cpp`; an allocation failure through the ABI is caught and returned as `SQLITE_NOMEM`).
 
 ## 7. Limits ([limits](https://www.sqlite.org/limits.html), `core/limits.h`)
 
@@ -232,3 +237,13 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
 - **A DDL commit that fails** (out of memory, I/O error, or refused) may have made readers of a table it was dropping fail with `SNAPSHOT_TOO_OLD` while it ran; the table then stays as it was.
 - **A SELECT whose transaction rolls back** fails with `ABORT` (`SQLITE_ABORT_ROLLBACK`) on its next step, where SQLite lets a read-only statement go on reading (it trips only cursors that write, `sqlite3RollbackAll`); sqlite-mt's reader holds that transaction's snapshot and own writes, which a rollback discards (owner decision, 2026-12-21).
 - **Commit conflicts** of plain transactions (`SQLITE_BUSY_SNAPSHOT`), which SQLite, with one writer, does not have (ADR-0001, ADR-0008).
+- **The C ABI** (M4-10, `include/sqlite_mt/sqlite_mt.h`):
+  - Connections of one process to one file share one engine. A connection opened read-only shares an engine open for writing and stays read-only; a connection opened for writing while the file's engine is open read-only in the process fails with `SQLITE_BUSY` until the read-only connections have closed (owner decision, 2026-12-22). SQLite opens each connection on its own.
+  - `:memory:`, an empty name, `SQLITE_OPEN_MEMORY` and `mode=memory` give a private in-memory database of at most 1 GiB; SQLite's empty name gives a private temporary file. `cache=shared` is refused (`SQLITE_ERROR`; named shared in-memory databases come with M6 if Django needs them), and so are `vfs=` and any open flag besides the access modes, `URI`, `MEMORY`, `NOMUTEX`, `PRIVATECACHE` and `EXRESCODE` (`SQLITE_MISUSE`). Other URI parameters are ignored, as SQLite leaves them to its VFS.
+  - A connection read-only by its flags, or on a file that cannot be written, refuses writes, DDL and BEGIN IMMEDIATE when they run (`SQLITE_READONLY`), as SQLite does.
+  - A file that cannot be opened (missing without CREATE, a directory, no access) is `SQLITE_CANTOPEN`; a read-write open of a file that may only be read fails so too, where SQLite falls back to a read-only connection.
+  - The default limits are sqlite-mt's (§7); `sqlite_mt_limit` clamps to SQLite's hard limits. COMPOUND_SELECT, VDBE_OP, ATTACHED, LIKE_PATTERN_LENGTH, TRIGGER_DEPTH, WORKER_THREADS, PARSER_DEPTH, SCHEMA, TRIGGER_STEPS and CTES are kept and reported but bound nothing yet.
+  - `txn_state` and `db_readonly` know only `main` (and NULL); other names, `temp` included, give -1.
+  - A call that enters a connection while another thread is inside a call on it returns `SQLITE_MISUSE` and changes nothing (functions that return a value give 0, NULL or -1; `errcode` and `errmsg` always answer); SQLite serializes such calls with its mutex (ADR-0010).
+  - Result rows and column names stay valid until the statement's own next step, reset or finalize; a ROLLBACK by another statement leaves the row readable, and the next step fails with `SQLITE_ABORT_ROLLBACK`.
+  - Error messages are fixed texts without names, values or paths (NFR-SEC-03).

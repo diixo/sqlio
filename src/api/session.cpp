@@ -18,11 +18,13 @@ constexpr Status kNoCommit(StatusCode::kError, "cannot commit - no transaction i
 constexpr Status kNoRollback(StatusCode::kError, "cannot rollback - no transaction is active");
 constexpr Status kRolledBack(StatusCode::kAbort, "the transaction was rolled back");
 constexpr Status kRunning(StatusCode::kMisuse, "the statement is running: reset it first");
-constexpr Status kBindRange(StatusCode::kLimitExceeded, "bind index out of range");
+constexpr Status kBindRange(StatusCode::kLimitExceeded, StatusDetail::kRange, "bind index out of range");
 constexpr Status kTimedOut(StatusCode::kBusyTimeout, "timed out waiting to run the statement again");
 constexpr Status kInterrupted(StatusCode::kInterrupted, "interrupted");
 constexpr Status kTempSchema(StatusCode::kUnsupported, "the temp schema is not supported");
 constexpr Status kUnknownDatabase(StatusCode::kError, "unknown database");
+constexpr Status kReadOnlyConnection(StatusCode::kUnsupported, StatusDetail::kReadOnly,
+                                     "attempt to write a readonly database");
 
 bool writes(sql::StatementKind kind) {
   return kind == sql::StatementKind::kInsert || kind == sql::StatementKind::kUpdate ||
@@ -84,7 +86,9 @@ Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::s
       checked = statement->bind_in(*txn);
     }
     if (temporary) (void)db_.manager().commit(*temporary);
-    if (!checked.ok()) return checked;
+    // A database that cannot be written fails DDL when it runs, as SQLite
+    // does (and as a read-only session does), not here.
+    if (!checked.ok() && checked.detail() != StatusDetail::kReadOnly) return checked;
   }
   return statement;
 }
@@ -188,10 +192,13 @@ Status Statement::bind_in(Transaction& txn) {
       sql::bind_statement(parsed_.statement, text_, table_lookup(session_.db_, txn), limits);
   if (!bound.ok()) return bound.status();
   bound_ = std::move(bound).value();
-  names_.clear();
+  // The names are replaced only when they changed, so the C ABI's
+  // column_name pointers live as long as the names do.
+  std::vector<std::string> names;
   if (parsed_.statement.kind == sql::StatementKind::kSelect) {
-    for (const sql::ResultItem& r : bound_->select.results) names_.push_back(r.name);
+    for (const sql::ResultItem& r : bound_->select.results) names.push_back(r.name);
   }
+  if (names != names_) names_ = std::move(names);
   return Status::Ok();
 }
 
@@ -200,6 +207,7 @@ Status Statement::bind_in(Transaction& txn) {
 Result<bool> Statement::step() {
   if (state_ == State::kAborted) {
     state_ = State::kDone;
+    row_.clear();
     return kRolledBack;
   }
   if (state_ == State::kDone) reset();
@@ -215,10 +223,11 @@ void Statement::reset() {
   row_.clear();
 }
 
+// The current row stays readable until the statement's next step or reset
+// (sqlite3RollbackAll leaves result rows alone).
 void Statement::abort() noexcept {
   query_.reset();
   reading_ = nullptr;
-  row_.clear();
   state_ = State::kAborted;
 }
 
@@ -240,7 +249,12 @@ Result<bool> Statement::start() {
       if (st.mode == sql::TransactionMode::kDeferred) {
         session_.txn_ = db.manager().begin();
       } else {
-        // IMMEDIATE and EXCLUSIVE: the exclusive-writer token (ADR-0008).
+        // IMMEDIATE and EXCLUSIVE: the exclusive-writer token (ADR-0008),
+        // refused at once where nothing may be written, as SQLite's write
+        // lock is (SQLITE_READONLY).
+        if (session_.options_.read_only) return kReadOnlyConnection;
+        const Status writable = db.writable();
+        if (!writable.ok()) return writable;
         Result<std::unique_ptr<Transaction>> txn =
             db.manager().begin_exclusive(deadline_after(session_.options_.timeout));
         if (!txn.ok()) {
@@ -296,6 +310,7 @@ Result<bool> Statement::start() {
       break;
   }
   // INSERT, UPDATE, DELETE, CREATE TABLE, DROP TABLE.
+  if (session_.options_.read_only) return kReadOnlyConnection;  // it never changed anything to count
   if (session_.txn_) {
     exec::WriteResult result;
     const Status status = run_in(*session_.txn_, &result);

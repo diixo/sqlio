@@ -31,14 +31,27 @@ enum class StatusCode : std::uint8_t {
   kError = 15,                // SQL error: syntax, unknown name, function error (ADR-0008)
   kMismatch = 16,             // datatype mismatch: a rowid, LIMIT or OFFSET that is no integer (SQLITE_MISMATCH)
   kAbort = 17,                // a statement's transaction was rolled back under it (SQLITE_ABORT_ROLLBACK)
+  kFull = 18,                 // no rowid or page left (SQLITE_FULL; ADR-0008)
 };
 
-inline constexpr int kStatusCodeCount = 18;
+inline constexpr int kStatusCodeCount = 19;
+
+// Which of SQLite's extended result codes the C ABI reports for a status
+// (ADR-0008's table, ADR-0010) where its code alone does not decide.
+enum class StatusDetail : std::uint8_t {
+  kNone = 0,
+  kPrimaryKey,  // CONSTRAINT: SQLITE_CONSTRAINT_PRIMARYKEY (an INTEGER PRIMARY KEY taken)
+  kRowid,       // CONSTRAINT: SQLITE_CONSTRAINT_ROWID (a rowid taken, no INTEGER PRIMARY KEY)
+  kReadOnly,    // UNSUPPORTED: SQLITE_READONLY (the file or the connection is read-only)
+  kTooBig,      // LIMIT_EXCEEDED: SQLITE_TOOBIG (an SQL text, value or row too long)
+  kRange,       // LIMIT_EXCEEDED: SQLITE_RANGE (a bind or column index out of range)
+};
 
 // Upper-case name such as "CONFLICT"; "UNKNOWN" for values outside the enum.
 const char* status_code_name(StatusCode code) noexcept;
 
-// Result of an operation: a code and a short fixed message.
+// Result of an operation: a code, a short fixed message and, for the C
+// ABI's extended result codes, a detail.
 //
 // The message is a string literal: the public constructor accepts only
 // character arrays, so `Status(code, sql.c_str())` does not compile. That
@@ -54,12 +67,16 @@ class [[nodiscard]] Status {
   constexpr Status(StatusCode code, const char (&message)[N]) noexcept
       : code_(code), message_(message) {}
 
+  template <std::size_t N>
+  constexpr Status(StatusCode code, StatusDetail detail, const char (&message)[N]) noexcept
+      : code_(code), detail_(detail), message_(message) {}
+
   // For code that passes a literal through a `const char*` parameter (for
   // example check_limit). The caller guarantees static storage duration and
   // no user data; a null pointer becomes an empty message.
-  static constexpr Status FromStaticString(StatusCode code,
-                                           const char* static_message) noexcept {
-    return Status(code, static_message, PointerTag{});
+  static constexpr Status FromStaticString(StatusCode code, const char* static_message,
+                                           StatusDetail detail = StatusDetail::kNone) noexcept {
+    return Status(code, detail, static_message, PointerTag{});
   }
 
   static constexpr Status Ok() noexcept { return Status(); }
@@ -67,13 +84,14 @@ class [[nodiscard]] Status {
   constexpr bool ok() const noexcept { return code_ == StatusCode::kOk; }
   constexpr StatusCode code() const noexcept { return code_; }
   constexpr const char* message() const noexcept { return message_; }
+  constexpr StatusDetail detail() const noexcept { return detail_; }
 
   // "CODE: message", or "CODE" when the message is empty. Allocates; meant
   // for diagnostics and tests, not for hot paths.
   std::string to_string() const;
 
   // Statuses are equal when their codes are equal; messages are descriptive
-  // only and may change between versions.
+  // only and may change between versions, and details are for the C ABI.
   friend constexpr bool operator==(const Status& a, const Status& b) noexcept {
     return a.code_ == b.code_;
   }
@@ -83,10 +101,11 @@ class [[nodiscard]] Status {
 
  private:
   struct PointerTag {};
-  constexpr Status(StatusCode code, const char* message, PointerTag) noexcept
-      : code_(code), message_(message != nullptr ? message : "") {}
+  constexpr Status(StatusCode code, StatusDetail detail, const char* message, PointerTag) noexcept
+      : code_(code), detail_(detail), message_(message != nullptr ? message : "") {}
 
   StatusCode code_ = StatusCode::kOk;
+  StatusDetail detail_ = StatusDetail::kNone;
   const char* message_ = "";
 };
 

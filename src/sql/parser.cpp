@@ -161,10 +161,11 @@ class Parser {
   // --- Errors -------------------------------------------------------------------------
 
   template <std::size_t N>
-  void fail(StatusCode code, const char (&message)[N], std::size_t offset) {
+  void fail(StatusCode code, const char (&message)[N], std::size_t offset,
+            StatusDetail detail = StatusDetail::kNone) {
     if (failed_) return;
     failed_ = true;
-    status_ = Status(code, message);
+    status_ = Status(code, detail, message);
     error_offset_ = offset;
   }
   // SQLite's %syntax_error: at the end of the text, "incomplete input".
@@ -199,7 +200,7 @@ class Parser {
       budget_ -= static_cast<std::int64_t>(n);
       const auto offset = static_cast<std::uint32_t>(scan_);
       if (budget_ < 0) {
-        fail(StatusCode::kLimitExceeded, "SQL statement too long", offset);
+        fail(StatusCode::kLimitExceeded, "SQL statement too long", offset, StatusDetail::kTooBig);
         return;
       }
       scan_ += n;

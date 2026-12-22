@@ -21,7 +21,7 @@ Result<std::int64_t> decode_rowid(std::string_view key);  // kCorrupt unless 8 b
 // over allocation. Ids are never reused, also not after a rollback (gaps are
 // fine). An explicit row id advances the counter past itself. The counter
 // saturates: after INT64_MAX has been handed out or used explicitly,
-// allocate() fails with kLimitExceeded instead of overflowing. Thread-safe,
+// allocate() fails with kFull instead of overflowing. Thread-safe,
 // lock-free. (Persisted as a non-versioned record from M3.)
 class RowidCounter {
  public:
@@ -29,7 +29,7 @@ class RowidCounter {
   void advance_past(std::int64_t rowid) noexcept;  // negative ids change nothing
 
   // The id allocate() would return next. Also INT64_MAX once exhausted, so
-  // only allocate()'s kLimitExceeded tells exhaustion apart.
+  // only allocate()'s kFull tells exhaustion apart.
   std::int64_t next_value() const noexcept;
 
  private:

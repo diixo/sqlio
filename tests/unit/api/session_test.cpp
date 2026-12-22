@@ -290,7 +290,9 @@ TEST(SessionTest, ASelectReadsOnAfterCommitAndAbortsAfterRollback) {
   ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
   ASSERT_TRUE(select->step().value());
   ASSERT_TRUE(std::move(session.prepare("ROLLBACK")).value()->step().ok());
+  EXPECT_EQ(select->column(0).integer, 1) << "the row stays until the next step";
   EXPECT_EQ(select->step().status().code(), StatusCode::kAbort) << "SQLITE_ABORT_ROLLBACK";
+  EXPECT_EQ(select->column(0).type, Value::Type::kNull) << "no row after the failed step";
   EXPECT_TRUE(select->step().value()) << "then it runs again";
 }
 
@@ -660,6 +662,83 @@ TEST(SessionTest, StarvedDdlCompletesAsAnExclusiveTransaction) {
   auto read = std::move(a.prepare("SELECT sql FROM sqlite_master WHERE name = 'x'")).value();
   ASSERT_TRUE(read->step().value());
   EXPECT_EQ(read->column(0).bytes, "CREATE TABLE x(a)");
+}
+
+// SQLITE_OPEN_READONLY (M4-10): reads and plain BEGIN go on; every write,
+// DDL and BEGIN IMMEDIATE fails with SQLITE_READONLY when it runs, and a
+// failed write counts no changes.
+TEST(SessionTest, AReadOnlySessionRefusesWritesWhenTheyRun) {
+  Pair p(kSetup);
+  SessionOptions read_only;
+  read_only.read_only = true;
+  Session session(p.db(), read_only);
+  const auto run = [&](const char* sql) {
+    Result<std::unique_ptr<Statement>> prepared = session.prepare(sql);
+    EXPECT_TRUE(prepared.ok()) << sql << ": " << prepared.status().to_string();
+    if (!prepared.ok()) return prepared.status();
+    const Result<bool> stepped = prepared.value()->step();
+    return stepped.ok() ? Status::Ok() : stepped.status();
+  };
+  const auto refused = [](const Status& s) {
+    return s.code() == StatusCode::kUnsupported && s.detail() == StatusDetail::kReadOnly;
+  };
+  EXPECT_TRUE(run("SELECT v FROM t").ok());
+  EXPECT_TRUE(refused(run("UPDATE t SET v = 'z' WHERE id = 9"))) << "even when it would change nothing";
+  EXPECT_TRUE(refused(run("INSERT INTO t VALUES (9, 'x', 0)")));
+  EXPECT_EQ(session.changes(), 0);
+  EXPECT_TRUE(refused(run("CREATE TABLE z(a)")));
+  EXPECT_TRUE(refused(run("DROP TABLE t")));
+  EXPECT_TRUE(refused(run("BEGIN IMMEDIATE")));
+  EXPECT_TRUE(session.autocommit());
+  EXPECT_TRUE(run("BEGIN").ok());
+  EXPECT_TRUE(refused(run("DELETE FROM t")));
+  EXPECT_FALSE(session.autocommit()) << "the transaction stays";
+  EXPECT_TRUE(run("COMMIT").ok());
+  Session writer(p.db());
+  auto all = std::move(writer.prepare("SELECT id FROM t ORDER BY id DESC LIMIT 1")).value();
+  ASSERT_TRUE(all->step().value());
+  EXPECT_EQ(all->column(0).integer, 3) << "nothing was written";
+}
+
+// A database opened read-only: its sessions' writes and BEGIN IMMEDIATE
+// fail with SQLITE_READONLY too, without the session being read-only.
+TEST(SessionTest, AReadOnlyDatabaseRefusesWritesAsReadOnly) {
+  TempDir dir;
+  const std::string path = dir.file("ro.db");
+  {
+    test_support::OracleDb oracle(path);
+    oracle.exec("CREATE TABLE t(a)");
+  }
+  OsVfs vfs;
+  StorageOptions read_only;
+  read_only.read_only = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, path, read_only)).value();
+  Session session(*db);
+  const auto refused = [&](const char* sql) {
+    auto st = std::move(session.prepare(sql)).value();
+    const Result<bool> stepped = st->step();
+    return !stepped.ok() && stepped.status().code() == StatusCode::kUnsupported &&
+           stepped.status().detail() == StatusDetail::kReadOnly;
+  };
+  EXPECT_TRUE(refused("INSERT INTO t VALUES (1)"));
+  EXPECT_TRUE(refused("BEGIN IMMEDIATE"));
+  EXPECT_TRUE(session.autocommit());
+}
+
+// busy_timeout and limit change a session for what starts afterwards.
+TEST(SessionTest, TimeoutAndLimitsCanChange) {
+  Pair p(kSetup);
+  Session session(p.db());
+  session.set_timeout(std::chrono::milliseconds(7));
+  EXPECT_EQ(session.options().timeout, std::chrono::milliseconds(7));
+  sql::ParseLimits limits = session.options().limits;
+  limits.max_sql_length = 10;
+  session.set_limits(limits);
+  const Result<std::unique_ptr<Statement>> long_text = session.prepare("SELECT 1 + 2 + 3");
+  ASSERT_FALSE(long_text.ok());
+  EXPECT_EQ(long_text.status().code(), StatusCode::kLimitExceeded);
+  EXPECT_EQ(long_text.status().detail(), StatusDetail::kTooBig);
+  EXPECT_TRUE(session.prepare("SELECT 1").ok());
 }
 
 }  // namespace

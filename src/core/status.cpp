@@ -22,6 +22,7 @@ const char* status_code_name(StatusCode code) noexcept {
     case StatusCode::kError: return "ERROR";
     case StatusCode::kMismatch: return "MISMATCH";
     case StatusCode::kAbort: return "ABORT";
+    case StatusCode::kFull: return "FULL";
   }
   return "UNKNOWN";
 }

@@ -51,7 +51,7 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `FULL` (added in M4-1: no rowid left) | `SQLITE_FULL` | `OperationalError` |
 | `INTERRUPTED` | `SQLITE_INTERRUPT` | `OperationalError` |
 | `ABORT` (added in M4-8: a SELECT whose transaction was rolled back under it) | `SQLITE_ABORT_ROLLBACK` | `OperationalError` |
-| `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN` | `SQLITE_IOERR` (extended codes chosen in M4) | `OperationalError` |
+| `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN` | `SQLITE_IOERR`; extended: `SQLITE_IOERR` for `IO_ERROR`, `SQLITE_IOERR_FSYNC` for `COMMIT_OUTCOME_UNKNOWN` (chosen in M4-10) | `OperationalError` |
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
 | `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` | `DatabaseError` |
 | `UNSUPPORTED` on a file that is read-only for sqlite-mt | `SQLITE_READONLY` | `OperationalError` |
