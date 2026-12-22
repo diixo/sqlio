@@ -90,6 +90,42 @@ Value literal_value(const Expr& e, bool negate) {
   }
 }
 
+std::uint64_t record_size(const std::vector<Value>& values) noexcept {
+  std::uint64_t header = 0;
+  std::uint64_t content = 0;
+  for (const Value& v : values) {
+    std::uint64_t serial = 0;
+    switch (v.type) {
+      case Value::Type::kNull: break;
+      case Value::Type::kInteger: {
+        const std::int64_t i = v.integer;
+        if (i == 0 || i == 1) {
+          serial = 8;
+        } else {
+          const std::uint64_t u = i < 0 ? ~static_cast<std::uint64_t>(i) : static_cast<std::uint64_t>(i);
+          serial = u <= 127 ? 1 : u <= 32767 ? 2 : u <= 8388607 ? 3 : u <= 2147483647 ? 4 : u <= 0x7fffffffffffULL ? 5 : 6;
+          static const std::uint64_t kBytes[] = {0, 1, 2, 3, 4, 6, 8};
+          content += kBytes[serial];
+        }
+        break;
+      }
+      case Value::Type::kReal:
+        serial = 7;
+        content += 8;
+        break;
+      case Value::Type::kText:
+      case Value::Type::kBlob:
+        serial = v.bytes.size() * 2 + (v.type == Value::Type::kText ? 13 : 12);
+        content += v.bytes.size();
+        break;
+    }
+    header += sqlite_format::varint_size(serial);
+  }
+  // The header's own size: one byte up to 126, else its varint (sqlite3VdbeMakeRecord).
+  header += header + 1 <= 127 ? 1 : sqlite_format::varint_size(header + sqlite_format::varint_size(header));
+  return header + content;
+}
+
 Evaluator::Evaluator(const sql::Statement& statement, const sql::BoundStatement& bound,
                      const std::vector<Value>& parameters, const std::vector<sql::ResultItem>* results)
     : statement_(statement), bound_(bound), parameters_(parameters), results_(results) {
@@ -132,9 +168,32 @@ Value Evaluator::column(const sql::BoundExpr& b, const Row* row) const {
   return row->columns[static_cast<std::size_t>(b.column)];
 }
 
+// Whether the column read by the frame on top, `id`, is used only where
+// SQLite's OP_Column does not load a value on overflow pages (OPFLAG_TYPEOFARG,
+// OPFLAG_LENGTHARG; sqlite3VdbeTypeofColumn): the argument of typeof(), of
+// length() when it is a blob, or the operand of IS [NOT] NULL in a
+// condition. A value over SQLITE_LIMIT_LENGTH is always on overflow pages
+// once the limit is above a page's local payload.
+bool Evaluator::content_unread(sql::ExprId id, const Value& v) const {
+  if (stack_.size() < 2) return false;
+  const Frame& parent = stack_[stack_.size() - 2];
+  const Expr& p = node(parent.id);
+  const sql::BoundExpr& pb = bound(parent.id);
+  if (p.kind == ExprKind::kFunction && p.list.size() == 1 && p.list[0] == id) {
+    return pb.function == sql::Function::kTypeof ||
+           (pb.function == sql::Function::kLength && v.type == Value::Type::kBlob);
+  }
+  const bool null_test = p.kind == ExprKind::kIsNull || p.kind == ExprKind::kNotNull ||
+                         ((p.kind == ExprKind::kIs || p.kind == ExprKind::kIsNot) && p.right != sql::kNoExpr &&
+                          node(p.right).kind == ExprKind::kNull);
+  return null_test && p.left == id && parent.use != Use::kValue;
+}
+
 Result<Value> Evaluator::result(const sql::ResultItem& item, const Row* row) {
   if (item.expr != sql::kNoExpr) return evaluate(item.expr, row);
-  return row->columns[static_cast<std::size_t>(item.column)];
+  const Value& v = row->columns[static_cast<std::size_t>(item.column)];
+  if (too_big(v, max_value_size_)) return kValueTooBig;  // OP_Column
+  return v;
 }
 
 // sqlite3InRhsIsConstant: every element constant (no column; parameters
@@ -170,6 +229,7 @@ Result<bool> Evaluator::test(ExprId root, const Row* row) {
 
 Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jumps) {
   stack_.clear();
+  oversized_ = false;
   Frame first{root};
   first.use = use;
   first.null_jumps = null_jumps;
@@ -179,6 +239,7 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
   const auto falsity = [](const Value& v) { return v.type != Value::Type::kNull && !sql::is_true(v, false); };
   const auto null = [](const Value& v) { return v.type == Value::Type::kNull; };
   while (!stack_.empty()) {
+    if (oversized_) return kValueTooBig;
     Frame& f = stack_.back();
     const Expr& e = node(f.id);
     const sql::BoundExpr& b = bound(f.id);
@@ -197,7 +258,17 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
       f.use = u;
       f.null_jumps = nj;
     };
-    const auto finish = [this, &ret](Value v) {
+    // A blob literal over the limit is NULL: OP_Blob ignores the TOOBIG of
+    // sqlite3VdbeMemSetStr, which left the register NULL (OP_String8
+    // checks first and fails).
+    const auto finish = [this, &ret, &e](Value v) {
+      if (too_big(v, max_value_size_)) {
+        if (e.kind == ExprKind::kBlob) {
+          v = Value::null();
+        } else {
+          oversized_ = true;
+        }
+      }
       ret = std::move(v);
       stack_.pop_back();
     };
@@ -218,7 +289,16 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
       case ExprKind::kDot:
         switch (b.ref) {
           case sql::Ref::kColumn:
-          case sql::Ref::kRowid: finish(column(b, row)); continue;
+          case sql::Ref::kRowid: {
+            Value v = column(b, row);
+            if (content_unread(f.id, v)) {  // no limit: SQLite does not load the content
+              ret = std::move(v);
+              stack_.pop_back();
+              continue;
+            }
+            finish(std::move(v));
+            continue;
+          }
           case sql::Ref::kTrue: finish(Value::of_integer(1)); continue;
           case sql::Ref::kFalse: finish(Value::of_integer(0)); continue;
           case sql::Ref::kAlias: become((*results_)[static_cast<std::size_t>(b.result)].expr); continue;
@@ -436,6 +516,8 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
         if (f.step == 20) {
           const Affinity set = b.comparison.affinity == Affinity::kReal ? Affinity::kNumeric : b.comparison.affinity;
           f.set.push_back(sql::apply_column_affinity(std::move(ret), set));
+          // Each value goes into the lookup as a record (sqlite3CodeRhsOfIN).
+          if (record_size({f.set.back()}) > max_value_size_) return kValueTooBig;
           if (++f.index < e.list.size()) {
             call(e.list[f.index]);
             continue;
@@ -577,6 +659,7 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
         return kNotEvaluated;
     }
   }
+  if (oversized_) return kValueTooBig;
   return ret;
 }
 

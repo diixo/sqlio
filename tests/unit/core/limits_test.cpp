@@ -25,7 +25,7 @@ TEST(LimitsTest, DefaultsAreDocumentedValues) {
   EXPECT_EQ(limits.max_cache_memory, 256u * 1024 * 1024);
   EXPECT_EQ(limits.max_active_snapshots, 4096u);
   EXPECT_EQ(limits.max_worker_threads, 0u);  // 0 = number of hardware threads
-  EXPECT_EQ(limits.max_result_buffer, 64u * 1024 * 1024);
+  EXPECT_EQ(limits.max_result_buffer, std::uint64_t{1} << 30);
 }
 
 // Each limit must be positive (where 0 has no special meaning) and below its

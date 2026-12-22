@@ -877,6 +877,79 @@ TEST(SessionTest, TheLastTransactionIsRecordedHoweverItEnds) {
   EXPECT_EQ(a.last_transaction().commit, created + 4);
 }
 
+// Limits::max_result_buffer (NFR-SEC-02): what one statement holds in
+// memory at once; SQLITE_LIMIT_LENGTH on bound values.
+TEST(SessionTest, BufferedRowsAndBoundValuesAreLimited) {
+  MemoryVfs vfs;
+  StorageOptions create;
+  create.create = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, "buffer.db", create)).value();
+  const auto run = [](Session& session, const std::string& sql) {
+    Result<std::unique_ptr<Statement>> st = session.prepare(sql);
+    if (!st.ok()) return st.status();
+    for (;;) {
+      const Result<bool> row = st.value()->step();
+      if (!row.ok()) return row.status();
+      if (!row.value()) return Status::Ok();
+    }
+  };
+  Session setup(*db);
+  ASSERT_TRUE(run(setup, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)").ok());
+  for (int i = 1; i <= 100; ++i) {
+    ASSERT_TRUE(run(setup, "INSERT INTO t VALUES (" + std::to_string(i) + ", '" + std::string(20, 'x') + "')").ok());
+  }
+  SessionOptions small;
+  small.max_value_size = 100;     // the buffer limit is never below it
+  small.max_result_buffer = 700;  // about 13 rows of t, 87 rowids
+  Session s(*db, small);
+  const auto limited = [&](const std::string& sql) {
+    const Status status = run(s, sql);
+    return status.code() == StatusCode::kLimitExceeded && status.detail() != StatusDetail::kTooBig;
+  };
+  EXPECT_TRUE(limited("SELECT * FROM t ORDER BY v")) << "a sort";
+  EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY v LIMIT 3").ok()) << "a sort with LIMIT keeps 3 rows";
+  EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY -id LIMIT 3").ok()) << "each row replaces the last kept";
+  EXPECT_TRUE(limited("SELECT * FROM t ORDER BY id DESC")) << "a backwards read";
+  EXPECT_TRUE(limited("SELECT * FROM t ORDER BY id DESC LIMIT 3")) << "reads the range first";
+  EXPECT_TRUE(run(s, "SELECT * FROM t WHERE id > 90 ORDER BY id DESC").ok()) << "a short range";
+  EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY id").ok()) << "nothing buffered";
+  EXPECT_TRUE(limited("DELETE FROM t")) << "100 rowids";
+  EXPECT_TRUE(run(s, "UPDATE t SET v = v WHERE id > 20").ok()) << "80 rowids of 8 bytes";
+  EXPECT_TRUE(limited("UPDATE t SET v = 'y'"));
+  EXPECT_TRUE(limited("INSERT INTO t(v) SELECT v FROM t")) << "its own table, read first";
+  EXPECT_TRUE(run(s, "DELETE FROM t WHERE id > 60").ok());
+  Result<std::unique_ptr<Statement>> count = setup.prepare("SELECT id FROM t ORDER BY id DESC LIMIT 1");
+  ASSERT_TRUE(count.ok());
+  ASSERT_TRUE(count.value()->step().value());
+  EXPECT_EQ(count.value()->column(0).integer, 60) << "only the statement that fit changed anything";
+
+  SessionOptions long_values;
+  long_values.max_value_size = 100000;
+  long_values.max_result_buffer = 100;  // raised to the value limit
+  Session l(*db, long_values);
+  EXPECT_TRUE(run(l, "SELECT * FROM t ORDER BY v").ok()) << "a buffer holds at least one value's worth";
+
+  SessionOptions short_values;
+  short_values.max_value_size = 10;
+  Session v(*db, short_values);
+  Result<std::unique_ptr<Statement>> bound = v.prepare("SELECT ?1");
+  ASSERT_TRUE(bound.ok());
+  EXPECT_EQ(bound.value()->bind(1, sqlite_format::Value::of_text(std::string(11, 'z'))).detail(), StatusDetail::kTooBig);
+  EXPECT_TRUE(bound.value()->bind(1, sqlite_format::Value::of_text(std::string(10, 'z'))).ok());
+  EXPECT_EQ(bound.value()->bind(1, sqlite_format::Value::of_text(std::string(11, 'z'))).detail(), StatusDetail::kTooBig);
+  ASSERT_TRUE(bound.value()->step().value());
+  EXPECT_EQ(bound.value()->column(0).type, sqlite_format::Value::Type::kNull) << "a refused bind leaves NULL";
+  // A column name is checked when the statement is prepared, not when it runs.
+  Session names(*db);
+  Result<std::unique_ptr<Statement>> named = names.prepare("SELECT 'abcdefgh'");  // its name is 10 bytes
+  ASSERT_TRUE(named.ok());
+  names.set_max_value_size(9);
+  EXPECT_TRUE(named.value()->step().ok()) << "prepared before the limit was lowered";
+  EXPECT_EQ(names.prepare("SELECT 'abcdefgh'").status().detail(), StatusDetail::kTooBig);
+  EXPECT_EQ(run(v, "SELECT v FROM t WHERE id = 1").detail(), StatusDetail::kTooBig) << "a column of 20 bytes";
+  EXPECT_EQ(run(v, "SELECT * FROM t WHERE id = 1").detail(), StatusDetail::kTooBig) << "through *";
+}
+
 }  // namespace
 }  // namespace api
 }  // namespace sqlite_mt

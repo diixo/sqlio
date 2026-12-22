@@ -203,6 +203,7 @@ void start_session(sqlite_mt_db* db, Database& engine, bool read_only) {
   sqlite_mt::api::SessionOptions options;
   options.read_only = read_only;
   options.limits = parse_limits(db->limits);
+  options.max_value_size = static_cast<std::uint64_t>(db->limits[SQLITE_MT_LIMIT_LENGTH]);
   db->session = std::make_unique<sqlite_mt::api::Session>(engine, options);
 }
 
@@ -662,7 +663,10 @@ int sqlite_mt_limit(sqlite_mt_db* db, int id, int new_value) {
       new_value = kMinLength;
     }
     db->limits[id] = new_value;
-    if (db->session != nullptr) db->session->set_limits(parse_limits(db->limits));
+    if (db->session != nullptr) {
+      db->session->set_limits(parse_limits(db->limits));
+      db->session->set_max_value_size(static_cast<std::uint64_t>(db->limits[SQLITE_MT_LIMIT_LENGTH]));
+    }
   }
   return old;
 }

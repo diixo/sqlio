@@ -45,6 +45,20 @@ struct Row {
   std::vector<Value> columns;
 };
 
+// A TEXT or BLOB over SQLITE_LIMIT_LENGTH (sqlite3VdbeMemTooBig).
+inline constexpr Status kValueTooBig(StatusCode::kLimitExceeded, StatusDetail::kTooBig, "string or blob too big");
+
+// Whether `v` is a TEXT or BLOB longer than `limit` bytes.
+inline bool too_big(const Value& v, std::uint64_t limit) noexcept {
+  return (v.type == Value::Type::kText || v.type == Value::Type::kBlob) && v.bytes.size() > limit;
+}
+
+// The size of the record SQLite's OP_MakeRecord would make of `values`
+// (schema format 4: 0 and 1 without content bytes), header included; for
+// the limit checks on the records SQLite makes as it runs (sorter rows, IN
+// lookups, an INSERT ... SELECT's temporary rows).
+std::uint64_t record_size(const std::vector<Value>& values) noexcept;
+
 class Evaluator {
  public:
   // `results`: the SELECT's result columns, which aliases stand for.
@@ -62,6 +76,13 @@ class Evaluator {
 
   // The value of a result column (an expression, or a column `*` gave).
   Result<Value> result(const sql::ResultItem& item, const Row* row);
+
+  // SQLITE_LIMIT_LENGTH: a TEXT or BLOB longer than this, as any node's
+  // value (a string literal, a column, a parameter, ||, a function's
+  // result), fails the evaluation with kValueTooBig (SQLITE_TOOBIG), as
+  // SQLite's VDBE checks each string it makes; a blob literal over it is
+  // NULL instead (OP_Blob). No limit by default.
+  void set_max_value_size(std::uint64_t bytes) noexcept { max_value_size_ = bytes; }
 
  private:
   // How a frame's value is used: as a value, or as SQLite's jumps
@@ -98,7 +119,11 @@ class Evaluator {
   const sql::Statement& statement_;
   const sql::BoundStatement& bound_;
   const std::vector<Value>& parameters_;
+  bool content_unread(sql::ExprId id, const Value& v) const;
+
   const std::vector<sql::ResultItem>* results_;
+  std::uint64_t max_value_size_ = ~std::uint64_t{0};
+  bool oversized_ = false;  // a frame finished with a value over max_value_size_
   std::vector<Frame> stack_;
   std::vector<sql::ExprId> simplified_;
 };

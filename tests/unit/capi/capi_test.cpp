@@ -364,6 +364,121 @@ TEST(CApiTest, ScenarioMatchesSqlite) {
   for (std::size_t i = 0; i < theirs.size(); ++i) EXPECT_EQ(ours[i], theirs[i]) << "call " << i;
 }
 
+// SQLITE_LIMIT_LENGTH during execution (NFR-SEC-02, spec §3.1): every TEXT
+// or BLOB a statement makes or reads, and every row it writes, as SQLite's
+// VDBE checks them (OP_String8, OP_Concat, function results, OP_Column,
+// OP_MakeRecord). Each statement's code and first value, on both libraries.
+template <class Api>
+std::vector<std::string> length_scenario(const std::string& dir, const char* file) {
+  std::vector<std::string> out;
+  typename Api::Db* db = nullptr;
+  const std::string path = dir + "/" + file;
+  Api::open(path.c_str(), &db, kRwc);
+  const auto run = [&](const std::string& sql) {
+    typename Api::Stmt* st = nullptr;
+    const int prepared = Api::prepare(db, sql.c_str(), -1, &st, nullptr);
+    int rc = prepared;
+    std::string first;
+    if (prepared == SQLITE_MT_OK) {
+      rc = Api::step(st);
+      if (rc == SQLITE_MT_ROW) {
+        const unsigned char* text = Api::column_text(st, 0);
+        first = text != nullptr ? reinterpret_cast<const char*>(text) : "NULL";
+        while ((rc = Api::step(st)) == SQLITE_MT_ROW) {
+        }
+      }
+      rc = Api::finalize(st);
+    }
+    out.push_back(sql.substr(0, 60) + " -> prepare " + std::to_string(prepared) + ", " + std::to_string(rc) + " " +
+                  first);
+  };
+  // Values on overflow pages, written before the limit is lowered.
+  std::string hex5000;
+  for (int i = 0; i < 5000; ++i) hex5000 += "62";
+  run("CREATE TABLE big(id INTEGER PRIMARY KEY, b, c)");
+  run("INSERT INTO big VALUES (1, x'" + hex5000 + "', '" + std::string(5000, 'c') + "')");
+
+  Api::limit(db, SQLITE_MT_LIMIT_LENGTH, 200);
+  const std::string s120(120, 'a');
+  const std::string s201(201, 'b');
+  const std::string hex120 = [] {
+    std::string h;
+    for (int i = 0; i < 120; ++i) h += "61";
+    return h;
+  }();
+  std::string sum = "1";
+  for (int i = 0; i < 100; ++i) sum += "+1";
+  // Aliases keep the column names short: a longer name is TOOBIG itself.
+  const std::vector<std::string> statements = {
+      "SELECT '" + s120 + "' AS v",
+      "SELECT '" + s201 + "' AS v",
+      "SELECT length('" + s201 + "') AS v",
+      "SELECT length('" + s201 + "') + abs(-9223372036854775807 - 1) AS v",  // TOOBIG comes first
+      "SELECT '" + s120 + "' || '" + s120 + "' AS v",
+      "SELECT length('" + s120 + "' || 'cc') AS v",
+      "SELECT upper('" + s120 + "') || lower('" + s120 + "') AS v",
+      "SELECT length(x'" + hex120 + hex120 + "') AS v",  // a blob literal over the limit is NULL
+      "SELECT CAST(x'" + hex120 + "' AS TEXT) AS v",
+      "SELECT CAST(x'" + hex120 + "' || x'" + hex120 + "' AS TEXT) AS v",
+      "SELECT coalesce(NULL, '" + s120 + "' || '" + s120 + "') AS v",
+      "SELECT CASE WHEN 1 THEN 'x' ELSE '" + s120 + "' || '" + s120 + "' END AS v",
+      "SELECT " + sum,  // its column name is 201 bytes
+      // Content SQLite does not load from overflow pages: no limit.
+      "SELECT typeof(b) AS v FROM big",
+      "SELECT length(b) AS v FROM big",
+      "SELECT id AS v FROM big WHERE b IS NOT NULL",
+      "SELECT id AS v FROM big WHERE c ISNULL",
+      "SELECT length(c) AS v FROM big",
+      "SELECT b IS NULL AS v FROM big",
+      "SELECT typeof(b || '') AS v FROM big",
+      // CREATE TABLE: its nested UPDATE text is 3 * name + 118 bytes here.
+      "CREATE TABLE " + std::string(27, 'n') + "(a)",
+      "CREATE TABLE " + std::string(28, 'm') + "(a)",
+      "CREATE TABLE IF NOT EXISTS " + std::string(27, 'n') + "(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p)",
+      "CREATE TABLE t(a)",
+      "INSERT INTO t VALUES ('" + std::string(100, 'c') + "')",
+      "INSERT INTO t VALUES ('" + std::string(197, 'd') + "')",  // a record of 200 bytes
+      "INSERT INTO t VALUES ('" + std::string(198, 'd') + "')",  // of 201
+      "INSERT INTO t VALUES (length('" + s201 + "'))",
+      "SELECT typeof(a) AS v FROM t WHERE rowid = 2",
+      "SELECT a || a AS v FROM t WHERE rowid = 1",
+      "SELECT a || a || 'e' AS v FROM t WHERE rowid = 1",
+      "SELECT a || 'x' AS v FROM t ORDER BY a",  // the sorter's record holds a and a || 'x'
+      "SELECT a AS v FROM t ORDER BY a",
+      "SELECT a AS v FROM t ORDER BY a LIMIT 5",  // with a LIMIT the record holds a sequence number too
+      "SELECT 1 AS v WHERE 'x' IN ('a', 'b', '" + std::string(199, 'i') + "')",  // a lookup's record
+      "SELECT 1 AS v WHERE 'x' IN ('a', '" + std::string(199, 'i') + "')",
+      "UPDATE t SET a = a || a WHERE rowid = 1",
+      "UPDATE t SET a = a || 'e' WHERE rowid = 1",
+      "SELECT length(a) AS v FROM t ORDER BY rowid",
+      "INSERT INTO t SELECT a || a FROM t",
+      "SELECT rowid AS v FROM t ORDER BY rowid DESC",
+      "CREATE TABLE u(id INTEGER PRIMARY KEY, v)",
+      "INSERT INTO u VALUES (1, 'x')",
+      "INSERT INTO u VALUES (1, '" + std::string(199, 'u') + "')",  // the rowid is taken first
+      "INSERT INTO u VALUES (2, 'ok'), (3, '" + std::string(199, 'u') + "')",  // taken back whole
+      "SELECT id AS v FROM u ORDER BY id DESC",
+      "INSERT INTO u VALUES (5, '" + std::string(196, 'w') + "')",  // a record of 200 bytes (the id is NULL)
+      "INSERT INTO u SELECT id + 10, v FROM u WHERE id = 5",  // the temporary row holds 15 too: 201
+      "UPDATE u SET id = 1, v = v || 'w' WHERE id = 5",  // the rowid is taken: CONSTRAINT first
+      "SELECT id AS v FROM u ORDER BY id DESC",
+  };
+  for (const std::string& sql : statements) run(sql);
+  Api::close(db);
+  return out;
+}
+
+TEST(CApiTest, LengthLimitHoldsInStatementsAsInSqlite) {
+  TempDir dir;
+  const std::vector<std::string> theirs = length_scenario<Theirs>(dir.path().string(), "theirs.db");
+  const std::vector<std::string> ours = length_scenario<Ours>(dir.path().string(), "ours.db");
+  ASSERT_EQ(theirs.size(), ours.size());
+  for (std::size_t i = 0; i < theirs.size(); ++i) EXPECT_EQ(ours[i], theirs[i]) << "statement " << i;
+  bool too_big = false;
+  for (const std::string& line : theirs) too_big = too_big || line.find(", 18 ") != std::string::npos;
+  EXPECT_TRUE(too_big) << "the scenario reaches SQLITE_TOOBIG";
+}
+
 // --- Helpers for sqlite-mt only --------------------------------------------------------
 
 class Connection {

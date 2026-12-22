@@ -58,7 +58,19 @@ struct Context {
   const sql::BoundStatement* bound = nullptr;
   const std::vector<Value>* parameters = nullptr;  // ?1, ?2, ...; nullptr for none
   const std::atomic<bool>* interrupted = nullptr;   // checked between rows
+  // SQLITE_LIMIT_LENGTH: every TEXT or BLOB value and every row record
+  // written (OP_MakeRecord) at most this long, else kValueTooBig.
+  std::uint64_t max_value_size = ~std::uint64_t{0};
+  // Limits::max_result_buffer (NFR-SEC-02), never below max_value_size:
+  // each buffer a statement keeps, of rows read first (a backwards read, an
+  // ORDER BY sort, an INSERT ... SELECT from its own table; counted as
+  // their values' bytes plus 16 per value) or rowids (UPDATE, DELETE; 8
+  // each); more is kResultBufferFull.
+  std::uint64_t max_result_buffer = ~std::uint64_t{0};
 };
+
+// More buffered than Context::max_result_buffer (SQLITE_ERROR).
+inline constexpr Status kResultBufferFull(StatusCode::kLimitExceeded, "result buffer limit exceeded");
 
 // A running SELECT. It may outlive its transaction once that commits (a
 // session's SELECT reading on after COMMIT, M4-8): all its reads through

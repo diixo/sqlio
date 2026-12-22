@@ -43,6 +43,7 @@
 // interrupt() may be called from any thread. Statements must go before
 // their session.
 
+#include "core/limits.h"
 #include "core/result.h"
 #include "core/status.h"
 #include "exec/executor.h"
@@ -78,6 +79,12 @@ struct SessionOptions {
   // A read-only connection (SQLITE_OPEN_READONLY): INSERT, UPDATE, DELETE,
   // DDL and BEGIN IMMEDIATE/EXCLUSIVE fail with UNSUPPORTED (SQLITE_READONLY).
   bool read_only = false;
+  // SQLITE_LIMIT_LENGTH: a bound value, any TEXT or BLOB a statement makes
+  // or reads, and any row it writes at most this long, else LIMIT_EXCEEDED
+  // (SQLITE_TOOBIG). Limits::max_result_buffer: what one statement buffers
+  // (exec::Context). Defaults: core/limits.h.
+  std::uint64_t max_value_size = Limits{}.max_value_size;
+  std::uint64_t max_result_buffer = Limits{}.max_result_buffer;
 };
 
 // sqlite3_txn_state: no transaction, one that has only read, one that wrote.
@@ -127,6 +134,7 @@ class Session {
   // limits for texts prepared from now on).
   void set_timeout(std::chrono::milliseconds timeout) noexcept { options_.timeout = timeout; }
   void set_limits(const sql::ParseLimits& limits) noexcept { options_.limits = limits; }
+  void set_max_value_size(std::uint64_t bytes) noexcept { options_.max_value_size = bytes; }
 
  private:
   friend class Statement;
@@ -200,6 +208,7 @@ class Statement {
   std::vector<std::string> names_;
   std::optional<sql::BoundStatement> bound_;
   std::unique_ptr<Transaction> own_;  // an autocommit SELECT's
+  bool prepared_ = false;             // Session::prepare is done with it
   Transaction* reading_ = nullptr;   // the session's transaction a SELECT reads in
   std::unique_ptr<exec::Query> query_;
   std::vector<Value> row_;

@@ -33,6 +33,35 @@ bool writes(sql::StatementKind kind) {
 
 bool binds(sql::StatementKind kind) { return kind == sql::StatementKind::kSelect || writes(kind); }
 
+// A CREATE TABLE that SQLite cannot code under SQLITE_LIMIT_LENGTH:
+// sqlite3EndTable writes the sqlite_schema row with the nested
+//   UPDATE 'main'.sqlite_master SET type='table', name=%Q, tbl_name=%Q,
+//   rootpage=#2, sql=%Q WHERE rowid=#1
+// (registers 1 and 2 from sqlite3StartTable), whose sqlite3_mprintf is
+// bounded by the limit: beyond its 70-byte stack buffer, a text of n bytes
+// needs n+1 <= limit, else the prepare fails with TOOBIG. The text is
+// longer than the row itself, so this covers the row's record too. Not for
+// IF NOT EXISTS on a table that exists: SQLite codes nothing.
+Status create_text_fits(Database& db, Transaction& txn, const sql::CreateTable& create, const std::string& text,
+                        std::uint64_t limit) {
+  const auto quoted = [](const std::string& s) {
+    return s.size() + 2 + static_cast<std::size_t>(std::count(s.begin(), s.end(), '\''));
+  };
+  std::string stored = "CREATE TABLE ";
+  stored.append(text, create.text_begin, create.text_end - create.text_begin);
+  const std::string& name = create.table.name;
+  const std::size_t n = std::string("UPDATE ").size() + quoted("main") +
+                        std::string(".sqlite_master SET type='table', name=").size() + quoted(name) +
+                        std::string(", tbl_name=").size() + quoted(name) + std::string(", rootpage=#2, sql=").size() +
+                        quoted(stored) + std::string(" WHERE rowid=#1").size();
+  if (n < 70 || n + 1 <= limit) return Status::Ok();
+  if (create.if_not_exists) {
+    const Result<std::optional<ResolvedTable>> existing = db.resolve_table(txn, name);
+    if (existing.ok() && existing.value().has_value()) return Status::Ok();
+  }
+  return exec::kValueTooBig;
+}
+
 Status drop_schema(const std::string& schema) {
   if (schema.empty() || schemadef::same_name(schema, "main")) return Status::Ok();
   return schemadef::same_name(schema, "temp") ? kTempSchema : kUnknownDatabase;
@@ -79,12 +108,14 @@ Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::s
     Status checked = Status::Ok();
     if (st.kind == sql::StatementKind::kCreateTable) {
       checked = db_.check_create_table(*txn, st.create_table, statement->text_);
+      if (checked.ok()) checked = create_text_fits(db_, *txn, st.create_table, statement->text_, options_.max_value_size);
     } else if (st.kind == sql::StatementKind::kDropTable) {
       checked = drop_schema(st.drop_table.table.schema);
       if (checked.ok()) checked = db_.check_drop_table(*txn, st.drop_table.table.name, st.drop_table.if_exists);
     } else {
       checked = statement->bind_in(*txn);
     }
+    statement->prepared_ = true;
     if (temporary) (void)db_.manager().commit(*temporary);
     // A database that cannot be written fails DDL when it runs, as SQLite
     // does (and as a read-only session does), not here.
@@ -186,6 +217,9 @@ bool Statement::readonly() const noexcept {
 Status Statement::bind(std::int32_t index, Value value) {
   if (state_ != State::kReady) return kRunning;  // vdbeUnbind: running or halted, until reset
   if (index < 1 || index > parameter_count()) return kBindRange;
+  // sqlite3_bind_*: vdbeUnbind first, so a value too long leaves NULL.
+  parameters_[static_cast<std::size_t>(index - 1)] = Value::null();
+  if (exec::too_big(value, session_.options_.max_value_size)) return exec::kValueTooBig;
   parameters_[static_cast<std::size_t>(index - 1)] = std::move(value);
   return Status::Ok();
 }
@@ -206,6 +240,13 @@ Status Statement::bind_in(Transaction& txn) {
   std::vector<std::string> names;
   if (parsed_.statement.kind == sql::StatementKind::kSelect) {
     for (const sql::ResultItem& r : bound_->select.results) names.push_back(r.name);
+  }
+  // A column name is a string too: one over SQLITE_LIMIT_LENGTH fails the
+  // prepare (sqlite3VdbeSetColName, sqlite3ErrorToParser), not a later run.
+  if (!prepared_) {
+    for (const std::string& name : names) {
+      if (name.size() > session_.options_.max_value_size) return exec::kValueTooBig;
+    }
   }
   if (names != names_) names_ = std::move(names);
   return Status::Ok();
@@ -305,6 +346,8 @@ Result<bool> Statement::start() {
       c.bound = &*bound_;
       c.parameters = &parameters_;
       c.interrupted = &session_.interrupted_;
+      c.max_value_size = session_.options_.max_value_size;
+      c.max_result_buffer = session_.options_.max_result_buffer;
       Result<std::unique_ptr<exec::Query>> query = exec::run_select(c);
       if (!query.ok()) {
         end_rows();
@@ -343,7 +386,11 @@ Result<bool> Statement::start() {
 Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
   const sql::Statement& st = parsed_.statement;
   Database& db = session_.db_;
-  if (st.kind == sql::StatementKind::kCreateTable) return db.create_table(txn, st.create_table, text_);
+  if (st.kind == sql::StatementKind::kCreateTable) {
+    const Status fits = create_text_fits(db, txn, st.create_table, text_, session_.options_.max_value_size);
+    if (!fits.ok()) return fits;
+    return db.create_table(txn, st.create_table, text_);
+  }
   if (st.kind == sql::StatementKind::kDropTable) {
     const Status schema = drop_schema(st.drop_table.table.schema);
     if (!schema.ok()) return schema;
@@ -358,6 +405,8 @@ Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
   c.bound = &*bound_;
   c.parameters = &parameters_;
   c.interrupted = &session_.interrupted_;
+  c.max_value_size = session_.options_.max_value_size;
+  c.max_result_buffer = session_.options_.max_result_buffer;
   return exec::run_write(c, result);
 }
 

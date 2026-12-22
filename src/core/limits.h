@@ -33,7 +33,7 @@ struct Limits {
   std::uint64_t max_cache_memory = 256 * 1024 * 1024;  // buffer pool bytes (M3)
   std::uint32_t max_active_snapshots = 4096;           // concurrent snapshots (M2)
   std::uint32_t max_worker_threads = 0;                // 0 = hardware threads
-  std::uint64_t max_result_buffer = 64 * 1024 * 1024;  // bytes buffered per result
+  std::uint64_t max_result_buffer = std::uint64_t{1} << 30;  // bytes one statement buffers (1 GiB)
 
   Status validate() const noexcept;
 };

@@ -198,6 +198,28 @@ class Scanner {
   bool done_ = false;
 };
 
+// What a statement buffers, against Context::max_result_buffer.
+class Buffered {
+ public:
+  explicit Buffered(const Context& c) : limit_(std::max(c.max_result_buffer, c.max_value_size)) {}
+  // Counts `bytes` more; kResultBufferFull past the limit.
+  Status add(std::uint64_t bytes) {
+    used_ += bytes;
+    return used_ > limit_ ? kResultBufferFull : Status::Ok();
+  }
+  void remove(std::uint64_t bytes) { used_ -= std::min(bytes, used_); }
+
+  static std::uint64_t of(const std::vector<Value>& values) {
+    std::uint64_t n = 0;
+    for (const Value& v : values) n += 16 + v.bytes.size();
+    return n;
+  }
+
+ private:
+  std::uint64_t limit_;
+  std::uint64_t used_ = 0;
+};
+
 const std::vector<Value>& no_parameters() {
   static const std::vector<Value> none;
   return none;
@@ -215,7 +237,10 @@ class SelectQuery final : public Query {
       : c_(c),
         select_(select),
         defer_(defer),
-        evaluator_(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters(), &select.results) {}
+        evaluator_(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters(), &select.results),
+        buffered_(c) {
+    evaluator_.set_max_value_size(c.max_value_size);
+  }
 
   Status start() {
     // computeLimitRegisters: LIMIT then OFFSET, before any row.
@@ -310,6 +335,8 @@ class SelectQuery final : public Query {
         Result<bool> found = scanner_->next(&r);
         if (!found.ok()) return found.status();
         if (!found.value()) break;
+        const Status room = buffered_.add(Buffered::of(r.columns));
+        if (!room.ok()) return room;
         backwards_.push_back(std::move(r));
       }
     }
@@ -418,11 +445,25 @@ class SelectQuery final : public Query {
         if (!v.ok()) return v.status();
         s.values.push_back(std::move(v).value());
       }
+      // The sorter's record (pushOntoSorter, OP_MakeRecord): the keys, a
+      // sequence number when there is a LIMIT (no SORTFLAG_UseSorter), and
+      // the result columns no key stands for.
+      if (c_.max_value_size < Buffered::of(s.keys) + Buffered::of(s.values) + 32) {
+        std::vector<Value> record = s.keys;
+        if (select_.limit != sql::kNoExpr) record.push_back(Value::of_integer(static_cast<std::int64_t>(s.sequence)));
+        for (std::size_t r = 0; r < s.values.size(); ++r) {
+          if (!keyed(r)) record.push_back(s.values[r]);
+        }
+        if (record_size(record) > c_.max_value_size) return kValueTooBig;
+      }
+      const Status room = buffered_.add(Buffered::of(s.keys) + Buffered::of(s.values));
+      if (!room.ok()) return room;
       rows_.push_back(std::move(s));
       if (keep >= 0) {
         std::push_heap(rows_.begin(), rows_.end(), heap_order);
         if (rows_.size() > static_cast<std::size_t>(keep)) {
           std::pop_heap(rows_.begin(), rows_.end(), heap_order);
+          buffered_.remove(Buffered::of(rows_.back().keys) + Buffered::of(rows_.back().values));
           rows_.pop_back();
         }
       }
@@ -430,6 +471,27 @@ class SelectQuery final : public Query {
     std::sort(rows_.begin(), rows_.end(), [&later](const Sorted& a, const Sorted& b) { return later(b, a); });
     sorted_ = true;
     return Status::Ok();
+  }
+
+  // Whether a key stands for result column `r`, so the sorter's record
+  // leaves it out (iOrderByCol): the term names it, or both are the same
+  // column of the table (sqlite3ExprCompare; a COLLATE on the term makes
+  // them differ).
+  bool keyed(std::size_t r) const {
+    const sql::ResultItem& result = select_.results[r];
+    const auto column_of = [this](ExprId id) -> std::int32_t {
+      if (id == sql::kNoExpr) return -2;
+      const sql::Expr& e = c_.statement->exprs[static_cast<std::size_t>(id)];
+      const sql::BoundExpr& b = c_.bound->exprs[static_cast<std::size_t>(id)];
+      if ((e.kind != sql::ExprKind::kId && e.kind != sql::ExprKind::kDot) || b.ref != sql::Ref::kColumn) return -2;
+      return b.column;
+    };
+    const std::int32_t column = result.expr != sql::kNoExpr ? column_of(result.expr) : result.column;
+    for (const sql::OrderItem& item : select_.order_by) {
+      if (item.result == static_cast<std::int32_t>(r)) return true;
+      if (column >= 0 && item.result < 0 && column_of(item.expr) == column) return true;
+    }
+    return false;
   }
 
   // The ORDER BY comparison of two rows' keys: <0, 0 or >0.
@@ -468,6 +530,7 @@ class SelectQuery final : public Query {
   bool backwards_read_ = false;
   std::vector<Row> backwards_;
   std::vector<Sorted> rows_;
+  Buffered buffered_;
   std::size_t index_ = 0;
 };
 
@@ -494,12 +557,18 @@ Status insert_row(const Context& c, const TableRows& t, const std::vector<Value>
     }
   }
   std::string record = encode_row(t, std::move(columns));
+  // OP_MakeRecord comes after the rowid's OP_NotExists: a taken rowid is
+  // CONSTRAINT even for a record over the limit (the row staged here is
+  // taken back with the statement).
+  const bool too_long = record.size() > c.max_value_size;
   if (rowid) {
     const Status inserted = c.txn->insert_with_rowid(*t.rows, *rowid, std::move(record));
     if (inserted.code() == StatusCode::kConstraint) return rowid_conflict(*t.table);
     if (!inserted.ok()) return inserted;
+    if (too_long) return kValueTooBig;
     out->last_rowid = *rowid;
   } else {
+    if (too_long) return kValueTooBig;
     Result<std::int64_t> id = c.txn->insert_with_new_rowid(*t.rows, std::move(record));
     if (!id.ok()) return id.status();
     out->last_rowid = id.value();
@@ -522,6 +591,7 @@ Status insert_rows(const Context& c, WriteResult* out) {
   if (source.source == sql::Insert::Source::kDefaultValues) return insert_row(c, t, {}, out);
   if (source.source == sql::Insert::Source::kValues) {
     Evaluator evaluator(*c.statement, *c.bound, parameters);
+    evaluator.set_max_value_size(c.max_value_size);
     for (const std::vector<ExprId>& exprs : source.rows) {
       std::vector<Value> values;
       for (const ExprId e : exprs) {
@@ -547,12 +617,17 @@ Status insert_rows(const Context& c, WriteResult* out) {
   const bool same_table = ins.select.table && !ins.select.table->schema_table &&
                           schemadef::same_name(ins.select.table->name, ins.table.name);
   std::vector<std::vector<Value>> buffered;
+  Buffered room(c);
   for (;;) {
     std::vector<Value> values;
     Result<bool> found = query.next(&values);
     if (!found.ok()) return found.status();
     if (!found.value()) break;
     if (same_table) {
+      // Into SQLite's temporary table: a record each (OP_MakeRecord).
+      if (record_size(values) > c.max_value_size) return kValueTooBig;
+      status = room.add(Buffered::of(values));
+      if (!status.ok()) return status;
       buffered.push_back(std::move(values));
       continue;
     }
@@ -572,6 +647,7 @@ Status matching_rowids(const Context& c, const TableRows& t, ExprId where, Evalu
   const Result<Access> access = plan_access(*c.statement, *c.bound, nullptr, where, evaluator);
   if (!access.ok()) return access.status();
   Scanner scanner(c, t, access.value());
+  Buffered room(c);
   for (;;) {
     const Status interrupted = check_interrupt(c);
     if (!interrupted.ok()) return interrupted;
@@ -584,6 +660,8 @@ Status matching_rowids(const Context& c, const TableRows& t, ExprId where, Evalu
       if (!keep.ok()) return keep.status();
       if (!keep.value()) continue;
     }
+    const Status more = room.add(8);
+    if (!more.ok()) return more;
     out->push_back(row.rowid);
   }
 }
@@ -594,6 +672,7 @@ Status update_rows(const Context& c, WriteResult* out) {
   if (!opened.ok()) return opened.status();
   const TableRows t = opened.value();
   Evaluator evaluator(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters());
+  evaluator.set_max_value_size(c.max_value_size);
   std::vector<std::int64_t> rowids;
   Status status = matching_rowids(c, t, up.where, evaluator, &rowids);
   if (!status.ok()) return status;
@@ -626,13 +705,16 @@ Status update_rows(const Context& c, WriteResult* out) {
       columns[j] = std::move(v).value();
     }
     std::string record = encode_row(t, std::move(columns));
+    const bool too_long = record.size() > c.max_value_size;  // OP_MakeRecord, after OP_NotExists
     if (new_rowid == rowid) {
+      if (too_long) return kValueTooBig;
       c.txn->put(*t.rows, key, std::move(record));
     } else {
       c.txn->erase(*t.rows, key);
       const Status moved = c.txn->insert_with_rowid(*t.rows, new_rowid, std::move(record));
       if (moved.code() == StatusCode::kConstraint) return rowid_conflict(*t.table);
       if (!moved.ok()) return moved;
+      if (too_long) return kValueTooBig;
     }
     ++out->changes;
   }
@@ -645,6 +727,7 @@ Status delete_rows(const Context& c, WriteResult* out) {
   if (!opened.ok()) return opened.status();
   const TableRows t = opened.value();
   Evaluator evaluator(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters());
+  evaluator.set_max_value_size(c.max_value_size);
   std::vector<std::int64_t> rowids;
   Status status = matching_rowids(c, t, del.where, evaluator, &rowids);
   if (!status.ok()) return status;
