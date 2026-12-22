@@ -106,7 +106,7 @@ Goal: the SQL subset of FR-SQL-01 on the transactions and storage of M2-M3, thro
 
 ## M4.5 — C++ performance (before the Python driver)
 
-Added by the owner on 2026-12-23: the part of M10 that M6 (indexes, joins) will not rewrite, done while the work is still in the C++ engine. Refined and approved on 2026-12-23: an own benchmark tool (no new dependency; Google Benchmark may still come for micro-benchmarks in M7), and published numbers measured on the development machine (Windows MSVC Release and WSL Linux clang Release) with the machine, versions and settings recorded; CI runs a short smoke only. Tasks 3-7 may be reordered or dropped by what the M4.5-2 profile shows.
+Added by the owner on 2026-12-23: the part of M10 that M6 (indexes, joins) will not rewrite, done while the work is still in the C++ engine. Refined and approved on 2026-12-23: an own benchmark tool (no new dependency; Google Benchmark may still come for micro-benchmarks in M7), and published numbers measured on the development machine (Windows MSVC Release and WSL Linux clang Release) with the machine, versions and settings recorded; CI runs a short smoke only. Tasks 3-8 may be reordered or dropped by what the M4.5-2 profile shows.
 
 | ID | Task | Depends on | Accept | Requirements |
 |---|---|---|---|---|
@@ -117,6 +117,7 @@ Added by the owner on 2026-12-23: the part of M10 that M6 (indexes, joins) will 
 | M4.5-5 | The WAL frame index by hash (as SQLite's) instead of an ordered map | M4.5-2 | WAL and recovery tests pass; the gain measured on reads under writes | NFR-PERF-01 |
 | M4.5-6 | Decoding only the columns a statement uses | M4.5-2 | Differential tests unchanged; the gain measured on wide tables | NFR-PERF-01 |
 | M4.5-7 | A bounded cache of parsed schemas (it grows without bound today) | M4.5-2 | Memory bounded; no regression on DDL workloads | NFR-SEC-02 |
+| M4.5-8 | An adaptive path for a single writer (owner, 2026-12-23): no separate single-threaded mode; when nothing committed since a transaction's snapshot its validation is skipped, and a commit alone in the group-commit queue writes and syncs the WAL itself without handing over to another thread; one sync per durable commit, as SQLite in WAL with synchronous=FULL. Its own commit | M4.5-2 | sqlite-mt at least at parity with SQLite for one writer thread; every serializability, history and TSan check passes, mutants caught | NFR-PERF-01 |
 
 **Gate M4.5:** the benchmark harness runs in CI with published results; each optimisation shows its measured gain and no correctness regression (the full test, conformance and history suites pass).
 ## M3–M10 (first plan; M3 and M4 are refined above)
