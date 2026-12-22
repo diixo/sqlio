@@ -1,5 +1,9 @@
 #include "storage/schema.h"
 
+#include "schema/index_schema.h"
+#include "schema/table_schema.h"
+#include "sql/lexer.h"
+
 #include "format/compare.h"
 #include "format/sqlite_codec.h"
 #include "storage/btree.h"
@@ -23,187 +27,75 @@ constexpr Status kBadSchemaRow(StatusCode::kCorrupt, "malformed sqlite_schema ro
 using sqlite_format::Value;
 using sqlite_format::Writability;
 
-
-// Upper-cases ASCII letters (SQL keywords are ASCII).
-std::string upper(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  return s;
-}
-
-// The SQL split into tokens: identifiers and keywords (quoted names keep
-// their quotes), and single punctuation characters. String literals become
-// one token. Comments are dropped.
-std::vector<std::string> tokens(const std::string& sql) {
-  std::vector<std::string> out;
-  std::size_t i = 0;
-  while (i < sql.size()) {
-    const char c = sql[i];
-    if (std::isspace(static_cast<unsigned char>(c)) != 0) {
-      ++i;
-    } else if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
-      while (i < sql.size() && sql[i] != '\n') ++i;
-    } else if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
-      const std::size_t end = sql.find("*/", i + 2);
-      i = end == std::string::npos ? sql.size() : end + 2;
-    } else if (c == '\'' || c == '"' || c == '`' || c == '[') {
-      const char close = c == '[' ? ']' : c;
-      std::size_t j = i + 1;
-      while (j < sql.size()) {
-        if (sql[j] == close) {
-          if (close != ']' && j + 1 < sql.size() && sql[j + 1] == close) {
-            j += 2;  // doubled quote inside
-            continue;
-          }
-          break;
-        }
-        ++j;
-      }
-      out.push_back(sql.substr(i, std::min(j + 1, sql.size()) - i));
-      i = j + 1;
-    } else if (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' ||
-               static_cast<unsigned char>(c) >= 0x80) {
-      std::size_t j = i;
-      while (j < sql.size() && (std::isalnum(static_cast<unsigned char>(sql[j])) != 0 ||
-                                sql[j] == '_' || sql[j] == '$' ||
-                                static_cast<unsigned char>(sql[j]) >= 0x80)) {
-        ++j;
-      }
-      out.push_back(sql.substr(i, j - i));
-      i = j;
-    } else {
-      out.push_back(std::string(1, c));
-      ++i;
-    }
-  }
-  return out;
-}
-
-bool is_name(const std::string& t) {
-  if (t.empty()) return false;
-  const char c = t[0];
-  return c == '"' || c == '`' || c == '[' || std::isalpha(static_cast<unsigned char>(c)) != 0 ||
-         c == '_' || static_cast<unsigned char>(c) >= 0x80;
-}
-
-// The name a COLLATE token sequence names, unquoted and upper-cased.
-std::string collation_name(const std::string& t) {
-  std::string name = t;
-  if (!name.empty() && (name[0] == '"' || name[0] == '`' || name[0] == '[' || name[0] == '\'')) {
-    name = name.substr(1, name.size() >= 2 ? name.size() - 2 : 0);
-  }
-  return upper(name);
-}
-
-// A name token unquoted and upper-cased (SQLite names compare without case).
-std::string name_key(const std::string& t) { return collation_name(t); }
-
-// The column names of a CREATE TABLE, upper-cased: the first token of each
-// top-level element of the column list that is not a table constraint.
-std::set<std::string> table_columns(const std::vector<std::string>& t) {
-  std::set<std::string> columns;
-  std::size_t i = 0;
-  while (i < t.size() && t[i] != "(") ++i;
-  int depth = 0;
-  bool element_start = true;
-  for (++i; i < t.size(); ++i) {
-    if (t[i] == "(") {
-      ++depth;
-    } else if (t[i] == ")") {
-      if (depth == 0) break;
-      --depth;
-    } else if (depth == 0 && t[i] == ",") {
-      element_start = true;
-      continue;
-    } else if (element_start && depth == 0) {
-      const std::string u = upper(t[i]);
-      if (u != "CONSTRAINT" && u != "PRIMARY" && u != "UNIQUE" && u != "CHECK" && u != "FOREIGN") {
-        columns.insert(name_key(t[i]));
-      }
-    }
-    element_start = false;
-  }
-  return columns;
-}
-
-bool supported_collation(const std::string& name) {
-  return name == "BINARY" || name == "NOCASE" || name == "RTRIM";
-}
-
-// Any COLLATE naming an unsupported collation (in a table, it can reach an
-// automatic index through UNIQUE or PRIMARY KEY).
-bool has_foreign_collation(const std::vector<std::string>& t) {
-  for (std::size_t i = 0; i + 1 < t.size(); ++i) {
-    if (upper(t[i]) == "COLLATE" && !supported_collation(collation_name(t[i + 1]))) return true;
-  }
-  return false;
-}
-
 Writability no(std::string reason) { return Writability{false, std::move(reason)}; }
 
-Writability classify_table(const SchemaEntry& entry) {
-  const std::vector<std::string> t = tokens(entry.sql);
-  if (t.size() < 3 || upper(t[0]) != "CREATE") return no("unrecognised table definition");
-  for (std::size_t i = 0; i < t.size(); ++i) {
-    const std::string u = upper(t[i]);
-    if (i == 1 && u == "VIRTUAL") return no("virtual table " + entry.name);
-    if (i == 1 && (u == "TEMP" || u == "TEMPORARY")) return no("temporary table in the file");
-    if (u == "WITHOUT" && i + 1 < t.size() && upper(t[i + 1]) == "ROWID") {
-      return no("WITHOUT ROWID table " + entry.name);
+bool supported_collation(const std::string& name) {
+  sqlite_format::Collation c = sqlite_format::Collation::kBinary;
+  return sqlite_format::collation_from_name(name, &c);
+}
+
+// The first two tokens of `sql` (spaces and comments skipped), upper-cased.
+std::vector<std::string> first_words(const std::string& sql) {
+  std::vector<std::string> words;
+  const auto* z = reinterpret_cast<const unsigned char*>(sql.c_str());
+  std::size_t at = 0;
+  while (at < sql.size() && words.size() < 2) {
+    sql::Tk type = sql::Tk::kIllegal;
+    const std::size_t n = sql::get_token(z + at, &type);
+    if (n == 0) break;
+    if (type != sql::Tk::kSpace && type != sql::Tk::kComment) {
+      std::string w = sql.substr(at, n);
+      for (char& c : w) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      words.push_back(std::move(w));
     }
-    if (u == "GENERATED" || (u == "AS" && i + 1 < t.size() && t[i + 1] == "(")) {
-      return no("generated column in " + entry.name);
+    at += n;
+  }
+  return words;
+}
+
+// A table SQLite wrote: what of it sqlite-mt cannot write (spec §8), from
+// the definition the parser gives (module `schema`).
+Writability classify_table(const SchemaEntry& entry, const Result<schemadef::TableSchema>& parsed) {
+  const std::vector<std::string> words = first_words(entry.sql);
+  if (words.size() == 2 && words[1] == "VIRTUAL") return no("virtual table " + entry.name);
+  if (words.size() == 2 && (words[1] == "TEMP" || words[1] == "TEMPORARY")) return no("temporary table in the file");
+  if (!parsed.ok() || !parsed.value().keys_resolved) return no("unrecognised table definition");
+  const schemadef::TableSchema& t = parsed.value();
+  if (t.without_rowid) return no("WITHOUT ROWID table " + entry.name);
+  for (const schemadef::ColumnSchema& c : t.columns) {
+    if (c.generated != schemadef::Generated::kNo) return no("generated column in " + entry.name);
+  }
+  if (t.strict) return no("STRICT table " + entry.name);
+  // A collation sqlite-mt does not have, on a column or in a key (it can
+  // reach an automatic index through UNIQUE or PRIMARY KEY).
+  for (const schemadef::ColumnSchema& c : t.columns) {
+    if (!supported_collation(c.collation)) return no("collation in " + entry.name);
+  }
+  for (const schemadef::IndexKey& key : t.automatic_indexes) {
+    for (const schemadef::KeyPart& part : key.parts) {
+      if (!supported_collation(part.collation)) return no("collation in " + entry.name);
     }
   }
-  // STRICT after the closing parenthesis: type rules M4 must enforce.
-  for (std::size_t i = t.size(); i > 0; --i) {
-    if (t[i - 1] == ")") break;
-    if (upper(t[i - 1]) == "STRICT") return no("STRICT table " + entry.name);
-  }
-  if (has_foreign_collation(t)) return no("collation in " + entry.name);
   return Writability{};
 }
 
 Writability classify_index(const SchemaEntry& entry,
-                           const std::map<std::string, std::set<std::string>>& columns) {
+                           const std::map<std::string, Result<schemadef::TableSchema>>& tables) {
   if (entry.sql.empty()) return Writability{};  // automatic index (UNIQUE, PRIMARY KEY)
-  const std::vector<std::string> t = tokens(entry.sql);
-  // CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table ( columns ) [WHERE ...]
-  std::size_t i = 0;
-  if (i >= t.size() || upper(t[i++]) != "CREATE") return no("unrecognised index " + entry.name);
-  if (i < t.size() && upper(t[i]) == "UNIQUE") ++i;
-  if (i >= t.size() || upper(t[i++]) != "INDEX") return no("unrecognised index " + entry.name);
-  while (i < t.size() && t[i] != "(") ++i;  // name, ON, table
-  if (i >= t.size()) return no("unrecognised index " + entry.name);
-  ++i;
-  // Each column: name [COLLATE name] [ASC|DESC], separated by commas. The
-  // name must be a column of the table: NULL, TRUE, a string in double
-  // quotes and the like are expressions to SQLite.
-  const auto table = columns.find(name_key(entry.table_name));
-  if (table == columns.end()) return no("index on an unknown table: " + entry.name);
-  for (;;) {
-    if (i >= t.size() || !is_name(t[i]) || table->second.count(name_key(t[i])) == 0) {
-      return no("index on an expression: " + entry.name);
-    }
-    ++i;
-    if (i < t.size() && upper(t[i]) == "COLLATE") {
-      if (i + 1 >= t.size() || !supported_collation(collation_name(t[i + 1]))) {
-        return no("collation in index " + entry.name);
-      }
-      i += 2;
-    }
-    if (i < t.size() && (upper(t[i]) == "ASC" || upper(t[i]) == "DESC")) ++i;
-    if (i < t.size() && t[i] == ",") {
-      ++i;
-      continue;
-    }
-    if (i < t.size() && t[i] == ")") break;
-    return no("index on an expression: " + entry.name);
+  const Result<schemadef::IndexSchema> index = schemadef::index_schema(entry.sql);
+  if (!index.ok()) return no("unrecognised index " + entry.name);
+  const auto table = std::find_if(tables.begin(), tables.end(), [&](const auto& t) {
+    return schemadef::same_name(t.first, entry.table_name);
+  });
+  if (table == tables.end() || !table->second.ok()) return no("index on an unknown table: " + entry.name);
+  // Each term a column of the table: NULL, TRUE, a string in double quotes
+  // and the like are expressions to SQLite.
+  const Result<std::vector<schemadef::KeyPart>> key = schemadef::index_key(index.value(), table->second.value());
+  if (!key.ok()) return no("index on an expression: " + entry.name);
+  for (const schemadef::KeyPart& part : key.value()) {
+    if (!supported_collation(part.collation)) return no("collation in index " + entry.name);
   }
-  ++i;
-  if (i < t.size()) {
-    if (upper(t[i]) == "WHERE") return no("partial index " + entry.name);
-    return no("unrecognised index " + entry.name);
-  }
+  if (index.value().partial) return no("partial index " + entry.name);
   return Writability{};
 }
 
@@ -284,23 +176,21 @@ Result<std::vector<SchemaEntry>> read_schema(Pager& pager) {
   return schema;
 }
 sqlite_format::Writability classify_schema(const std::vector<SchemaEntry>& schema) {
-  std::map<std::string, std::set<std::string>> columns;
+  std::map<std::string, Result<schemadef::TableSchema>> tables;
   for (const SchemaEntry& entry : schema) {
-    if (entry.type == "table") columns[name_key(entry.name)] = table_columns(tokens(entry.sql));
+    if (entry.type == "table") tables.emplace(entry.name, schemadef::table_schema(entry.sql));
   }
   for (const SchemaEntry& entry : schema) {
     if (entry.irregular) return no("irregular sqlite_schema row " + entry.name);
-  }
-  for (const SchemaEntry& entry : schema) {
     Writability w;
     if (entry.type == "trigger") {
       w = no("trigger " + entry.name);
     } else if (entry.type == "view") {
       w = no("view " + entry.name);
     } else if (entry.type == "table") {
-      w = classify_table(entry);
+      w = classify_table(entry, tables.at(entry.name));
     } else if (entry.type == "index") {
-      w = classify_index(entry, columns);
+      w = classify_index(entry, tables);
     } else {
       w = no("unknown schema object " + entry.name);
     }
@@ -339,121 +229,49 @@ constexpr Status kUnmatched(StatusCode::kUnsupported,
 using sqlite_format::Collation;
 using sqlite_format::KeyColumn;
 
-bool is_keyword(const std::string& t, const char* keyword) { return upper(t) == keyword; }
-
-// Splits the tokens between the outermost "(" and its ")" into top-level
-// elements (separated by commas).
-std::vector<std::vector<std::string>> elements(const std::vector<std::string>& t) {
-  std::vector<std::vector<std::string>> out;
-  std::size_t i = 0;
-  while (i < t.size() && t[i] != "(") ++i;
-  int depth = 0;
-  std::vector<std::string> current;
-  for (++i; i < t.size(); ++i) {
-    if (t[i] == "(") {
-      ++depth;
-    } else if (t[i] == ")") {
-      if (depth == 0) break;
-      --depth;
-    } else if (t[i] == "," && depth == 0) {
-      out.push_back(std::move(current));
-      current.clear();
-      continue;
-    }
-    current.push_back(t[i]);
+const char* collation_name(Collation c) {
+  switch (c) {
+    case Collation::kNocase: return "NOCASE";
+    case Collation::kRtrim: return "RTRIM";
+    default: return "BINARY";
   }
-  if (!current.empty()) out.push_back(std::move(current));
-  return out;
 }
 
-// One constraint that makes an automatic index: column positions, and per
-// column the collation and order.
-struct Constraint {
-  std::vector<int> columns;
-  std::vector<KeyColumn> key;
-  bool primary = false;
-};
-
-bool same_index(const Constraint& a, const Constraint& b) {
-  if (a.columns != b.columns) return false;
-  for (std::size_t i = 0; i < a.key.size(); ++i) {
-    if (a.key[i].collation != b.key[i].collation) return false;
+// An index key of the parser's definitions as the writer needs it: the
+// rowid alias as -1, DESC only in schema format 4.
+bool to_index(const std::vector<schemadef::KeyPart>& parts, const TableDefinition& table, IndexDefinition* out) {
+  for (const schemadef::KeyPart& part : parts) {
+    KeyColumn key;
+    if (!sqlite_format::collation_from_name(part.collation, &key.collation)) return false;
+    key.descending = part.descending && table.honours_desc;
+    out->columns.push_back(part.column == table.rowid_alias ? -1 : part.column);
+    out->key.push_back(key);
   }
   return true;
-}
-
-// Parses "( name [COLLATE c] [ASC|DESC], ... )" starting at t[i] == "(",
-// resolving names against the table columns.
-bool column_list(const std::vector<std::string>& t, std::size_t i, const TableDefinition& table,
-                 const std::vector<Collation>& collations, Constraint* out) {
-  if (i >= t.size() || t[i] != "(") return false;
-  ++i;
-  for (;;) {
-    if (i >= t.size() || !is_name(t[i])) return false;
-    int column = -1;
-    for (std::size_t c = 0; c < table.columns.size(); ++c) {
-      if (name_key(table.columns[c]) == name_key(t[i])) column = static_cast<int>(c);
-    }
-    if (column < 0) return false;
-    KeyColumn key;
-    key.collation = collations[static_cast<std::size_t>(column)];
-    ++i;
-    if (i + 1 < t.size() && is_keyword(t[i], "COLLATE")) {
-      if (!sqlite_format::collation_from_name(collation_name(t[i + 1]), &key.collation)) return false;
-      i += 2;
-    }
-    if (i < t.size() && (is_keyword(t[i], "ASC") || is_keyword(t[i], "DESC"))) {
-      key.descending = is_keyword(t[i], "DESC") && table.honours_desc;
-      ++i;
-    }
-    out->columns.push_back(column);
-    out->key.push_back(key);
-    if (i < t.size() && t[i] == ",") {
-      ++i;
-      continue;
-    }
-    return i < t.size() && t[i] == ")";
-  }
-}
-
-bool is_column_constraint_start(const std::string& t) {
-  const std::string u = upper(t);
-  return u == "CONSTRAINT" || u == "PRIMARY" || u == "UNIQUE" || u == "NOT" || u == "NULL" ||
-         u == "CHECK" || u == "DEFAULT" || u == "COLLATE" || u == "REFERENCES" ||
-         u == "GENERATED" || u == "AS";
 }
 
 }  // namespace
 
 Result<IndexDefinition> parse_index(const TableDefinition& table, const std::string& sql) {
-  const std::vector<std::string> t = tokens(sql);
-  IndexDefinition index;
-  std::size_t i = 0;
-  if (i >= t.size() || !is_keyword(t[i++], "CREATE")) return kUnmatched;
-  if (i < t.size() && is_keyword(t[i], "UNIQUE")) {
-    index.unique = true;
-    ++i;
-  }
-  if (i >= t.size() || !is_keyword(t[i++], "INDEX")) return kUnmatched;
-  while (i < t.size() && t[i] != "(") ++i;
-  // "... ON <table> (": the index must be on this table.
-  if (i < 2 || i >= t.size() || !is_keyword(t[i - 2], "ON") || name_key(t[i - 1]) != name_key(table.name)) {
+  const Result<schemadef::IndexSchema> parsed = schemadef::index_schema(sql);
+  if (!parsed.ok() || parsed.value().partial || !schemadef::same_name(parsed.value().table, table.name)) {
     return kUnmatched;
   }
-  Constraint key;
-  if (!column_list(t, i, table, table.collations, &key)) return kUnmatched;
-  // Nothing may follow the column list (a WHERE makes a partial index).
-  int depth = 0;
-  for (; i < t.size(); ++i) {
-    if (t[i] == "(") ++depth;
-    if (t[i] == ")" && --depth == 0) break;
+  // The table as the parser's definitions see it: names, collations, rowid.
+  schemadef::TableSchema schema;
+  schema.name = table.name;
+  for (std::size_t i = 0; i < table.columns.size(); ++i) {
+    schemadef::ColumnSchema column;
+    column.name = table.columns[i];
+    column.collation = collation_name(table.collations[i]);
+    schema.columns.push_back(std::move(column));
   }
-  if (i + 1 != t.size()) return kUnmatched;
-  index.columns = key.columns;
-  index.key = key.key;
-  for (int& column : index.columns) {
-    if (column == table.rowid_alias) column = -1;
-  }
+  schema.rowid_alias = table.rowid_alias;
+  const Result<std::vector<schemadef::KeyPart>> key = schemadef::index_key(parsed.value(), schema);
+  if (!key.ok()) return kUnmatched;
+  IndexDefinition index;
+  index.unique = parsed.value().unique;
+  if (!to_index(key.value(), table, &index)) return kUnmatched;
   return index;
 }
 
@@ -462,110 +280,35 @@ Result<TableDefinition> table_definition(Pager& pager, const std::string& name) 
   if (!schema.ok()) return schema.status();
   const SchemaEntry* entry = nullptr;
   for (const SchemaEntry& e : schema.value()) {
-    if (e.type == "table" && name_key(e.name) == name_key(name)) entry = &e;
+    if (e.type == "table" && schemadef::same_name(e.name, name)) entry = &e;
   }
   if (entry == nullptr) return kNoSuchTable;
+  const Result<schemadef::TableSchema> parsed = schemadef::table_schema(entry->sql);
+  // WITHOUT ROWID tables are not written: the classifier refuses them, and
+  // their PRIMARY KEY index is the table itself (no sqlite_schema row; an
+  // INTEGER PRIMARY KEY's is numbered last, by convertToWithoutRowidTable),
+  // so their automatic indexes would never match anyway.
+  if (!parsed.ok() || !parsed.value().keys_resolved || parsed.value().without_rowid) return kUnmatched;
+  const schemadef::TableSchema& t = parsed.value();
 
   TableDefinition table;
   table.name = entry->name;
   table.root = static_cast<PageNumber>(entry->root_page);
   table.honours_desc = sqlite_format::effective_schema_format(pager.header()) >= 4;
-  std::vector<Constraint> constraints;  // in order of appearance
-  std::optional<Constraint> primary;
-  bool primary_desc_on_column = false;
-  std::vector<std::string> declared_types;
-  const std::vector<std::vector<std::string>> parts = elements(tokens(entry->sql));
-  // Columns first (their positions are needed by table constraints).
-  for (const auto& part : parts) {
-    if (part.empty()) return kUnmatched;
-    const std::string first = upper(part[0]);
-    if (first == "CONSTRAINT" || first == "PRIMARY" || first == "UNIQUE" || first == "CHECK" ||
-        first == "FOREIGN") {
-      continue;
-    }
-    table.columns.push_back(part[0]);
-    std::string type;
+  table.rowid_alias = t.rowid_alias;
+  for (const schemadef::ColumnSchema& c : t.columns) {
     Collation collation = Collation::kBinary;
-    bool has_default = false;
-    for (std::size_t k = 1; k < part.size(); ++k) {
-      if (is_column_constraint_start(part[k])) {
-        // Only clauses at the top level count: a COLLATE inside CHECK (...)
-        // or a DEFAULT (...) expression is not the column's collation.
-        int depth = 0;
-        for (std::size_t c = k; c < part.size(); ++c) {
-          if (part[c] == "(") ++depth;
-          if (part[c] == ")") --depth;
-          if (depth != 0) continue;
-          if (is_keyword(part[c], "DEFAULT")) has_default = true;
-          if (is_keyword(part[c], "COLLATE") && c + 1 < part.size() &&
-              !sqlite_format::collation_from_name(collation_name(part[c + 1]), &collation)) {
-            return kUnmatched;
-          }
-        }
-        break;
-      }
-      type += (type.empty() ? "" : " ") + upper(part[k]);
-    }
-    declared_types.push_back(type);
+    if (!sqlite_format::collation_from_name(c.collation, &collation)) return kUnmatched;
+    table.columns.push_back(c.name);
     table.collations.push_back(collation);
-    table.has_default.push_back(has_default);
+    table.has_default.push_back(c.has_default);
   }
-  // Constraints, in order of appearance (column constraints with their
-  // column, table constraints where they stand).
-  int column = -1;
-  for (const auto& part : parts) {
-    const std::string first = upper(part[0]);
-    const bool table_constraint = first == "CONSTRAINT" || first == "PRIMARY" ||
-                                  first == "UNIQUE" || first == "CHECK" || first == "FOREIGN";
-    if (!table_constraint) ++column;
-    for (std::size_t k = table_constraint ? 0 : 1; k < part.size(); ++k) {
-      const bool is_primary = is_keyword(part[k], "PRIMARY") && k + 1 < part.size() &&
-                              is_keyword(part[k + 1], "KEY");
-      const bool is_unique = is_keyword(part[k], "UNIQUE");
-      if (!is_primary && !is_unique) continue;
-      Constraint c;
-      c.primary = is_primary;
-      std::size_t next = k + (is_primary ? 2 : 1);
-      if (table_constraint) {
-        if (!column_list(part, next, table, table.collations, &c)) return kUnmatched;
-      } else {
-        KeyColumn key;
-        key.collation = table.collations[static_cast<std::size_t>(column)];
-        if (next < part.size() && (is_keyword(part[next], "ASC") || is_keyword(part[next], "DESC"))) {
-          const bool desc = is_keyword(part[next], "DESC");
-          if (is_primary && desc) primary_desc_on_column = true;  // not an alias, in any format
-          key.descending = desc && table.honours_desc;
-        }
-        c.columns.push_back(column);
-        c.key.push_back(key);
-      }
-      if (is_primary) {
-        if (primary.has_value()) return kUnmatched;  // SQLite: more than one primary key
-        primary = c;
-      }
-      constraints.push_back(c);
-    }
-  }
-  // The rowid alias: a one-column PRIMARY KEY on a column declared exactly
-  // INTEGER (a column-level PRIMARY KEY DESC is not an alias).
-  if (primary.has_value() && primary->columns.size() == 1 &&
-      declared_types[static_cast<std::size_t>(primary->columns[0])] == "INTEGER" &&
-      !primary_desc_on_column) {
-    table.rowid_alias = primary->columns[0];
-  }
-  // Automatic indexes, numbered in order; an alias primary key makes none,
-  // and a constraint identical to an earlier one makes none.
-  std::vector<Constraint> automatic;
-  for (const Constraint& c : constraints) {
-    if (c.primary && table.rowid_alias >= 0) continue;
-    bool duplicate = false;
-    for (const Constraint& earlier : automatic) duplicate = duplicate || same_index(earlier, c);
-    if (!duplicate) automatic.push_back(c);
-  }
+  // The indexes in sqlite_schema's order: automatic ones by their number,
+  // each number once and every one present; explicit ones parsed.
   std::size_t automatic_seen = 0;
   std::set<std::size_t> automatic_numbers;
   for (const SchemaEntry& e : schema.value()) {
-    if (e.type != "index" || name_key(e.table_name) != name_key(table.name)) continue;
+    if (e.type != "index" || !schemadef::same_name(e.table_name, table.name)) continue;
     IndexDefinition index;
     if (e.sql.empty()) {  // sqlite_autoindex_<table>_<n>
       const std::string prefix = "sqlite_autoindex_" + table.name + "_";
@@ -577,25 +320,21 @@ Result<TableDefinition> table_definition(Pager& pager, const std::string& name) 
         return kUnmatched;
       }
       const std::size_t n = static_cast<std::size_t>(std::stoul(digits));
-      if (n > automatic.size() || !automatic_numbers.insert(n).second) return kUnmatched;
+      if (n > t.automatic_indexes.size() || !automatic_numbers.insert(n).second) return kUnmatched;
       index.name = e.name;
       index.unique = true;
-      index.columns = automatic[n - 1].columns;
-      index.key = automatic[n - 1].key;
-      for (int& c : index.columns) {
-        if (c == table.rowid_alias) c = -1;
-      }
+      if (!to_index(t.automatic_indexes[n - 1].parts, table, &index)) return kUnmatched;
       ++automatic_seen;
     } else {
-      Result<IndexDefinition> parsed = parse_index(table, e.sql);
-      if (!parsed.ok()) return parsed.status();
-      index = std::move(parsed).value();
+      Result<IndexDefinition> explicit_index = parse_index(table, e.sql);
+      if (!explicit_index.ok()) return explicit_index.status();
+      index = std::move(explicit_index).value();
       index.name = e.name;
     }
     index.root = static_cast<PageNumber>(e.root_page);
     table.indexes.push_back(std::move(index));
   }
-  if (automatic_seen != automatic.size()) return kUnmatched;
+  if (automatic_seen != t.automatic_indexes.size()) return kUnmatched;
   return table;
 }
 

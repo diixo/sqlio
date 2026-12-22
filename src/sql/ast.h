@@ -113,6 +113,8 @@ struct Select {
 // parser records every constraint SQLite's grammar has; which of them a new
 // table may use is the DDL's decision (M4-5), and schemas SQLite wrote may
 // hold any.
+enum class ConstraintKind : std::uint8_t { kPrimaryKey, kUnique, kCheck, kForeignKey };
+
 struct ColumnDefinition {
   std::string name;
   Span type;  // the type name as written, "(n)" or "(n, m)" included; empty without one
@@ -121,6 +123,9 @@ struct ColumnDefinition {
   bool autoincrement = false;
   bool not_null = false;
   bool unique = false;
+  // PRIMARY KEY and UNIQUE in the order written (each makes an automatic
+  // index in that order, sqlite3CreateIndex).
+  std::vector<ConstraintKind> keys;
   bool has_default = false;
   ExprId default_value = kNoExpr;  // DEFAULT term, -term, +term, (expr) or a name (a string); kNoExpr for (expr) in ParseMode::kSchema
   bool has_collation = false;
@@ -134,7 +139,6 @@ struct ColumnDefinition {
   bool other_constraints = false;  // CONSTRAINT names, NULL, DEFERRABLE clauses
 };
 
-enum class ConstraintKind : std::uint8_t { kPrimaryKey, kUnique, kCheck, kForeignKey };
 
 // A table constraint (parse.y's tcons).
 struct TableConstraint {
@@ -189,6 +193,17 @@ struct Delete {
 
 enum class TransactionMode : std::uint8_t { kDeferred, kImmediate, kExclusive };
 
+// CREATE [UNIQUE] INDEX [IF NOT EXISTS] [schema.]name ON table (sortlist)
+// [WHERE expr]: parsed in ParseMode::kSchema only (indexes come with M6).
+struct CreateIndex {
+  bool unique = false;
+  bool if_not_exists = false;
+  TableName index;   // the index's name (and schema)
+  std::string table;
+  std::vector<OrderingTerm> terms;
+  ExprId where = kNoExpr;  // a partial index's WHERE
+};
+
 enum class StatementKind : std::uint8_t {
   kBegin,
   kCommit,
@@ -199,12 +214,14 @@ enum class StatementKind : std::uint8_t {
   kSelect,
   kUpdate,
   kDelete,
+  kCreateIndex,
 };
 
 struct Statement {
   StatementKind kind = StatementKind::kSelect;
   TransactionMode mode = TransactionMode::kDeferred;  // kBegin
   CreateTable create_table;
+  CreateIndex create_index;
   DropTable drop_table;
   Insert insert;
   Select select;

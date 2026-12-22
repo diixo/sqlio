@@ -1099,7 +1099,11 @@ class Parser {
         } else if (at(Tk::kTable)) {
           create_table();
         } else if (at(Tk::kIndex) || at(Tk::kUnique)) {
-          unsupported("CREATE INDEX is not supported");
+          if (mode_ == ParseMode::kSchema) {
+            create_index();
+          } else {
+            unsupported("CREATE INDEX is not supported");
+          }
         } else if (at(Tk::kView)) {
           unsupported("CREATE VIEW is not supported");
         } else if (at(Tk::kTrigger)) {
@@ -1185,6 +1189,31 @@ class Parser {
     }
     out->span = span_from(start);
     return true;
+  }
+
+  // parse.y's CREATE uniqueflag INDEX ifnotexists nm dbnm ON nm LP sortlist
+  // RP where_opt (in a schema; M6 brings it to statements).
+  void create_index() {
+    st_->kind = StatementKind::kCreateIndex;
+    CreateIndex& ci = st_->create_index;
+    if (accept(Tk::kUnique)) ci.unique = true;
+    if (!expect(Tk::kIndex)) return;
+    if (accept(Tk::kIf)) {
+      if (!expect(Tk::kNot) || !expect(Tk::kExists)) return;
+      ci.if_not_exists = true;
+    }
+    const std::uint32_t start = tok_.offset;
+    std::string first;
+    if (!name(&first)) return;
+    if (accept(Tk::kDot)) {
+      ci.index.schema = std::move(first);
+      if (!name(&ci.index.name)) return;
+    } else {
+      ci.index.name = std::move(first);
+    }
+    ci.index.span = span_from(start);
+    if (!expect(Tk::kOn) || !name(&ci.table) || !expect(Tk::kLp) || !sort_list(&ci.terms) || !expect(Tk::kRp)) return;
+    if (accept(Tk::kWhere)) ci.where = expr(0);
   }
 
   void create_table() {
@@ -1469,6 +1498,7 @@ class Parser {
           advance();
           if (!expect(Tk::kKey)) return false;
           column.primary_key = true;
+          column.keys.push_back(ConstraintKind::kPrimaryKey);
           if (accept(Tk::kAsc)) {
             column.primary_key_order = SortOrder::kAsc;
           } else if (accept(Tk::kDesc)) {
@@ -1480,6 +1510,7 @@ class Parser {
         case Tk::kUnique:
           advance();
           column.unique = true;
+          column.keys.push_back(ConstraintKind::kUnique);
           if (!conflict_clause(&column.has_conflict_clause)) return false;
           continue;
         case Tk::kCheck: {

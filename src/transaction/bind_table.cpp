@@ -1,6 +1,6 @@
 #include "transaction/bind_table.h"
 
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 
 #include <cstddef>
 #include <utility>
@@ -15,7 +15,7 @@ constexpr Status kConstraints(StatusCode::kUnsupported,
 constexpr Status kWithoutRowid(StatusCode::kUnsupported, "WITHOUT ROWID and STRICT tables are not supported");
 
 bool is_stat_table(const std::string& name) {
-  return name.size() == 12 && catalog::same_name(std::string_view(name).substr(0, 11), "sqlite_stat") &&
+  return name.size() == 12 && schemadef::same_name(std::string_view(name).substr(0, 11), "sqlite_stat") &&
          name[11] >= '1' && name[11] <= '4';
 }
 
@@ -26,7 +26,7 @@ Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn,
   if (!resolved.ok()) return resolved.status();
   if (!resolved.value()) return std::optional<sql::BindTable>();
   const ResolvedTable& r = *resolved.value();
-  const catalog::TableSchema& schema = *r.schema;
+  const schemadef::TableSchema& schema = *r.schema;
   sql::BindTable t;
   t.name = r.entry.name;
   t.rowid_alias = schema.rowid_alias;
@@ -34,7 +34,7 @@ Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn,
   bool not_null = false;
   bool generated = false;
   for (std::size_t i = 0; i < schema.columns.size(); ++i) {
-    const catalog::ColumnSchema& c = schema.columns[i];
+    const schemadef::ColumnSchema& c = schema.columns[i];
     sql::BindColumn column;
     column.name = c.name;
     column.affinity = c.affinity;
@@ -42,7 +42,7 @@ Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn,
     column.has_default = c.has_default;
     t.columns.push_back(std::move(column));
     if (c.not_null && static_cast<int>(i) != schema.rowid_alias) not_null = true;
-    if (c.generated != catalog::Generated::kNo) generated = true;
+    if (c.generated != schemadef::Generated::kNo) generated = true;
   }
   if (!t.schema_table) {
     // Its rows are read by the executor (M4-7, M4-8) for the schema table.

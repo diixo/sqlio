@@ -1,7 +1,7 @@
 #include "exec/executor.h"
 
 #include "catalog/catalog.h"
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 #include "exec/planner.h"
 #include "format/compare.h"
 #include "format/database_header.h"
@@ -545,7 +545,7 @@ Status insert_rows(const Context& c, WriteResult* out) {
   Status status = query.start();
   if (!status.ok()) return status;
   const bool same_table = ins.select.table && !ins.select.table->schema_table &&
-                          catalog::same_name(ins.select.table->name, ins.table.name);
+                          schemadef::same_name(ins.select.table->name, ins.table.name);
   std::vector<std::vector<Value>> buffered;
   for (;;) {
     std::vector<Value> values;

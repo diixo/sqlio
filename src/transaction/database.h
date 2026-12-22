@@ -9,7 +9,7 @@
 // critical section.
 
 #include "catalog/catalog.h"
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 #include "core/result.h"
 #include "sql/ast.h"
 #include "storage/durable_table.h"
@@ -47,7 +47,7 @@ class PagerCommitLog final : public CommitLog {
 // its definition.
 struct ResolvedTable {
   catalog::CatalogEntry entry;
-  std::shared_ptr<const catalog::TableSchema> schema;
+  std::shared_ptr<const schemadef::TableSchema> schema;
   // Its rows, or nullptr with the reason in table_status: a table with
   // indexes is not opened for transactions until M6 (UNSUPPORTED).
   VersionedTable* table = nullptr;
@@ -160,7 +160,7 @@ class Database final : private catalog::CatalogFiles {
   // The catalog entry `name` as last committed (installed), or nullopt.
   Result<std::optional<catalog::CatalogEntry>> committed_entry(const std::string& name);
   // The definition parsed from `sql`, cached by text.
-  Result<std::shared_ptr<const catalog::TableSchema>> schema_of(const std::string& sql);
+  Result<std::shared_ptr<const schemadef::TableSchema>> schema_of(const std::string& sql);
   // The rows of catalog object `entry`, opened once; SNAPSHOT_TOO_OLD for
   // a table dropped (and its name maybe reused) since `entry` was read.
   Result<VersionedTable*> object_table(const catalog::CatalogEntry& entry);
@@ -191,7 +191,7 @@ class Database final : private catalog::CatalogFiles {
   std::unique_ptr<catalog::Catalog> catalog_;
   Status catalog_status_;  // why catalog_ is null
   std::mutex schemas_mutex_;
-  std::map<std::string, std::shared_ptr<const catalog::TableSchema>> schemas_;  // by CREATE TABLE text
+  std::map<std::string, std::shared_ptr<const schemadef::TableSchema>> schemas_;  // by CREATE TABLE text
   std::atomic<bool> closed_{false};
 };
 

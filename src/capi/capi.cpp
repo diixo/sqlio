@@ -10,7 +10,7 @@
 #include "capi/open_target.h"
 #include "capi/result_codes.h"
 #include "capi/testing.h"
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 #include "core/limits.h"
 #include "sql/value.h"
 #include "sqlite_mt/version.h"
@@ -156,7 +156,7 @@ void default_limits(int* limits) {
 }
 
 bool is_main(const char* schema) {
-  return schema == nullptr || sqlite_mt::catalog::same_name(schema, "main");
+  return schema == nullptr || sqlite_mt::schemadef::same_name(schema, "main");
 }
 
 void destroy(sqlite_mt_db* db) noexcept { delete db; }

@@ -1,6 +1,10 @@
-#ifndef SQLITE_MT_CATALOG_TABLE_SCHEMA_H
-#define SQLITE_MT_CATALOG_TABLE_SCHEMA_H
+#ifndef SQLITE_MT_SCHEMA_TABLE_SCHEMA_H
+#define SQLITE_MT_SCHEMA_TABLE_SCHEMA_H
 
+// Definitions of schema objects from their SQL text (module `schema`, below
+// `storage` and `catalog`, which both read definitions from it; it depends
+// on the SQL parser, which depends on `core` only).
+//
 // The definition of a table from its CREATE TABLE text (roadmap M4-4;
 // docs/sql/spec.md §2.1, §3.2): columns, declared types, affinities,
 // collations and the INTEGER PRIMARY KEY, as SQLite 3.55.0 derives them
@@ -18,7 +22,7 @@
 #include <vector>
 
 namespace sqlite_mt {
-namespace catalog {
+namespace schemadef {
 
 enum class Generated : std::uint8_t { kNo, kVirtual, kStored };
 
@@ -36,6 +40,20 @@ struct ColumnSchema {
   Generated generated = Generated::kNo;  // a VIRTUAL column is not stored in records
 };
 
+// One column of an index key: a table column (-1 the rowid), its collation
+// as written ("BINARY" by default) and whether DESC was asked for (a file
+// of schema format 4 keeps it; formats 1-3 ignore it).
+struct KeyPart {
+  int column = -1;
+  std::string collation = "BINARY";
+  bool descending = false;
+};
+
+struct IndexKey {
+  bool primary = false;  // a PRIMARY KEY (else UNIQUE)
+  std::vector<KeyPart> parts;
+};
+
 struct TableSchema {
   std::string name;
   std::vector<ColumnSchema> columns;
@@ -46,6 +64,21 @@ struct TableSchema {
   bool strict = false;
   bool has_check = false;        // a CHECK constraint, on a column or the table
   bool has_conflict_clause = false;  // ON CONFLICT on any constraint (keyConf and the like)
+  // The automatic indexes sqlite3CreateIndex makes for the PRIMARY KEY
+  // (unless it is the rowid) and UNIQUE constraints, in the order written
+  // (a column's constraints with it, table constraints after the columns):
+  // sqlite_autoindex_<table>_1, _2, ... A constraint with the columns and
+  // collations of an earlier one makes none. A column constraint's key
+  // uses the column's collation; a table constraint's term its COLLATE or
+  // the column's. WITHOUT ROWID tables: the PRIMARY KEY's index is
+  // included, but where an INTEGER PRIMARY KEY would be the rowid SQLite
+  // makes that index last (convertToWithoutRowidTable), so the numbers can
+  // differ; sqlite-mt does not write WITHOUT ROWID tables.
+  std::vector<IndexKey> automatic_indexes;
+  // False if a PRIMARY KEY or UNIQUE term names no column, is an
+  // expression or has NULLS FIRST/LAST, which SQLite refuses:
+  // automatic_indexes is then partial.
+  bool keys_resolved = true;
 
   // The column `name` (compared as SQLite compares names: ASCII letters in
   // any case), or -1.
@@ -66,7 +99,7 @@ Result<TableSchema> table_schema(std::string_view sql);
 // SQLite's comparison of names (sqlite3StrICmp): ASCII letters fold.
 bool same_name(std::string_view a, std::string_view b) noexcept;
 
-}  // namespace catalog
+}  // namespace schemadef
 }  // namespace sqlite_mt
 
-#endif  // SQLITE_MT_CATALOG_TABLE_SCHEMA_H
+#endif  // SQLITE_MT_SCHEMA_TABLE_SCHEMA_H

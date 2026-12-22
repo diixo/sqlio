@@ -483,5 +483,66 @@ TEST(IndexWriteTest, UnmatchedIndexesAreRefused) {
             StatusCode::kUnsupported);
 }
 
+// A table's text and its automatic indexes must agree: every key a
+// resolved name, each automatic index present and none beyond them.
+TEST(IndexWriteTest, AutomaticIndexesMustMatchTheTableText) {
+  TempDir dir;
+  int n = 0;
+  const auto code = [&](const std::string& change) {
+    const std::string path = dir.file("m" + std::to_string(n++) + ".db");
+    {
+      OracleDb db(path);
+      db.exec("CREATE TABLE t(a UNIQUE, b); PRAGMA writable_schema=ON;" + change);
+    }
+    Writer w(path);
+    return table_definition(*w.pager, "t").status().code();
+  };
+  EXPECT_EQ(code(""), StatusCode::kOk);
+  EXPECT_EQ(code("UPDATE sqlite_schema SET sql='CREATE TABLE t(a UNIQUE, b, UNIQUE(nosuch))' WHERE name='t';"),
+            StatusCode::kUnsupported);
+  EXPECT_EQ(code("UPDATE sqlite_schema SET sql='CREATE TABLE t(a UNIQUE, b UNIQUE)' WHERE name='t';"),
+            StatusCode::kUnsupported);  // sqlite_autoindex_t_2 missing
+  EXPECT_EQ(code("UPDATE sqlite_schema SET name='sqlite_autoindex_t_2' WHERE name='sqlite_autoindex_t_1';"),
+            StatusCode::kUnsupported);  // a number beyond the table's keys
+}
+
+// WITHOUT ROWID tables have no definition for writing: their PRIMARY KEY
+// index is the table itself, with no sqlite_schema row, and SQLite numbers
+// that of an INTEGER PRIMARY KEY last (convertToWithoutRowidTable).
+TEST(IndexWriteTest, WithoutRowidTablesAreNotMatched) {
+  TempDir dir;
+  const std::string path = dir.file("wr.db");
+  {
+    OracleDb db(path);
+    db.exec("CREATE TABLE w(a INTEGER PRIMARY KEY, b UNIQUE) WITHOUT ROWID;");
+  }
+  Writer w(path);
+  EXPECT_EQ(table_definition(*w.pager, "w").status().code(), StatusCode::kUnsupported);
+}
+
+// The rowid alias in an index key is the rowid (-1): its record field is
+// NULL, and SQLite's index entries hold the rowid there.
+TEST(IndexWriteTest, TheRowidAliasInAnIndexIsTheRowid) {
+  TempDir dir;
+  const std::string path = dir.file("alias.db");
+  {
+    OracleDb db(path);
+    db.exec("CREATE TABLE w(k INTEGER PRIMARY KEY, v TEXT, UNIQUE(v, k)); CREATE INDEX wi ON w(k, v);");
+  }
+  Writer w(path);
+  const TableDefinition table = w.table("w");
+  ASSERT_EQ(table.indexes.size(), 2u);
+  EXPECT_EQ(table.indexes[0].columns, (std::vector<int>{1, -1}));
+  EXPECT_EQ(table.indexes[1].columns, (std::vector<int>{-1, 1}));
+  for (std::int64_t i = 1; i <= 50; ++i) {
+    require_ok(btree::write_row(*w.pager, table, i, {Value::null(), Value::of_text("v" + std::to_string(i % 7))}),
+               "w");
+  }
+  require_ok(w.pager->flush(), "flush");
+  OracleDb db(path);
+  EXPECT_EQ(db.integrity_check(), "ok");
+  EXPECT_EQ(db.query("SELECT count(*) FROM w INDEXED BY wi WHERE k BETWEEN 10 AND 19").at(0).at(0), "10");
+}
+
 }  // namespace
 }  // namespace sqlite_mt

@@ -28,7 +28,8 @@ add_library(sqlite_mt
   capi/open_target.cpp
   capi/result_codes.cpp
   catalog/catalog.cpp
-  catalog/table_schema.cpp
+  schema/index_schema.cpp
+  schema/table_schema.cpp
   exec/evaluator.cpp
   exec/executor.cpp
   exec/planner.cpp

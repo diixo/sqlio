@@ -1,4 +1,6 @@
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
+
+#include "schema/index_schema.h"
 
 #include "sql/lexer.h"
 #include "sql/parser.h"
@@ -6,7 +8,7 @@
 #include <algorithm>
 
 namespace sqlite_mt {
-namespace catalog {
+namespace schemadef {
 namespace {
 
 const Status kNotCreateTable(StatusCode::kError, "not a CREATE TABLE statement");
@@ -158,7 +160,11 @@ Result<TableSchema> table_schema(std::string_view sql) {
     // A PRIMARY KEY on this column (sqlite3AddPrimaryKey with no list): the
     // rowid if the type is INTEGER and the order is not DESC.
     if (def.primary_key) {
-      if (table.has_primary_key) return kTwoPrimaryKeys;
+      // A second PRIMARY KEY, also on the same column (sqlite3AddPrimaryKey).
+      if (table.has_primary_key ||
+          std::count(def.keys.begin(), def.keys.end(), sql::ConstraintKind::kPrimaryKey) > 1) {
+        return kTwoPrimaryKeys;
+      }
       table.has_primary_key = true;
       const int index = static_cast<int>(table.columns.size()) - 1;
       table.columns.back().primary_key = true;
@@ -215,8 +221,62 @@ Result<TableSchema> table_schema(std::string_view sql) {
       if (column.primary_key && static_cast<int>(i) != table.rowid_alias) column.not_null = true;
     }
   }
+  // The automatic indexes, in the order sqlite3CreateIndex is called.
+  std::vector<IndexKey> keys;
+  for (std::size_t i = 0; i < ct.columns.size(); ++i) {
+    const sql::ColumnDefinition& def = ct.columns[i];
+    for (const sql::ConstraintKind kind : def.keys) {
+      IndexKey key;
+      key.primary = kind == sql::ConstraintKind::kPrimaryKey;
+      if (key.primary && static_cast<int>(i) == table.rowid_alias) continue;  // the rowid: no index
+      KeyPart part;
+      part.column = static_cast<int>(i);
+      part.collation = table.columns[i].collation;  // the column's, as sqlite3AddCollateType leaves it
+      part.descending = key.primary && def.primary_key_order == sql::SortOrder::kDesc;
+      key.parts.push_back(part);
+      keys.push_back(std::move(key));
+    }
+  }
+  for (const sql::TableConstraint& c : ct.constraints) {
+    if (c.kind != sql::ConstraintKind::kPrimaryKey && c.kind != sql::ConstraintKind::kUnique) continue;
+    IndexKey key;
+    key.primary = c.kind == sql::ConstraintKind::kPrimaryKey;
+    bool resolved = true;
+    for (const sql::OrderingTerm& term : c.terms) {
+      const IndexTerm t = index_term(st, term, key.primary);
+      const int column = t.is_name ? table.find_column(t.name) : -1;
+      if (column < 0 || t.explicit_nulls) {
+        resolved = false;  // SQLite refuses it ("expressions prohibited", "no such column", NULLS)
+        break;
+      }
+      KeyPart part;
+      part.column = column;
+      part.collation = t.collation.empty() ? table.columns[static_cast<std::size_t>(column)].collation : t.collation;
+      part.descending = term.order == sql::SortOrder::kDesc;
+      key.parts.push_back(part);
+    }
+    if (!resolved) {
+      table.keys_resolved = false;
+      continue;
+    }
+    if (key.primary && table.rowid_alias >= 0) continue;
+    keys.push_back(std::move(key));
+  }
+  for (IndexKey& key : keys) {
+    bool duplicate = false;
+    for (const IndexKey& earlier : table.automatic_indexes) {
+      if (earlier.parts.size() != key.parts.size()) continue;
+      bool same = true;
+      for (std::size_t k = 0; same && k < key.parts.size(); ++k) {
+        same = earlier.parts[k].column == key.parts[k].column &&
+               same_name(earlier.parts[k].collation, key.parts[k].collation);
+      }
+      duplicate = duplicate || same;
+    }
+    if (!duplicate) table.automatic_indexes.push_back(std::move(key));
+  }
   return table;
 }
 
-}  // namespace catalog
+}  // namespace schemadef
 }  // namespace sqlite_mt

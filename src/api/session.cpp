@@ -1,6 +1,6 @@
 #include "api/session.h"
 
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 #include "core/check.h"
 #include "core/metrics.h"
 #include "transaction/bind_table.h"
@@ -34,8 +34,8 @@ bool writes(sql::StatementKind kind) {
 bool binds(sql::StatementKind kind) { return kind == sql::StatementKind::kSelect || writes(kind); }
 
 Status drop_schema(const std::string& schema) {
-  if (schema.empty() || catalog::same_name(schema, "main")) return Status::Ok();
-  return catalog::same_name(schema, "temp") ? kTempSchema : kUnknownDatabase;
+  if (schema.empty() || schemadef::same_name(schema, "main")) return Status::Ok();
+  return schemadef::same_name(schema, "temp") ? kTempSchema : kUnknownDatabase;
 }
 
 std::chrono::steady_clock::time_point deadline_after(std::chrono::milliseconds timeout) {

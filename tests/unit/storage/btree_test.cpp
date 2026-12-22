@@ -358,6 +358,26 @@ TEST(SchemaTest, UnsupportedSchemaObjectsMakeTheFileReadOnly) {
                    "INSERT INTO sqlite_schema VALUES('table','q','q',0,"
                    "'CREATE TABLE q(a TEXT COLLATE my UNIQUE)');"),
             "collation in q");
+  // A collation on a column alone, or only in a key, is enough.
+  EXPECT_EQ(reason("PRAGMA writable_schema=ON;"
+                   "INSERT INTO sqlite_schema VALUES('table','q2','q2',0,'CREATE TABLE q2(a TEXT COLLATE my)');"),
+            "collation in q2");
+  EXPECT_EQ(reason("PRAGMA writable_schema=ON;"
+                   "INSERT INTO sqlite_schema VALUES('table','q3','q3',0,"
+                   "'CREATE TABLE q3(a TEXT, UNIQUE(a COLLATE my))');"),
+            "collation in q3");
+  // Tables whose text SQLite would refuse to load.
+  EXPECT_EQ(reason("PRAGMA writable_schema=ON;"
+                   "INSERT INTO sqlite_schema VALUES('table','r','r',0,'CREATE TABLE r(a, UNIQUE(nosuch))');"),
+            "unrecognised table definition");
+  EXPECT_EQ(reason("PRAGMA writable_schema=ON;"
+                   "INSERT INTO sqlite_schema VALUES('table','x2','x2',0,'CREATE TEMP TABLE x2(a)');"),
+            "temporary table in the file");
+  // An index listed before a table whose text does not parse.
+  EXPECT_EQ(reason("PRAGMA writable_schema=ON;"
+                   "INSERT INTO sqlite_schema VALUES('index','ri','r',0,'CREATE INDEX ri ON r(a)');"
+                   "INSERT INTO sqlite_schema VALUES('table','r','r',0,'CREATE TABLE r(a');"),
+            "index on an unknown table: ri");
 }
 
 // --- Damaged b-trees -----------------------------------------------------------------

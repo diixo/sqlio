@@ -96,22 +96,22 @@ Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, c
   if (catalog_ == nullptr) return catalog_status_;
   // sqlite_schema and sqlite_master name the schema table itself
   // (sqlite3FindTable); its rows are read by the executor (M4-8).
-  if (catalog::same_name(name, "sqlite_master") || catalog::same_name(name, "sqlite_schema")) {
+  if (schemadef::same_name(name, "sqlite_master") || schemadef::same_name(name, "sqlite_schema")) {
     ResolvedTable schema_table;
     schema_table.entry = {"table", "sqlite_master", "sqlite_master", 1, kSchemaTableSql};
     std::lock_guard<std::mutex> guard(schemas_mutex_);
     auto it = schemas_.find(kSchemaTableSql);
     if (it == schemas_.end()) {
-      Result<catalog::TableSchema> parsed = catalog::table_schema(kSchemaTableSql);
+      Result<schemadef::TableSchema> parsed = schemadef::table_schema(kSchemaTableSql);
       if (!parsed.ok()) return parsed.status();
-      it = schemas_.emplace(kSchemaTableSql, std::make_shared<const catalog::TableSchema>(std::move(parsed).value()))
+      it = schemas_.emplace(kSchemaTableSql, std::make_shared<const schemadef::TableSchema>(std::move(parsed).value()))
                .first;
     }
     schema_table.schema = it->second;
     schema_table.table_status = Status(StatusCode::kUnsupported, "reading sqlite_schema comes with the executor");
     return std::optional<ResolvedTable>(std::move(schema_table));
   }
-  if (catalog::same_name(name, "sqlite_temp_master") || catalog::same_name(name, "sqlite_temp_schema")) {
+  if (schemadef::same_name(name, "sqlite_temp_master") || schemadef::same_name(name, "sqlite_temp_schema")) {
     return Status(StatusCode::kUnsupported, "the temp schema is not supported");
   }
   Result<std::optional<catalog::CatalogEntry>> found = find_in_catalog(txn, *catalog_, name);
@@ -127,10 +127,10 @@ Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, c
     if (root) resolved.entry.root_page = *root;
   }
   if (resolved.entry.type != "table") return Status(StatusCode::kUnsupported, "views are not supported");
-  Result<std::shared_ptr<const catalog::TableSchema>> schema = schema_of(resolved.entry.sql);
+  Result<std::shared_ptr<const schemadef::TableSchema>> schema = schema_of(resolved.entry.sql);
   if (!schema.ok()) return schema.status();
   resolved.schema = std::move(schema).value();
-  if (catalog::same_name(resolved.entry.name, "sqlite_sequence")) {
+  if (schemadef::same_name(resolved.entry.name, "sqlite_sequence")) {
     // Also while only staged in this transaction, which has no table for it.
     resolved.table_status = Status(StatusCode::kUnsupported, "sqlite_sequence is kept by sqlite-mt, not opened as a table");
     return std::optional<ResolvedTable>(std::move(resolved));
@@ -204,15 +204,15 @@ Result<VersionedTable*> Database::object_table(const catalog::CatalogEntry& entr
   return result;
 }
 
-Result<std::shared_ptr<const catalog::TableSchema>> Database::schema_of(const std::string& sql) {
+Result<std::shared_ptr<const schemadef::TableSchema>> Database::schema_of(const std::string& sql) {
   std::lock_guard<std::mutex> guard(schemas_mutex_);
   const auto it = schemas_.find(sql);
   if (it != schemas_.end()) return it->second;
-  Result<catalog::TableSchema> parsed = catalog::table_schema(sql);
+  Result<schemadef::TableSchema> parsed = schemadef::table_schema(sql);
   if (!parsed.ok()) return parsed.status();
-  auto schema = std::make_shared<const catalog::TableSchema>(std::move(parsed).value());
+  auto schema = std::make_shared<const schemadef::TableSchema>(std::move(parsed).value());
   schemas_.emplace(sql, schema);
-  return std::shared_ptr<const catalog::TableSchema>(std::move(schema));
+  return std::shared_ptr<const schemadef::TableSchema>(std::move(schema));
 }
 
 Status Database::check_writable() const {
@@ -226,7 +226,7 @@ Status Database::create_table(const std::string& name, const std::string& sql) {
   const sql::ParseResult parsed = sql::parse_statement(sql);
   if (!parsed.status.ok()) return parsed.status;
   if (!parsed.has_statement || parsed.statement.kind != sql::StatementKind::kCreateTable) return kNotCreateTable;
-  if (!catalog::same_name(parsed.statement.create_table.table.name, name)) return kOtherName;
+  if (!schemadef::same_name(parsed.statement.create_table.table.name, name)) return kOtherName;
   auto txn = manager_->begin();
   const Status created = create_table(*txn, parsed.statement.create_table, sql);
   if (!created.ok()) {
@@ -256,13 +256,13 @@ Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& cre
   if (closed_) return kClosed;
   if (catalog_ == nullptr) return catalog_status_;
   const std::string& name = create.table.name;
-  if (!create.table.schema.empty() && !catalog::same_name(create.table.schema, "main")) {
+  if (!create.table.schema.empty() && !schemadef::same_name(create.table.schema, "main")) {
     return Status(StatusCode::kUnsupported, "a schema other than main is not supported");
   }
   // As sqlite3StartTable: the name (sqlite3CheckObjectName), then whether
   // it is taken, before anything about the columns, so that IF NOT EXISTS
   // on an existing table does nothing whatever its definition.
-  if (name.size() >= 7 && catalog::same_name(std::string_view(name).substr(0, 7), "sqlite_")) {
+  if (name.size() >= 7 && schemadef::same_name(std::string_view(name).substr(0, 7), "sqlite_")) {
     return Status(StatusCode::kError, "object name reserved for internal use");
   }
   // The name, as the transaction sees it: a read it validates (D22). A
@@ -301,7 +301,7 @@ Status Database::create_table_impl(Transaction& txn, const sql::CreateTable& cre
   // The text SQLite stores (sqlite3EndTable): from the name to the ')'.
   std::string stored = "CREATE TABLE ";
   stored.append(text.substr(create.text_begin, create.text_end - create.text_begin));
-  const Result<std::shared_ptr<const catalog::TableSchema>> schema = schema_of(stored);
+  const Result<std::shared_ptr<const schemadef::TableSchema>> schema = schema_of(stored);
   if (!schema.ok()) return schema.status();  // duplicate columns, two keys, AUTOINCREMENT misplaced
   if (schema.value()->has_primary_key && schema.value()->rowid_alias < 0) {
     return Status(StatusCode::kUnsupported, "a PRIMARY KEY that is not the rowid needs an index (M6)");
@@ -354,10 +354,10 @@ Status Database::drop_table_impl(Transaction& txn, const std::string& name, bool
   if (catalog_ == nullptr) return catalog_status_;
   // The schema table is found under both names and may not be dropped
   // (sqlite3LocateTable, tableMayNotBeDropped).
-  if (catalog::same_name(name, "sqlite_master") || catalog::same_name(name, "sqlite_schema")) {
+  if (schemadef::same_name(name, "sqlite_master") || schemadef::same_name(name, "sqlite_schema")) {
     return Status(StatusCode::kError, "this table may not be dropped");
   }
-  if (catalog::same_name(name, "sqlite_temp_master") || catalog::same_name(name, "sqlite_temp_schema")) {
+  if (schemadef::same_name(name, "sqlite_temp_master") || schemadef::same_name(name, "sqlite_temp_schema")) {
     return Status(StatusCode::kUnsupported, "the temp schema is not supported");
   }
   const Result<std::optional<catalog::CatalogEntry>> found = find_in_catalog(txn, *catalog_, name);
@@ -367,7 +367,7 @@ Status Database::drop_table_impl(Transaction& txn, const std::string& name, bool
   }
   const catalog::CatalogEntry& entry = *found.value();
   if (entry.type == "view") return Status(StatusCode::kError, "use DROP VIEW to delete a view");
-  if (catalog::same_name(name, "sqlite_sequence")) return Status(StatusCode::kError, "this table may not be dropped");
+  if (schemadef::same_name(name, "sqlite_sequence")) return Status(StatusCode::kError, "this table may not be dropped");
   const Status writable = check_writable();
   if (!writable.ok()) return writable;
   // Its indexes, and statistics tables, from the whole catalog as the
@@ -380,13 +380,13 @@ Status Database::drop_table_impl(Transaction& txn, const std::string& name, bool
     for (const auto& row : batch.value().rows) {
       const Result<catalog::CatalogEntry> other = catalog::decode_entry(row.value);
       if (!other.ok()) return other.status();
-      if (other.value().type == "index" && catalog::same_name(other.value().table_name, entry.name)) {
+      if (other.value().type == "index" && schemadef::same_name(other.value().table_name, entry.name)) {
         return Status(StatusCode::kUnsupported, "a table with indexes is not yet dropped transactionally (M6)");
       }
       // SQLite deletes the table's statistics with it (sqlite3ClearStatTables).
       const std::string& other_name = other.value().name;
       if (other.value().type == "table" && other_name.size() == 12 &&
-          catalog::same_name(std::string_view(other_name).substr(0, 11), "sqlite_stat") && other_name[11] >= '1' &&
+          schemadef::same_name(std::string_view(other_name).substr(0, 11), "sqlite_stat") && other_name[11] >= '1' &&
           other_name[11] <= '4') {
         return Status(StatusCode::kUnsupported, "dropping a table of a database with sqlite_stat tables is not supported");
       }
@@ -423,7 +423,7 @@ Status Database::drop(const catalog::CatalogEntry& entry) {
     table->set_dropped();
     dropped_now_.push_back(table);
   }
-  const Result<std::shared_ptr<const catalog::TableSchema>> schema = schema_of(entry.sql);
+  const Result<std::shared_ptr<const schemadef::TableSchema>> schema = schema_of(entry.sql);
   if (!schema.ok()) return schema.status();
   const Status dropped = btree::drop_table_in_schema(*storage_.pager, entry.name);
   if (!dropped.ok()) return dropped;
@@ -432,20 +432,20 @@ Status Database::drop(const catalog::CatalogEntry& entry) {
 }
 
 Result<std::int64_t> Database::create(const catalog::CatalogEntry& entry, std::vector<catalog::CatalogEntry>* also) {
-  if (catalog::same_name(entry.name, "sqlite_sequence")) {
+  if (schemadef::same_name(entry.name, "sqlite_sequence")) {
     // Staged with an AUTOINCREMENT table: the file has it already if that
     // table was created in this commit (below); otherwise (the table was
     // dropped before the commit) it is made now.
     const Result<std::vector<SchemaEntry>> rows = read_schema(*storage_.pager);
     if (!rows.ok()) return rows.status();
     for (const SchemaEntry& row : rows.value()) {
-      if (row.type == "table" && catalog::same_name(row.name, "sqlite_sequence")) return row.root_page;
+      if (row.type == "table" && schemadef::same_name(row.name, "sqlite_sequence")) return row.root_page;
     }
     const Result<PageNumber> created = btree::create_sequence_table(*storage_.pager);
     if (!created.ok()) return created.status();
     return static_cast<std::int64_t>(created.value());
   }
-  const Result<std::shared_ptr<const catalog::TableSchema>> schema = schema_of(entry.sql);
+  const Result<std::shared_ptr<const schemadef::TableSchema>> schema = schema_of(entry.sql);
   if (!schema.ok()) return schema.status();
   // The table's root page and schema row first, then (the first
   // AUTOINCREMENT table) sqlite_sequence's, in SQLite's order
@@ -458,7 +458,7 @@ Result<std::int64_t> Database::create(const catalog::CatalogEntry& entry, std::v
     const Result<std::vector<SchemaEntry>> rows = read_schema(*storage_.pager);
     if (!rows.ok()) return rows.status();
     for (const SchemaEntry& row : rows.value()) {
-      if (row.type == "table" && catalog::same_name(row.name, "sqlite_sequence")) {
+      if (row.type == "table" && schemadef::same_name(row.name, "sqlite_sequence")) {
         sequence_root = static_cast<PageNumber>(row.root_page);
       }
     }

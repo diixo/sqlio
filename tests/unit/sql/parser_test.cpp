@@ -691,6 +691,44 @@ TEST(SqlParserTest, StatementsCarryTheirParts) {
   }
 }
 
+// CREATE INDEX in a schema (the old definition reader's job until it moved
+// to the parser): the stored text of an index SQLite wrote.
+TEST(SqlParserTest, CreateIndexInASchema) {
+  const ParseResult r = parse_statement(
+      "CREATE UNIQUE INDEX IF NOT EXISTS main.\"i x\" ON t (a COLLATE nocase DESC, 'b', c + 1 ASC) WHERE a > 0",
+      ParseLimits{}, ParseMode::kSchema);
+  ASSERT_TRUE(r.status.ok()) << r.status.to_string();
+  ASSERT_EQ(r.statement.kind, StatementKind::kCreateIndex);
+  const CreateIndex& ci = r.statement.create_index;
+  EXPECT_TRUE(ci.unique);
+  EXPECT_TRUE(ci.if_not_exists);
+  EXPECT_EQ(ci.index.schema, "main");
+  EXPECT_EQ(ci.index.name, "i x");
+  EXPECT_EQ(ci.table, "t");
+  ASSERT_EQ(ci.terms.size(), 3u);
+  EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(ci.terms[0].expr)].kind, ExprKind::kCollate);
+  EXPECT_EQ(ci.terms[0].order, SortOrder::kDesc);
+  EXPECT_EQ(r.statement.exprs[static_cast<std::size_t>(ci.terms[1].expr)].kind, ExprKind::kString);
+  EXPECT_EQ(ci.terms[2].order, SortOrder::kAsc);
+  EXPECT_NE(ci.where, kNoExpr);
+  const ParseResult plain = parse_statement("CREATE INDEX i ON t(a)", ParseLimits{}, ParseMode::kSchema);
+  ASSERT_TRUE(plain.status.ok());
+  EXPECT_FALSE(plain.statement.create_index.unique);
+  EXPECT_EQ(plain.statement.create_index.where, kNoExpr);
+  // In statements, indexes come with M6.
+  EXPECT_EQ(parse_statement("CREATE INDEX i ON t(a)").status.code(), StatusCode::kUnsupported);
+  EXPECT_EQ(parse_statement("CREATE INDEX i ON t", ParseLimits{}, ParseMode::kSchema).status.code(), StatusCode::kError);
+}
+
+// PRIMARY KEY and UNIQUE on a column keep the order they are written in.
+TEST(SqlParserTest, ColumnKeysKeepTheirOrder) {
+  const ParseResult r = parse_statement("CREATE TABLE t (a UNIQUE PRIMARY KEY UNIQUE, b)", ParseLimits{}, ParseMode::kSchema);
+  ASSERT_TRUE(r.status.ok());
+  const std::vector<ConstraintKind> want = {ConstraintKind::kUnique, ConstraintKind::kPrimaryKey, ConstraintKind::kUnique};
+  EXPECT_EQ(r.statement.create_table.columns[0].keys, want);
+  EXPECT_TRUE(r.statement.create_table.columns[1].keys.empty());
+}
+
 }  // namespace
 }  // namespace sql
 }  // namespace sqlite_mt

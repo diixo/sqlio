@@ -12,7 +12,7 @@
 // reason past the grammar must not bind.
 // SQLite is the test oracle only (ADR-0007). A difference aborts.
 
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 #include "sql/binder.h"
 #include "sql/parser.h"
 #include "support/sqlite_verdict.h"
@@ -53,12 +53,12 @@ constexpr std::size_t kTokenCount = sizeof kTokens / sizeof kTokens[0];
 const char* const kSchema = "CREATE TABLE t(a INTEGER PRIMARY KEY, b, c TEXT); CREATE TABLE u(x, y);";
 
 BindTable bind_table_of(const char* sql) {
-  const sqlite_mt::Result<sqlite_mt::catalog::TableSchema> schema = sqlite_mt::catalog::table_schema(sql);
+  const sqlite_mt::Result<sqlite_mt::schemadef::TableSchema> schema = sqlite_mt::schemadef::table_schema(sql);
   if (!schema.ok()) std::abort();
   BindTable t;
   t.name = schema.value().name;
   t.rowid_alias = schema.value().rowid_alias;
-  for (const sqlite_mt::catalog::ColumnSchema& c : schema.value().columns) {
+  for (const sqlite_mt::schemadef::ColumnSchema& c : schema.value().columns) {
     BindColumn column;
     column.name = c.name;
     column.affinity = c.affinity;
@@ -77,7 +77,7 @@ sqlite_mt::Result<std::optional<BindTable>> lookup(const std::string& name) {
     s.schema_table = true;
     return s;
   }();
-  const auto is = [&name](const char* other) { return sqlite_mt::catalog::same_name(name, other); };
+  const auto is = [&name](const char* other) { return sqlite_mt::schemadef::same_name(name, other); };
   if (is("t")) return std::optional<BindTable>(t);
   if (is("u")) return std::optional<BindTable>(u);
   if (is("sqlite_master") || is("sqlite_schema")) return std::optional<BindTable>(schema);
@@ -117,7 +117,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     sqlite3_finalize(stmt);
     if (sqlite3_exec(db, "DROP TABLE x", nullptr, nullptr, nullptr) != SQLITE_OK) std::abort();
-    if (!sqlite_mt::catalog::table_schema(stored).ok()) fail("SQLite stored a table sqlite-mt cannot read", stored);
+    if (!sqlite_mt::schemadef::table_schema(stored).ok()) fail("SQLite stored a table sqlite-mt cannot read", stored);
     return 0;
   }
   std::string text;

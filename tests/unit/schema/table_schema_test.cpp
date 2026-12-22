@@ -7,7 +7,7 @@
 // AUTOINCREMENT) and with how its columns store and compare values
 // (affinity, collation).
 
-#include "catalog/table_schema.h"
+#include "schema/table_schema.h"
 
 #include <sqlite3.h>
 
@@ -18,7 +18,7 @@
 #include <vector>
 
 namespace sqlite_mt {
-namespace catalog {
+namespace schemadef {
 namespace {
 
 using sql::Affinity;
@@ -343,5 +343,5 @@ TEST(TableSchemaTest, SqlitesRulesHold) {
 }
 
 }  // namespace
-}  // namespace catalog
+}  // namespace schemadef
 }  // namespace sqlite_mt
