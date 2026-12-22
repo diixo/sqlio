@@ -34,6 +34,9 @@ class SqlGenerator {
   std::vector<std::string> schema();
   // One random statement.
   std::string statement();
+  // One random SELECT, INSERT, UPDATE or DELETE (the statements of a
+  // transaction in a SQL history, M4-12), in statement()'s proportions.
+  std::string dml();
 
  private:
   struct Table {

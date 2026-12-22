@@ -118,6 +118,7 @@ Status Session::commit() {
       s->abort();
     }
   }
+  record(*txn_);
   txn_.reset();
   return committed;
 }
@@ -127,7 +128,15 @@ void Session::rollback() {
     if (s->reading_ == txn_.get()) s->abort();
   }
   db_.manager().rollback(*txn_);
+  record(*txn_);
   txn_.reset();
+}
+
+void Session::record(const Transaction& txn) noexcept {
+  last_transaction_.snapshot = txn.snapshot();
+  last_transaction_.commit = txn.commit_timestamp();
+  last_transaction_.serialized = txn.serialization_timestamp();
+  last_transaction_.committed = txn.committed();  // a snapshot (and so serialized) can be 0
 }
 
 // sqlite3VdbeHalt: a statement's changes, 0 when it failed; the rowid of
@@ -381,10 +390,12 @@ Status Statement::run_autocommit() {
     Status status = run_in(*txn, &result);
     if (!status.ok()) {
       manager.rollback(*txn);
+      session_.record(*txn);
       return failed(status, &result);
     }
     status = manager.commit(*txn);
     if (txn->active()) manager.rollback(*txn);  // timed out waiting for the exclusive writer
+    session_.record(*txn);
     if (status.ok()) {
       if (dml) session_.count(result);  // the attempt that committed
       return status;
@@ -401,9 +412,11 @@ Status Statement::run_autocommit() {
         status = run_in(*exclusive.value(), &result);
         if (!status.ok()) {
           manager.rollback(*exclusive.value());
+          session_.record(*exclusive.value());
           return failed(status, &result);
         }
         status = manager.commit(*exclusive.value());
+        session_.record(*exclusive.value());
         if (status.ok()) manager.metrics().add(Counter::kAutocommitRetries);
         return status.ok() ? status : failed(status, &result);
       }
@@ -444,6 +457,7 @@ void Statement::end_rows() {
   reading_ = nullptr;
   if (!own_) return;
   (void)session_.db_.manager().commit(*own_);  // it read only: nothing to validate, nothing to take back
+  session_.record(*own_);
   own_.reset();
 }
 

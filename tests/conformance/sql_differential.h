@@ -51,6 +51,10 @@ struct SqlOutcome {
 // (each with its ';'); a text that does not parse runs to the next ';'.
 std::vector<std::string> split_statements(std::string_view script);
 
+// One statement on a SQLite connection or a sqlite-mt session.
+SqlOutcome run_on(sqlite3* db, const std::string& statement);
+SqlOutcome run_on(api::Session& session, const std::string& statement);
+
 // One in-memory database per engine.
 class SqlDifferential {
  public:
@@ -87,6 +91,12 @@ class SqlDifferential {
 };
 
 const char* verdict_name(SqlDifferential::Verdict verdict);
+
+// The comparison SqlDifferential::run makes, of outcomes obtained
+// elsewhere; total_changes() only if `total_changes` (it counts a whole
+// connection's changes).
+SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcome sqlite, SqlOutcome sqlite_mt,
+                                         bool total_changes);
 
 // The oracle's version ("3.55.0").
 const char* sqlite_version();

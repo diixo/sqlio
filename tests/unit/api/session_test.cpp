@@ -14,6 +14,7 @@
 #include "support/sqlite_oracle.h"
 #include "support/storage_test_util.h"
 #include "transaction/database.h"
+#include "vfs/memory_vfs.h"
 #include "vfs/os_vfs.h"
 
 #include <sqlite3.h>
@@ -802,6 +803,78 @@ TEST(SessionTest, TimeoutAndLimitsCanChange) {
   EXPECT_EQ(long_text.status().code(), StatusCode::kLimitExceeded);
   EXPECT_EQ(long_text.status().detail(), StatusDetail::kTooBig);
   EXPECT_TRUE(session.prepare("SELECT 1").ok());
+}
+
+// Where each way of ending a transaction leaves last_transaction(), which
+// the SQL histories use to replay in commit order (M4-12).
+TEST(SessionTest, TheLastTransactionIsRecordedHoweverItEnds) {
+  MemoryVfs vfs;
+  StorageOptions create;
+  create.create = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, "record.db", create)).value();
+  Session a(*db);
+  Session b(*db);
+  const auto run = [](Session& session, const char* sql) {
+    Result<std::unique_ptr<Statement>> st = session.prepare(sql);
+    if (!st.ok()) return st.status();
+    for (;;) {
+      const Result<bool> row = st.value()->step();
+      if (!row.ok()) return row.status();
+      if (!row.value()) return Status::Ok();
+    }
+  };
+  // An autocommit SELECT on a new database: read-only at snapshot 0, committed.
+  ASSERT_TRUE(run(a, "SELECT 1").ok());
+  EXPECT_TRUE(a.last_transaction().committed);
+  EXPECT_EQ(a.last_transaction().snapshot, kNoTimestamp);
+  EXPECT_EQ(a.last_transaction().commit, kNoTimestamp);
+  // Autocommit DDL and DML: read-write commits, one after the other.
+  ASSERT_TRUE(run(a, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)").ok());
+  const Timestamp created = a.last_transaction().commit;
+  EXPECT_NE(created, kNoTimestamp);
+  ASSERT_TRUE(run(a, "INSERT INTO t VALUES (1, 'a')").ok());
+  EXPECT_EQ(a.last_transaction().snapshot, created);
+  EXPECT_EQ(a.last_transaction().commit, created + 1);
+  EXPECT_EQ(a.last_transaction().serialized, created + 1);
+  // An explicit read-write transaction.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "UPDATE t SET v = 'b' WHERE id = 1").ok());
+  ASSERT_TRUE(run(a, "COMMIT").ok());
+  EXPECT_TRUE(a.last_transaction().committed);
+  EXPECT_EQ(a.last_transaction().commit, created + 2);
+  // An explicit read-only one: serialized at its snapshot.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "SELECT * FROM t").ok());
+  ASSERT_TRUE(run(a, "COMMIT").ok());
+  EXPECT_TRUE(a.last_transaction().committed);
+  EXPECT_EQ(a.last_transaction().commit, kNoTimestamp);
+  EXPECT_EQ(a.last_transaction().serialized, created + 2);
+  // ROLLBACK.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "UPDATE t SET v = 'c' WHERE id = 1").ok());
+  ASSERT_TRUE(run(a, "ROLLBACK").ok());
+  EXPECT_FALSE(a.last_transaction().committed);
+  EXPECT_EQ(a.last_transaction().snapshot, created + 2);
+  EXPECT_EQ(a.last_transaction().commit, kNoTimestamp);
+  // A COMMIT that fails: another session changed the row first.
+  ASSERT_TRUE(run(b, "BEGIN").ok());
+  ASSERT_TRUE(run(b, "UPDATE t SET v = 'd' WHERE id = 1").ok());
+  ASSERT_TRUE(run(a, "UPDATE t SET v = 'e' WHERE id = 1").ok());
+  EXPECT_EQ(a.last_transaction().commit, created + 3);
+  EXPECT_EQ(run(b, "COMMIT").code(), StatusCode::kConflict);
+  EXPECT_FALSE(b.last_transaction().committed);
+  EXPECT_EQ(b.last_transaction().snapshot, created + 2);
+  EXPECT_EQ(b.last_transaction().commit, kNoTimestamp);
+  // An autocommit statement that fails at run time is not committed.
+  EXPECT_EQ(run(a, "INSERT INTO t VALUES (1, 'dup')").code(), StatusCode::kConstraint);
+  EXPECT_FALSE(a.last_transaction().committed);
+  EXPECT_EQ(a.last_transaction().snapshot, created + 3);
+  // BEGIN IMMEDIATE: an exclusive transaction.
+  ASSERT_TRUE(run(a, "BEGIN IMMEDIATE").ok());
+  ASSERT_TRUE(run(a, "INSERT INTO t VALUES (2, 'f')").ok());
+  ASSERT_TRUE(run(a, "COMMIT").ok());
+  EXPECT_TRUE(a.last_transaction().committed);
+  EXPECT_EQ(a.last_transaction().commit, created + 4);
 }
 
 }  // namespace

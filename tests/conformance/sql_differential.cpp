@@ -105,7 +105,12 @@ SqlDifferential::~SqlDifferential() {
   sqlite3_close(sqlite_);
 }
 
-SqlOutcome SqlDifferential::run_sqlite(const std::string& statement) {
+SqlOutcome SqlDifferential::run_sqlite(const std::string& statement) { return run_on(sqlite_, statement); }
+
+SqlOutcome SqlDifferential::run_sqlite_mt(const std::string& statement) { return run_on(*session_, statement); }
+
+SqlOutcome run_on(sqlite3* db, const std::string& statement) {
+  sqlite3* const sqlite_ = db;
   SqlOutcome o;
   sqlite3_stmt* stmt = nullptr;
   int rc = sqlite3_prepare_v2(sqlite_, statement.c_str(), static_cast<int>(statement.size()), &stmt, nullptr);
@@ -129,7 +134,8 @@ SqlOutcome SqlDifferential::run_sqlite(const std::string& statement) {
   return o;
 }
 
-SqlOutcome SqlDifferential::run_sqlite_mt(const std::string& statement) {
+SqlOutcome run_on(api::Session& session, const std::string& statement) {
+  api::Session* const session_ = &session;
   SqlOutcome o;
   const auto fail = [&o](const Status& s) {
     o.code = capi::extended_code(s) & 0xff;
@@ -161,9 +167,17 @@ SqlOutcome SqlDifferential::run_sqlite_mt(const std::string& statement) {
 }
 
 SqlDifferential::Result SqlDifferential::run(const std::string& statement) {
-  Result r;
-  r.sqlite = run_sqlite(statement);
-  r.sqlite_mt = run_sqlite_mt(statement);
+  SqlOutcome sqlite = run_sqlite(statement);
+  SqlOutcome sqlite_mt = run_sqlite_mt(statement);
+  return compare_outcomes(statement, std::move(sqlite), std::move(sqlite_mt), true);
+}
+
+SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcome sqlite, SqlOutcome sqlite_mt,
+                                         bool total_changes) {
+  using Verdict = SqlDifferential::Verdict;
+  SqlDifferential::Result r;
+  r.sqlite = std::move(sqlite);
+  r.sqlite_mt = std::move(sqlite_mt);
   const SqlOutcome& t = r.sqlite;
   const SqlOutcome& o = r.sqlite_mt;
   const auto differ = [&r](std::string what) {
@@ -181,7 +195,7 @@ SqlDifferential::Result SqlDifferential::run(const std::string& statement) {
                   std::to_string(t.code) + " (" + t.message + ")");
   }
   if (o.autocommit != t.autocommit) return differ("autocommit differs");
-  if (o.total_changes != t.total_changes) {
+  if (total_changes && o.total_changes != t.total_changes) {
     return differ("total_changes " + std::to_string(o.total_changes) + " where SQLite gives " +
                   std::to_string(t.total_changes));
   }

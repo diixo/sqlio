@@ -49,6 +49,9 @@ jobs:
           # (all of it: it takes seconds) and the failure sweeps.
           - { name: "Conformance (Windows MSVC)", os: windows-2022, preset: msvc-conformance }
           - { name: "Conformance (Linux ASan+UBSan)", os: ubuntu-24.04, preset: asan-conformance, sanitizer: true }
+          # SQL histories from many connections under ThreadSanitizer (ADR-0009
+          # layer 4, M4-12): only the conformance tests labelled "concurrency".
+          - { name: "Conformance (Linux TSan)", os: ubuntu-24.04, preset: tsan-conformance, sanitizer: true }
     env:
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1

@@ -32,6 +32,24 @@ add_executable(sqlite_mt_conformance_tests
 add_executable(sqlite_mt_failure_sweep_tests
   failure_sweep_test.cpp)
 
+# SQL histories from many connections (ADR-0009 layer 4, M4-12), in a
+# binary of their own, labelled "conformance-concurrency": CTest's -L is a
+# regular expression, so the conformance presets (label "conformance") run
+# them, and the tsan-conformance preset (label "concurrency") runs only
+# them, under ThreadSanitizer. (A list of two labels would not survive
+# gtest_discover_tests' PROPERTIES.)
+add_executable(sqlite_mt_concurrency_tests
+  sql_history.cpp
+  sql_history_test.cpp
+  sql_differential.cpp
+  sql_generator.cpp)
+target_link_libraries(sqlite_mt_concurrency_tests PRIVATE sqlite_mt::sqlite_mt GTest::gtest_main sqlite3_oracle)
+target_include_directories(sqlite_mt_concurrency_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+sqlite_mt_configure_target(sqlite_mt_concurrency_tests)
+gtest_discover_tests(sqlite_mt_concurrency_tests
+  DISCOVERY_TIMEOUT 60
+  PROPERTIES TIMEOUT 900 LABELS conformance-concurrency)
+
 # The SQL differential tool (M4-11a): a workload on both engines.
 add_executable(sqlite_mt_sqldiff
   sqldiff_main.cpp

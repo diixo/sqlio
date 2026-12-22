@@ -129,6 +129,14 @@
       "cacheVariables": {
         "SQLITE_MT_CONFORMANCE": "ON"
       }
+    },
+    {
+      "name": "tsan-conformance",
+      "displayName": "Clang ThreadSanitizer, with the conformance toolset's concurrency tests (ADR-0009 layer 4)",
+      "inherits": "tsan",
+      "cacheVariables": {
+        "SQLITE_MT_CONFORMANCE": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -175,6 +183,13 @@
     {
       "name": "asan-conformance",
       "configurePreset": "asan-conformance"
+    },
+    {
+      "name": "tsan-conformance",
+      "configurePreset": "tsan-conformance",
+      "targets": [
+        "sqlite_mt_concurrency_tests"
+      ]
     }
   ],
   "testPresets": [
@@ -275,6 +290,21 @@
       "filter": {
         "include": {
           "label": "conformance"
+        }
+      }
+    },
+    {
+      "name": "tsan-conformance",
+      "configurePreset": "tsan-conformance",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "concurrency"
         }
       }
     }

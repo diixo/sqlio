@@ -356,6 +356,14 @@ std::string SqlGenerator::ddl() {
   return "DROP TABLE " + t.name + ";" + create(t);
 }
 
+std::string SqlGenerator::dml() {
+  const unsigned roll = below(88);
+  if (roll < 30) return insert();
+  if (roll < 42) return update();
+  if (roll < 50) return remove();
+  return select();
+}
+
 std::string SqlGenerator::statement() {
   const unsigned roll = below(100);
   if (roll < 30) return insert();

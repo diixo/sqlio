@@ -60,6 +60,7 @@ class Transaction {
 
   Timestamp snapshot() const noexcept { return snapshot_.timestamp(); }
   bool active() const noexcept { return state_ == State::kActive; }
+  bool committed() const noexcept { return state_ == State::kCommitted; }
   // Begun with TransactionManager::begin_exclusive (ADR-0008).
   bool exclusive() const noexcept { return exclusive_; }
   // The snapshot was expired by a long-reader limit (ADR-0001): reads fail

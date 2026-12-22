@@ -85,6 +85,19 @@ enum class TxnState : std::uint8_t { kNone, kRead, kWrite };
 
 class Statement;
 
+// Where the last transaction a session ended sits in the engine's serial
+// order (ADR-0001), for checking SQL histories against SQLite (ADR-0009
+// layer 4, M4-12): its snapshot; for a committed one its commit timestamp
+// (read-write) and the commit it is serialized after (Transaction's
+// serialization_timestamp). An autocommit statement's transaction counts:
+// the attempt that ended it.
+struct TransactionRecord {
+  Timestamp snapshot = kNoTimestamp;
+  Timestamp commit = kNoTimestamp;      // kNoTimestamp: read-only or not committed
+  Timestamp serialized = kNoTimestamp;  // meaningful only if committed (0 is an empty database's snapshot)
+  bool committed = false;
+};
+
 class Session {
  public:
   explicit Session(Database& db, SessionOptions options = SessionOptions());
@@ -98,6 +111,7 @@ class Session {
 
   bool autocommit() const noexcept { return txn_ == nullptr; }
   TxnState txn_state() const;
+  const TransactionRecord& last_transaction() const noexcept { return last_transaction_; }
   std::int64_t changes() const noexcept { return changes_; }
   std::int64_t total_changes() const noexcept { return total_changes_; }
   std::int64_t last_insert_rowid() const noexcept { return last_insert_rowid_; }
@@ -122,6 +136,7 @@ class Session {
   Status commit();
   void rollback();
   void count(const exec::WriteResult& result);
+  void record(const Transaction& txn) noexcept;
 
   Database& db_;
   SessionOptions options_;
@@ -131,6 +146,7 @@ class Session {
   std::int64_t changes_ = 0;
   std::int64_t total_changes_ = 0;
   std::int64_t last_insert_rowid_ = 0;
+  TransactionRecord last_transaction_;
 };
 
 class Statement {
