@@ -31,6 +31,80 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s tests -p "test_*.py" -v
 
+  python:
+    # The Python package sqlio (roadmap M5-1): built from this checkout by
+    # scikit-build-core through pip, its tests run on each supported Python,
+    # and its wheel checked to carry the one tag for all of them (cp311-abi3).
+    name: Python ${{ matrix.python }} (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: Linux, os: ubuntu-24.04, python: "3.11" }
+          - { platform: Linux, os: ubuntu-24.04, python: "3.12" }
+          - { platform: Linux, os: ubuntu-24.04, python: "3.13" }
+          - { platform: Linux, os: ubuntu-24.04, python: "3.14" }
+          - { platform: Windows, os: windows-2022, python: "3.11" }
+          - { platform: Windows, os: windows-2022, python: "3.14" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the package and run its tests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[test]"
+          python -m pytest -v
+      - name: Build the wheel and check its tag
+        run: |
+          python -m pip wheel --no-deps --wheel-dir dist .
+          python - <<'PY'
+          import pathlib, sys
+          wheels = sorted(pathlib.Path("dist").glob("sqlio-*.whl"))
+          print(*wheels, sep="\n")
+          sys.exit(0 if len(wheels) == 1 and "-cp311-abi3-" in wheels[0].name else "expected one cp311-abi3 wheel")
+          PY
+
+  python-abi3:
+    # One wheel for every supported Python (ADR-0004): a wheel built on the
+    # oldest (3.11) installs into the newest and passes the tests there.
+    name: Python abi3 wheel 3.11 to 3.14 (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: Linux, os: ubuntu-24.04 }
+          - { platform: Windows, os: windows-2022 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: py314
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: py311
+        with:
+          python-version: "3.11"
+      - name: Build on 3.11, test on 3.14
+        run: |
+          "${{ steps.py311.outputs.python-path }}" -m pip wheel --no-deps --wheel-dir dist .
+          "${{ steps.py314.outputs.python-path }}" -m venv v314
+          if [ -x v314/bin/python ]; then py=v314/bin/python; else py=v314/Scripts/python.exe; fi
+          "$py" -m pip install dist/sqlio-*-cp311-abi3-*.whl pytest
+          "$py" -c "import sys; assert sys.version_info[:2] == (3, 14), sys.version"
+          "$py" -m pytest -v
+
   build-test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}

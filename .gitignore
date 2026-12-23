@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+/dist/
+/wheelhouse/
+*.egg-info/
 
 # Local environment and credentials
 .env

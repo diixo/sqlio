@@ -23,6 +23,7 @@ option(SQLIO_TEST_POINTS "Compile test sync points into the engine" ${SQLIO_BUIL
 # sqlio_bench (M4.5-1); without the tests (and so without test points,
 # the *-bench presets) for the published numbers (M4.5-15).
 option(SQLIO_BUILD_BENCH "Build the benchmark sqlio_bench (fetches the SQLite oracle)" ${SQLIO_BUILD_TESTS})
+option(SQLIO_BUILD_PYTHON "Build the Python package's native module (M5; pyproject.toml sets it)" OFF)
 option(SQLIO_CONFORMANCE "Build the conformance toolset (ADR-0009): fetches SQLite's source tree" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -54,6 +55,10 @@ if(SQLIO_BUILD_TESTS)
   if(SQLIO_CONFORMANCE)
     add_subdirectory(tests/conformance)
   endif()
+endif()
+
+if(SQLIO_BUILD_PYTHON)
+  add_subdirectory(python)  # sqlio._sqlio (M5-1), built by scikit-build-core
 endif()
 
 if(SQLIO_BUILD_BENCH)
