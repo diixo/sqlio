@@ -1,6 +1,6 @@
 
 <p align="center">
-  <img src="docs/assets/sqlio-logo.svg" alt="sqlio logo" width="480">
+  <img src="docs/assets/sqlio-logo.svg" alt="sqlio logo" width="360">
 </p>
 
 # sqlio
