@@ -737,6 +737,45 @@ TEST(SessionTest, AReadOnlyDatabaseRefusesWritesAsReadOnly) {
   EXPECT_TRUE(session.autocommit());
 }
 
+// Rows stored before SQLite's ALTER TABLE ... ADD COLUMN have shorter
+// records: the added columns read as NULL, whichever columns a statement
+// reads (M4.5-6 decodes only those, into a reused row).
+TEST(SessionTest, ShortRecordsReadTheAddedColumnsAsNull) {
+  TempDir dir;
+  const std::string path = dir.file("short.db");
+  {
+    test_support::OracleDb oracle(path);
+    oracle.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT); INSERT INTO t VALUES (1, 'one'), (2, 'two');"
+                "ALTER TABLE t ADD COLUMN b; ALTER TABLE t ADD COLUMN c; INSERT INTO t VALUES (3, 'three', 'B', 'C');");
+  }
+  OsVfs vfs;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, path, StorageOptions())).value();
+  Session session(*db);
+  const auto rows = [&](const char* sql) {
+    std::vector<std::string> out;
+    auto st = std::move(session.prepare(sql)).value();
+    for (;;) {
+      const Result<bool> stepped = st->step();
+      EXPECT_TRUE(stepped.ok()) << sql;
+      if (!stepped.ok() || !stepped.value()) return out;
+      std::string row;
+      for (int i = 0; i < st->column_count(); ++i) {
+        const Value v = st->column(i);
+        row += (i > 0 ? "|" : "") + (v.type == Value::Type::kNull ? std::string("NULL")
+                                     : v.type == Value::Type::kInteger ? std::to_string(v.integer)
+                                                                        : v.bytes);
+      }
+      out.push_back(row);
+    }
+  };
+  using Rows = std::vector<std::string>;
+  EXPECT_EQ(rows("SELECT * FROM t"), (Rows{"1|one|NULL|NULL", "2|two|NULL|NULL", "3|three|B|C"}));
+  EXPECT_EQ(rows("SELECT c FROM t"), (Rows{"NULL", "NULL", "C"}));
+  EXPECT_EQ(rows("SELECT id FROM t WHERE b IS NULL"), (Rows{"1", "2"}));
+  EXPECT_EQ(rows("SELECT c, id FROM t ORDER BY id DESC"), (Rows{"C|3", "NULL|2", "NULL|1"}));
+  EXPECT_EQ(rows("SELECT id, c FROM t ORDER BY a"), (Rows{"1|NULL", "3|C", "2|NULL"}));
+}
+
 // sqlite_sequence is not read in M4 (spec §2.4): UNSUPPORTED also in the
 // transaction that brought it, never a false SNAPSHOT_TOO_OLD.
 TEST(SessionTest, SqliteSequenceIsUnsupportedAlsoInItsTransaction) {
@@ -918,6 +957,10 @@ TEST(SessionTest, BufferedRowsAndBoundValuesAreLimited) {
   EXPECT_TRUE(limited("SELECT * FROM t ORDER BY id DESC")) << "a backwards read";
   EXPECT_TRUE(limited("SELECT * FROM t ORDER BY id DESC LIMIT 3")) << "reads the range first";
   EXPECT_TRUE(run(s, "SELECT * FROM t WHERE id > 90 ORDER BY id DESC").ok()) << "a short range";
+  // A backwards read holds only the columns the statement reads (M4.5-6):
+  // 20 rows of t are 1,040 bytes, their ids alone (v left NULL) 640.
+  EXPECT_TRUE(limited("SELECT * FROM t WHERE id > 80 ORDER BY id DESC")) << "every column";
+  EXPECT_TRUE(run(s, "SELECT id FROM t WHERE id > 80 ORDER BY id DESC").ok()) << "the ids only";
   EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY id").ok()) << "nothing buffered";
   EXPECT_TRUE(limited("DELETE FROM t")) << "100 rowids";
   EXPECT_TRUE(run(s, "UPDATE t SET v = v WHERE id > 20").ok()) << "80 rowids of 8 bytes";

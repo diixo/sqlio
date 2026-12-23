@@ -82,15 +82,15 @@ Result<std::string> read_payload(Pager& pager, const Cell& cell,
 // rowid order (strictly increasing, and within the range the interior keys
 // give each subtree, else CORRUPT; a non-root page without cells is
 // CORRUPT, as in SQLite). Stops at the first non-OK status from `visit` and returns
-// it.
+// it. `visit` may move the payload away.
 Status scan_table(Pager& pager, PageNumber root,
-                  const std::function<Status(std::int64_t rowid, const std::string& payload)>& visit);
+                  const std::function<Status(std::int64_t rowid, std::string& payload)>& visit);
 
 // scan_table for the rows with rowid >= `first_rowid` only (subtrees below
 // it are not read). `visit` may set *stop (when `stop` is given) to end the
 // scan after the current row.
 Status scan_table_from(Pager& pager, PageNumber root, std::int64_t first_rowid,
-                       const std::function<Status(std::int64_t rowid, const std::string& payload)>& visit,
+                       const std::function<Status(std::int64_t rowid, std::string& payload)>& visit,
                        const bool* stop = nullptr);
 
 // The payload of the row with `rowid`, or nullopt if there is none.

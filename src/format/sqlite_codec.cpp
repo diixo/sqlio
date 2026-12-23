@@ -166,59 +166,76 @@ std::string encode_record(const std::vector<Value>& values, std::uint32_t schema
 }
 
 Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t size) {
+  std::vector<Value> values;
+  const Status decoded = decode_record_into(data, size, &values);
+  if (!decoded.ok()) return decoded;
+  return values;
+}
+
+Status decode_record_into(const std::uint8_t* data, std::size_t size, std::vector<Value>* values,
+                          const std::vector<bool>* wanted) {
+  values->clear();
   // An empty payload, or a header size of 0, is a record without columns:
   // SQLite never writes one but reads it so ("for historical reasons",
   // OP_Column), every column taking its default.
-  if (size == 0) return std::vector<Value>();
+  if (size == 0) return Status::Ok();
   const Result<Varint> header = get_varint(data, size);
   if (!header.ok()) return header.status();
   const std::uint64_t header_size = header.value().value;
-  if (header_size == 0) return std::vector<Value>();
+  if (header_size == 0) return Status::Ok();
   if (header_size < header.value().size || header_size > size) return kBadHeaderSize;
   if (header_size > kMaxRecordHeader) return kBadHeaderSize;
 
-  std::vector<std::uint64_t> types;
+  // The serial types are checked first, all of them, so that a damaged
+  // header is reported as such whatever the values; then read again beside
+  // the values (no copy of them is kept).
+  std::size_t columns = 0;
   std::size_t at = header.value().size;
   while (at < header_size) {
     const Result<Varint> type = get_varint(data + at, static_cast<std::size_t>(header_size) - at);
     if (!type.ok()) return kHeaderOverrun;
-    types.push_back(type.value().value);
+    ++columns;
     at += type.value().size;
   }
 
-  std::vector<Value> values;
-  values.reserve(types.size());
+  values->reserve(columns);
+  std::size_t type_at = header.value().size;
   at = static_cast<std::size_t>(header_size);
-  for (const std::uint64_t type : types) {
+  for (std::size_t column = 0; column < columns; ++column) {
+    const Varint type_varint = get_varint(data + type_at, static_cast<std::size_t>(header_size) - type_at).value();
+    type_at += type_varint.size;
+    const std::uint64_t type = type_varint.value;
     const Result<std::size_t> length = serial_type_size(type, size - at);
     if (!length.ok()) return length.status();
     const std::uint8_t* p = data + at;
     const std::size_t n = length.value();
     if (n > size - at) return kValueTooLong;
-    Value value;
+    at += n;
+    if (wanted != nullptr && (column >= wanted->size() || !(*wanted)[column])) {
+      values->push_back(Value::null());  // not read by the statement
+      continue;
+    }
     if (type == 0 || type == 10 || type == 11) {
-      value = Value::null();
+      values->push_back(Value::null());
     } else if (type <= 6) {
-      value = Value::of_integer(sign_extend(get_be(p, n), n));
+      values->push_back(Value::of_integer(sign_extend(get_be(p, n), n)));
     } else if (type == 7) {
       double real;
       const std::uint64_t bits = get_be(p, 8);
       std::memcpy(&real, &bits, sizeof real);
       // SQLite reads NaN bits as NULL, so must we (a file written by another
       // tool, or a damaged one, can hold them).
-      value = std::isnan(real) ? Value::null() : Value::of_real(real);
+      values->push_back(std::isnan(real) ? Value::null() : Value::of_real(real));
     } else if (type == 8 || type == 9) {
-      value = Value::of_integer(type == 8 ? 0 : 1);
+      values->push_back(Value::of_integer(type == 8 ? 0 : 1));
     } else if (type % 2 == 1) {
-      value = Value::of_text(std::string(reinterpret_cast<const char*>(p), n));
+      values->push_back(Value::of_text(std::string(reinterpret_cast<const char*>(p), n)));
     } else {
-      value = Value::of_blob(std::string(reinterpret_cast<const char*>(p), n));
+      values->push_back(Value::of_blob(std::string(reinterpret_cast<const char*>(p), n)));
     }
-    values.push_back(std::move(value));
-    at += n;
   }
   if (at != size) return kBodySizeMismatch;
-  return values;
+  return Status::Ok();
 }
 
 std::string utf16_to_utf8(std::string_view utf16, bool big_endian) {

@@ -93,6 +93,13 @@ constexpr std::uint64_t kMaxRecordHeader = 98307;
 // `size`.
 Result<std::vector<Value>> decode_record(const std::uint8_t* data, std::size_t size);
 
+// decode_record into `*values` (its memory reused). Every check runs, but a
+// column `wanted` marks false (a column at or past wanted->size() counts as
+// unwanted) is stored as NULL without its value being built (M4.5-6); with
+// no `wanted`, every column is built. On failure `*values` is unspecified.
+Status decode_record_into(const std::uint8_t* data, std::size_t size, std::vector<Value>* values,
+                          const std::vector<bool>* wanted = nullptr);
+
 // Text of a UTF-16 database (header byte 56 = 2 little-endian, 3 big-endian)
 // as UTF-8, converted exactly as SQLite's default build converts it
 // (sqlite3VdbeMemTranslate): an odd last byte is dropped, a surrogate code

@@ -239,7 +239,7 @@ namespace {
 // (lower, upper] where `lower` is exclusive (none for the leftmost).
 struct TableScan {
   Pager& pager;
-  const std::function<Status(std::int64_t, const std::string&)>& visit;
+  const std::function<Status(std::int64_t, std::string&)>& visit;
   Visited visited_pages;
   std::uint64_t overflow_budget;
   std::optional<std::int64_t> last;  // last rowid visited
@@ -271,7 +271,7 @@ struct TableScan {
         }
         last = rowid;
         if (from.has_value() && rowid < *from) continue;
-        const Result<std::string> payload = read_payload(pager, cell.value(), &overflow_budget);
+        Result<std::string> payload = read_payload(pager, cell.value(), &overflow_budget);
         if (!payload.ok()) return payload.status();
         const Status visited = visit(rowid, payload.value());
         if (!visited.ok()) return visited;
@@ -333,13 +333,13 @@ struct IndexScan {
 }  // namespace
 
 Status scan_table(Pager& pager, PageNumber root,
-                  const std::function<Status(std::int64_t, const std::string&)>& visit) {
+                  const std::function<Status(std::int64_t, std::string&)>& visit) {
   TableScan scan{pager, visit, Visited(pager.page_count()), pager.page_count(), std::nullopt, std::nullopt, nullptr};
   return scan.walk(root, 0, std::nullopt, std::nullopt);
 }
 
 Status scan_table_from(Pager& pager, PageNumber root, std::int64_t first_rowid,
-                       const std::function<Status(std::int64_t, const std::string&)>& visit, const bool* stop) {
+                       const std::function<Status(std::int64_t, std::string&)>& visit, const bool* stop) {
   TableScan scan{pager, visit, Visited(pager.page_count()), pager.page_count(), std::nullopt, first_rowid, stop};
   return scan.walk(root, 0, std::nullopt, std::nullopt);
 }

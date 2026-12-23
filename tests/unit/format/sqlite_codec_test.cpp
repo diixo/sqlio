@@ -290,6 +290,41 @@ TEST(SqliteRecordTest, MalformedRecordsAreCorrupt) {
   EXPECT_FALSE(corrupt({0x02, 0x01, 0x05}));          // the integer 5
 }
 
+// decode_record_into builds only the columns asked for (M4.5-6): the
+// others read as NULL, but every check still covers them, so a damaged
+// record fails the same way whichever columns a statement reads.
+TEST(SqliteRecordTest, OnlyTheWantedColumnsAreBuilt) {
+  const std::string encoded = sqlite_format::encode_record(
+      {Value::of_integer(7), Value::of_text("text"), Value::of_real(2.5), Value::of_blob("ab")});
+  const Bytes record(encoded.begin(), encoded.end());
+  std::vector<Value> values = {Value::of_text("left over")};
+  const std::vector<bool> wanted = {false, true, false};  // the 4th column: past the mask, not wanted
+  ASSERT_TRUE(decode_record_into(record.data(), record.size(), &values, &wanted).ok());
+  ASSERT_EQ(values.size(), 4u);
+  EXPECT_EQ(values[0].type, Value::Type::kNull);
+  EXPECT_EQ(values[1].type, Value::Type::kText);
+  EXPECT_EQ(values[1].bytes, "text");
+  EXPECT_EQ(values[2].type, Value::Type::kNull);
+  EXPECT_EQ(values[3].type, Value::Type::kNull);
+  ASSERT_TRUE(decode_record_into(record.data(), record.size(), &values).ok());  // all
+  EXPECT_EQ(values, decode_record(record.data(), record.size()).value());
+
+  const std::vector<bool> first = {true};
+  const auto status = [&](const Bytes& bytes) {
+    std::vector<Value> out;
+    return decode_record_into(bytes.data(), bytes.size(), &out, &first);
+  };
+  const auto whole = [](const Bytes& bytes) { return decode_record(bytes.data(), bytes.size()).status(); };
+  for (const Bytes& damaged : std::vector<Bytes>{
+           {0x03, 0x01, 0x13, 0x05, 'a', 'b'},        // the unwanted 3-byte text has 2 bytes
+           {0x03, 0x01, 0x01, 0x05, 0x06, 0x07},      // a byte after the last, unwanted, value
+           {0x04, 0x01, 0x01, 0x81, 0x05, 0x06},      // an unwanted type runs past the header
+       }) {
+    EXPECT_EQ(status(damaged).code(), StatusCode::kCorrupt);
+    EXPECT_STREQ(status(damaged).message(), whole(damaged).message());
+  }
+}
+
 // --- Against SQLite ----------------------------------------------------------------
 
 // The payloads of the cells of one table leaf page of a database file.

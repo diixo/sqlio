@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <string_view>
 
 namespace sqlite_mt {
 namespace {
@@ -119,9 +120,22 @@ Result<std::optional<std::string>> BtreeTableBase::get(std::string_view key) {
   return btree::find_row(pager_, root_, rowid.value());
 }
 
+namespace {
+
+// encode_rowid(rowid) < end, without building the key (M4.5-6: once a row).
+bool below_end(std::int64_t rowid, const std::string& end) {
+  const std::uint64_t u = static_cast<std::uint64_t>(rowid) ^ (std::uint64_t{1} << 63);
+  char key[8];
+  for (int i = 0; i < 8; ++i) key[i] = static_cast<char>((u >> (8 * (7 - i))) & 0xFF);
+  return std::string_view(key, 8) < std::string_view(end);
+}
+
+}  // namespace
+
 Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t max_rows) {
   Rows result;
   if (root_ == 0) return result;  // created, not committed yet
+  result.rows.reserve(std::min<std::size_t>(max_rows, 1024));
   // Range bounds are any byte strings (a scan resumes "after a key" with an
   // end of key + '\0'); the keys are 8-byte encoded row ids, compared as
   // bytes. The first row id to read is the smallest key the start admits.
@@ -146,9 +160,9 @@ Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t 
   bool stop = false;
   const Status scanned = btree::scan_table_from(
       pager_, root_, first,
-      [&](std::int64_t rowid, const std::string& payload) {
+      [&](std::int64_t rowid, std::string& payload) {
         SQLITE_MT_TEST_POINT("storage.durable_table.scan.row");
-        if (range.end.has_value() && !(encode_rowid(rowid) < *range.end)) {
+        if (range.end.has_value() && !below_end(rowid, *range.end)) {
           stop = true;
           return Status::Ok();
         }
@@ -157,7 +171,7 @@ Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t 
           stop = true;
           return Status::Ok();
         }
-        result.rows.emplace_back(encode_rowid(rowid), payload);
+        result.rows.emplace_back(encode_rowid(rowid), std::move(payload));  // the scan's own copy
         return Status::Ok();
       },
       &stop);

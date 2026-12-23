@@ -1,5 +1,6 @@
 #include "storage/versioned_table.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "core/check.h"
@@ -158,12 +159,13 @@ VersionedTable::ScanBatch VersionedTable::scan_with_base(
   // batch ends at its last key, so no chain key beyond it is skipped.
   ScanBatch batch;
   const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
-  const Result<TableBase::Rows> base = base_->scan(range, visit_limit);
+  Result<TableBase::Rows> base = base_->scan(range, visit_limit);
   if (!base.ok()) {
     batch.error = base.status();
     return batch;
   }
-  const auto& base_rows = base.value().rows;
+  auto& base_rows = base.value().rows;  // this batch's own: its values are moved out
+  batch.rows.reserve(std::min(max_rows, base_rows.size()));
   const std::optional<std::string> bound =
       base.value().more && !base_rows.empty() ? std::optional<std::string>(base_rows.back().first) : std::nullopt;
   std::size_t j = 0;
@@ -183,7 +185,7 @@ VersionedTable::ScanBatch VersionedTable::scan_with_base(
       const Version* version = visible(it->second, snapshot);
       if (version != nullptr && version->value.has_value()) row = Row{key, *version->value, version->cts};
     } else {
-      row = Row{key, base_rows[j].second, kNoTimestamp};
+      row = Row{key, std::move(base_rows[j].second), kNoTimestamp};
     }
     if (row.has_value() && batch.rows.size() == max_rows) {  // a further visible row exists
       batch.more = true;

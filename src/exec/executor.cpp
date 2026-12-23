@@ -67,29 +67,49 @@ Result<TableRows> open_rows(const Context& c, const sql::BindTable& table) {
 
 // A stored row as the statement sees it: columns past the record's end are
 // NULL, the INTEGER PRIMARY KEY is the rowid, a REAL column's integers
-// read as REAL (OP_RealAffinity).
-Status decode_row(const sql::BindTable& table, std::int64_t rowid, const std::string& record, Row* row) {
-  Result<std::vector<Value>> values =
-      sqlite_format::decode_record(reinterpret_cast<const std::uint8_t*>(record.data()), record.size());
-  if (!values.ok()) return values.status();
+// read as REAL (OP_RealAffinity). The record is decoded into the row's own
+// vector (its memory reused from row to row); a column `wanted` marks false
+// is left NULL without being built (M4.5-6), every check still made.
+Status decode_row(const sql::BindTable& table, std::int64_t rowid, const std::string& record, Row* row,
+                  const std::vector<bool>* wanted = nullptr) {
+  std::vector<Value>& columns = row->columns;
+  const Status decoded = sqlite_format::decode_record_into(reinterpret_cast<const std::uint8_t*>(record.data()),
+                                                           record.size(), &columns, wanted);
+  if (!decoded.ok()) return decoded;
   row->rowid = rowid;
-  row->columns.assign(table.columns.size(), Value::null());
+  for (std::size_t j = columns.size(); j < table.columns.size(); ++j) {
+    if (static_cast<std::int32_t>(j) != table.rowid_alias && table.columns[j].has_default) {
+      return kDefaultColumn;  // added by ALTER TABLE ... DEFAULT
+    }
+  }
+  columns.resize(table.columns.size(), Value::null());
   for (std::size_t j = 0; j < table.columns.size(); ++j) {
     if (static_cast<std::int32_t>(j) == table.rowid_alias) {
-      row->columns[j] = Value::of_integer(rowid);
-      continue;
+      columns[j] = Value::of_integer(rowid);
+    } else if (table.columns[j].affinity == sql::Affinity::kReal && columns[j].type == Value::Type::kInteger) {
+      columns[j] = Value::of_real(static_cast<double>(columns[j].integer));
     }
-    if (j >= values.value().size()) {
-      if (table.columns[j].has_default) return kDefaultColumn;  // added by ALTER TABLE ... DEFAULT
-      continue;
-    }
-    Value v = std::move(values.value()[j]);
-    if (table.columns[j].affinity == sql::Affinity::kReal && v.type == Value::Type::kInteger) {
-      v = Value::of_real(static_cast<double>(v.integer));
-    }
-    row->columns[j] = std::move(v);
   }
   return Status::Ok();
+}
+
+// The columns of a table with `count` columns that the statement's
+// expressions read, and those a `*` gave (M4.5-6). More than needed is
+// harmless: an expression of another clause, or of a SELECT's other table.
+std::vector<bool> used_columns(const sql::BoundStatement& bound, std::size_t count) {
+  std::vector<bool> used(count, false);
+  const auto mark = [&](std::int32_t column) {
+    if (column >= 0 && static_cast<std::size_t>(column) < count) used[static_cast<std::size_t>(column)] = true;
+  };
+  for (const sql::BoundExpr& e : bound.exprs) {
+    if (e.ref == sql::Ref::kColumn || e.ref == sql::Ref::kRowid) mark(e.column);
+  }
+  for (const std::vector<sql::ResultItem>* results : {&bound.select.results, &bound.insert.select.results}) {
+    for (const sql::ResultItem& item : *results) {
+      if (item.expr == sql::kNoExpr) mark(item.column);
+    }
+  }
+  return used;
 }
 
 // The record of a row: each column with its affinity, the INTEGER PRIMARY
@@ -110,7 +130,9 @@ std::string encode_row(const TableRows& t, std::vector<Value> columns) {
 // catalog.
 class Scanner {
  public:
-  Scanner(const Context& c, const TableRows& t, const Access& access) : c_(c), t_(t), access_(access) {
+  // `wanted`: the columns decoded (all if null); it must outlive the scanner.
+  Scanner(const Context& c, const TableRows& t, const Access& access, const std::vector<bool>* wanted = nullptr)
+      : c_(c), t_(t), access_(access), wanted_(wanted) {
     if (access.all()) {
       range_ = KeyRange::all();
     } else {
@@ -132,7 +154,7 @@ class Scanner {
         }
         const Result<std::int64_t> rowid = decode_rowid(r.key);
         if (!rowid.ok()) return rowid.status();
-        const Status decoded = decode_row(*t_.table, rowid.value(), r.value, row);
+        const Status decoded = decode_row(*t_.table, rowid.value(), r.value, row, wanted_);
         if (!decoded.ok()) return decoded;
         return true;
       }
@@ -190,6 +212,7 @@ class Scanner {
   const Context& c_;
   const TableRows& t_;
   Access access_;
+  const std::vector<bool>* wanted_;
   KeyRange range_;
   catalog::Catalog* catalog_ = nullptr;
   std::unique_ptr<Cursor> cursor_;
@@ -268,7 +291,8 @@ class SelectQuery final : public Query {
       table_ = t.value();
       const Result<Access> access = plan_access(*c_.statement, *c_.bound, &select_.results, select_.where, evaluator_);
       if (!access.ok()) return access.status();
-      scanner_ = std::make_unique<Scanner>(c_, table_, access.value());
+      wanted_ = used_columns(*c_.bound, select_.table->columns.size());
+      scanner_ = std::make_unique<Scanner>(c_, table_, access.value(), &wanted_);
       // sqlite_schema's entries are not read in rowid order: always sorted.
       if (!select_.order_by.empty() && !select_.table->schema_table) {
         order_ = scan_order(*c_.statement, *c_.bound, *select_.table, select_.results, select_.where,
@@ -298,7 +322,7 @@ class SelectQuery final : public Query {
     }
     for (;;) {
       if (limit_ == 0) return false;
-      Row row;
+      Row& row = row_;  // its memory reused from row to row
       Result<bool> found = next_row(&row);
       if (!found.ok()) return found.status();
       if (!found.value()) return false;
@@ -402,8 +426,8 @@ class SelectQuery final : public Query {
     // With a LIMIT, a max-heap of the rows kept: the last one on top.
     const auto heap_order = [&later](const Sorted& a, const Sorted& b) { return later(b, a); };
     std::uint64_t sequence = 0;
+    Row row;  // its memory reused from row to row
     for (;;) {
-      Row row;
       Result<bool> found = next_row(&row);
       if (!found.ok()) return found.status();
       if (!found.value()) break;
@@ -521,7 +545,9 @@ class SelectQuery final : public Query {
   const bool defer_;
   Evaluator evaluator_;
   TableRows table_;
+  std::vector<bool> wanted_;  // the columns the scanner decodes
   std::unique_ptr<Scanner> scanner_;
+  Row row_;  // the row being read (next)
   std::int64_t limit_ = -1;  // negative: none
   std::int64_t offset_ = 0;
   bool single_done_ = false;
@@ -646,12 +672,13 @@ Status matching_rowids(const Context& c, const TableRows& t, ExprId where, Evalu
                        std::vector<std::int64_t>* out) {
   const Result<Access> access = plan_access(*c.statement, *c.bound, nullptr, where, evaluator);
   if (!access.ok()) return access.status();
-  Scanner scanner(c, t, access.value());
+  const std::vector<bool> wanted = used_columns(*c.bound, t.table->columns.size());
+  Scanner scanner(c, t, access.value(), &wanted);
   Buffered room(c);
+  Row row;  // its memory reused from row to row
   for (;;) {
     const Status interrupted = check_interrupt(c);
     if (!interrupted.ok()) return interrupted;
-    Row row;
     Result<bool> found = scanner.next(&row);
     if (!found.ok()) return found.status();
     if (!found.value()) return Status::Ok();

@@ -429,6 +429,32 @@ TEST(ExecutorTest, WritesChangeTheTablesAsInSqlite) {
   EXPECT_EQ(p.unsupported, 0);
 }
 
+// A statement decodes only the columns it reads (M4.5-6): each column here
+// is read in one place only (the result, WHERE, ORDER BY, a function, `*`,
+// a copy by INSERT ... SELECT, the old row an UPDATE rewrites), and the
+// results and tables equal SQLite's.
+TEST(ExecutorTest, EachColumnIsThereForWhatReadsIt) {
+  Pair p;
+  const std::vector<std::string> reads = {
+      "SELECT f FROM t", "SELECT id FROM t WHERE e = 'abc'", "SELECT id FROM t ORDER BY d, id",
+      "SELECT id, typeof(c), length(b) FROM t", "SELECT a AS z FROM t ORDER BY z, id", "SELECT * FROM t WHERE id > 60",
+      "SELECT id FROM t WHERE id BETWEEN 10 AND 30 ORDER BY f DESC, id LIMIT 3", "SELECT rowid, id FROM t WHERE b IS NULL",
+      "SELECT x FROM n WHERE y = 1",
+  };
+  for (const std::string& text : reads) p.same(text);
+  const std::vector<std::string> writes = {
+      "INSERT INTO t SELECT * FROM t WHERE id < 10 AND 0", "INSERT INTO t SELECT id + 500, a, b, c, d, e, f FROM t WHERE c = 1",
+      "INSERT INTO n SELECT f, e FROM t WHERE id < 20", "INSERT INTO n SELECT * FROM n WHERE x IS NOT NULL",
+      "UPDATE t SET a = 'u' WHERE f IS NOT NULL",
+      "UPDATE t SET b = 1 WHERE id = 8", "DELETE FROM t WHERE e = 'abc'",
+  };
+  for (const std::string& text : writes) {
+    p.same(text);
+    ASSERT_TRUE(p.same_contents()) << text;
+  }
+  EXPECT_EQ(p.unsupported, 0);
+}
+
 // The planner's ranges, exactly: the rows that can match and no more, so
 // that a statement reads (and validates) only those.
 TEST(ExecutorTest, ThePlannerReadsOnlyTheRowsThatCanMatch) {
