@@ -67,6 +67,10 @@ struct Context {
   // their values' bytes plus 16 per value) or rowids (UPDATE, DELETE; 8
   // each); more is kResultBufferFull.
   std::uint64_t max_result_buffer = ~std::uint64_t{0};
+  // The tables the statement's binding resolved in this transaction (by
+  // their stored names), so that they are not looked up again (M4.5-13);
+  // a table not among them is resolved here.
+  const std::vector<ResolvedTable>* resolved = nullptr;
 };
 
 // More buffered than Context::max_result_buffer (SQLITE_ERROR).

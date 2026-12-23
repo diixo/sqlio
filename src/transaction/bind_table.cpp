@@ -25,7 +25,10 @@ Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn,
   Result<std::optional<ResolvedTable>> resolved = db.resolve_table(txn, name);
   if (!resolved.ok()) return resolved.status();
   if (!resolved.value()) return std::optional<sql::BindTable>();
-  const ResolvedTable& r = *resolved.value();
+  return std::optional<sql::BindTable>(bind_table_of(*resolved.value()));
+}
+
+sql::BindTable bind_table_of(const ResolvedTable& r) {
   const schemadef::TableSchema& schema = *r.schema;
   sql::BindTable t;
   t.name = r.entry.name;
@@ -57,7 +60,7 @@ Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn,
     }
   }
   if (schema.has_check || schema.has_conflict_clause || not_null) t.unwritable = kConstraints;
-  return std::optional<sql::BindTable>(std::move(t));
+  return t;
 }
 
 sql::TableLookup table_lookup(Database& db, Transaction& txn) {

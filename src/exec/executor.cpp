@@ -57,6 +57,14 @@ Result<TableRows> open_rows(const Context& c, const sql::BindTable& table) {
   if (c.db->text_encoding() != 1) return kUtf16;
   t.schema_format = c.db->schema_format();
   if (table.schema_table) return t;
+  if (c.resolved != nullptr) {
+    for (const ResolvedTable& r : *c.resolved) {
+      if (r.entry.name != table.name) continue;
+      if (r.table == nullptr) return r.table_status;
+      t.rows = r.table;
+      return t;
+    }
+  }
   Result<std::optional<ResolvedTable>> resolved = c.db->resolve_table(*c.txn, table.name);
   if (!resolved.ok()) return resolved.status();
   if (!resolved.value()) return kNoRows;

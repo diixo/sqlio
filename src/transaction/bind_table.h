@@ -24,6 +24,9 @@ namespace sqlite_mt {
 // The table `name` as `txn` sees it; nothing if there is none.
 Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn, const std::string& name);
 
+// The binder's view of a table already resolved (bind_table without the lookup).
+sql::BindTable bind_table_of(const ResolvedTable& resolved);
+
 // bind_table as the binder's lookup; `db` and `txn` must outlive it.
 sql::TableLookup table_lookup(Database& db, Transaction& txn);
 

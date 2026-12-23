@@ -230,13 +230,63 @@ void Statement::clear_bindings() {
   for (Value& v : parameters_) v = Value::null();
 }
 
+bool Statement::Lookup::matches(const ResolvedTable& r) const {
+  return r.entry.object_id == object_id && r.entry.root_page == root_page && r.entry.name == stored_name &&
+         r.schema == schema && r.table_status.code() == status &&
+         message == (r.table_status.message() != nullptr ? r.table_status.message() : "");
+}
+
+// Binds the statement in `txn`. Each table is looked up in the transaction
+// (a validated read, D22) once per execution, and what was resolved is
+// handed to the executor. A binding is the same while its lookups give the
+// same tables and the session's column limit is unchanged (the binder reads
+// nothing else that can change), so the last one is reused then (M4.5-13);
+// not after a lookup found no table, whose absence the next execution must
+// read again through the binder.
 Status Statement::bind_in(Transaction& txn) {
+  Database& db = session_.db_;
+  resolved_.clear();
+  if (bound_ && !lookups_.empty() && bound_max_columns_ == session_.options_.limits.max_columns) {
+    bool same = true;
+    for (const Lookup& l : lookups_) {
+      Result<std::optional<ResolvedTable>> r = db.resolve_table(txn, l.name);
+      if (!r.ok() || !r.value() || !l.matches(*r.value())) {
+        same = false;  // bound again below, which reports any error as before
+        break;
+      }
+      resolved_.push_back(std::move(*r.value()));
+    }
+    if (same) return Status::Ok();
+    resolved_.clear();
+  }
+  lookups_.clear();
+  std::vector<Lookup> lookups;
+  bool missing = false;
+  const sql::TableLookup lookup = [&](const std::string& name) -> Result<std::optional<sql::BindTable>> {
+    Result<std::optional<ResolvedTable>> r = db.resolve_table(txn, name);
+    if (!r.ok()) return r.status();
+    if (!r.value()) {
+      missing = true;
+      return std::optional<sql::BindTable>();
+    }
+    const ResolvedTable& t = *r.value();
+    lookups.push_back(Lookup{name, t.entry.object_id, t.entry.root_page, t.entry.name, t.schema, t.table_status.code(),
+                             t.table_status.message() != nullptr ? t.table_status.message() : ""});
+    sql::BindTable view = bind_table_of(t);
+    resolved_.push_back(std::move(*r.value()));
+    return std::optional<sql::BindTable>(std::move(view));
+  };
   sql::BindLimits limits;
   limits.max_columns = session_.options_.limits.max_columns;
-  Result<sql::BoundStatement> bound =
-      sql::bind_statement(parsed_.statement, text_, table_lookup(session_.db_, txn), limits);
-  if (!bound.ok()) return bound.status();
+  ++bindings_;
+  Result<sql::BoundStatement> bound = sql::bind_statement(parsed_.statement, text_, lookup, limits);
+  if (!bound.ok()) {
+    resolved_.clear();
+    return bound.status();
+  }
   bound_ = std::move(bound).value();
+  bound_max_columns_ = limits.max_columns;
+  if (!missing) lookups_ = std::move(lookups);
   // The names are replaced only when they changed, so the C ABI's
   // column_name pointers live as long as the names do.
   std::vector<std::string> names;
@@ -346,6 +396,7 @@ Result<bool> Statement::start() {
       c.txn = txn;
       c.statement = &st;
       c.bound = &*bound_;
+      c.resolved = &resolved_;
       c.parameters = &parameters_;
       c.interrupted = &session_.interrupted_;
       c.max_value_size = session_.options_.max_value_size;
@@ -405,6 +456,7 @@ Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
   c.txn = &txn;
   c.statement = &st;
   c.bound = &*bound_;
+  c.resolved = &resolved_;
   c.parameters = &parameters_;
   c.interrupted = &session_.interrupted_;
   c.max_value_size = session_.options_.max_value_size;

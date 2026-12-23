@@ -999,6 +999,128 @@ TEST(SessionTest, BufferedRowsAndBoundValuesAreLimited) {
   EXPECT_EQ(run(v, "SELECT * FROM t WHERE id = 1").detail(), StatusDetail::kTooBig) << "through *";
 }
 
+// A prepared statement keeps its binding while its tables are the same
+// (M4.5-13): each run still looks the table up in its transaction, so a
+// table dropped and created again (another object, other columns) is bound
+// anew, and a concurrent DDL on it still conflicts with a transaction that
+// used the kept binding.
+TEST(SessionTest, AStatementKeepsItsBindingWhileItsTablesAreTheSame) {
+  MemoryVfs vfs;
+  StorageOptions create;
+  create.create = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, "bindings.db", create)).value();
+  const auto run = [](Session& session, const char* sql) {
+    Result<std::unique_ptr<Statement>> st = session.prepare(sql);
+    if (!st.ok()) return st.status();
+    for (;;) {
+      const Result<bool> row = st.value()->step();
+      if (!row.ok()) return row.status();
+      if (!row.value()) return Status::Ok();
+    }
+  };
+  // All the rows of a prepared statement, as text.
+  const auto rows = [](Statement& st) {
+    std::vector<std::string> out;
+    for (;;) {
+      const Result<bool> stepped = st.step();
+      if (!stepped.ok()) {
+        out.push_back("error " + std::string(stepped.status().message()));
+        return out;
+      }
+      if (!stepped.value()) return out;
+      std::string row;
+      for (int i = 0; i < st.column_count(); ++i) {
+        const Value v = st.column(i);
+        row += (i > 0 ? "|" : "") + (v.type == Value::Type::kInteger ? std::to_string(v.integer)
+                                     : v.type == Value::Type::kNull  ? std::string("NULL")
+                                                                      : v.bytes);
+      }
+      out.push_back(row);
+    }
+  };
+  using Rows = std::vector<std::string>;
+  Session a(*db);
+  Session b(*db);
+  ASSERT_TRUE(run(a, "CREATE TABLE t(id INTEGER PRIMARY KEY, v)").ok());
+  ASSERT_TRUE(run(a, "CREATE TABLE w(x)").ok());
+  ASSERT_TRUE(run(a, "INSERT INTO t VALUES (1, 'one')").ok());
+  std::unique_ptr<Statement> select = std::move(a.prepare("SELECT * FROM t")).value();
+  const std::uint64_t at_prepare = select->bindings();
+  EXPECT_EQ(rows(*select), (Rows{"1|one"}));
+  EXPECT_EQ(rows(*select), (Rows{"1|one"}));
+  EXPECT_EQ(select->bindings(), at_prepare) << "the same table: the binding kept";
+
+  ASSERT_TRUE(run(b, "DROP TABLE t").ok());
+  ASSERT_TRUE(run(b, "CREATE TABLE t(id INTEGER PRIMARY KEY, v, extra)").ok());
+  ASSERT_TRUE(run(b, "INSERT INTO t VALUES (2, 'two', 'x')").ok());
+  EXPECT_EQ(rows(*select), (Rows{"2|two|x"})) << "another table under the name: bound anew";
+  EXPECT_EQ(select->column_count(), 3);
+  EXPECT_EQ(select->bindings(), at_prepare + 1);
+  EXPECT_EQ(rows(*select), (Rows{"2|two|x"}));
+  EXPECT_EQ(select->bindings(), at_prepare + 1);
+
+  ASSERT_TRUE(run(b, "DROP TABLE t").ok());
+  EXPECT_EQ(rows(*select), (Rows{"error no such table"})) << "no table: the binder reports it";
+  ASSERT_TRUE(run(b, "CREATE TABLE t(id INTEGER PRIMARY KEY, v)").ok());
+  EXPECT_EQ(rows(*select), (Rows{}));
+
+  // In a transaction, a run with the kept binding is a validated read of t.
+  EXPECT_EQ(rows(*select), (Rows{}));
+  const std::uint64_t kept = select->bindings();
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  EXPECT_EQ(rows(*select), (Rows{}));
+  EXPECT_EQ(select->bindings(), kept);
+  ASSERT_TRUE(run(a, "INSERT INTO w VALUES (1)").ok());  // a write elsewhere: the read of t is validated
+  ASSERT_TRUE(run(b, "DROP TABLE t").ok());
+  ASSERT_TRUE(run(b, "CREATE TABLE t(id INTEGER PRIMARY KEY, v)").ok());
+  EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict);
+
+  // A prepared write likewise: kept, and still conflicting with DDL on its table.
+  std::unique_ptr<Statement> insert = std::move(a.prepare("INSERT INTO t(v) VALUES ('w')")).value();
+  ASSERT_TRUE(insert->step().ok());
+  ASSERT_TRUE(insert->step().ok());
+  const std::uint64_t written = insert->bindings();
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(insert->step().ok());
+  EXPECT_EQ(insert->bindings(), written);
+  ASSERT_TRUE(run(b, "DROP TABLE t").ok());
+  EXPECT_EQ(run(a, "COMMIT").code(), StatusCode::kConflict);
+
+  // Kept also for the schema table, a name in another case or quotes, and
+  // both tables of an INSERT ... SELECT.
+  ASSERT_TRUE(run(b, "CREATE TABLE t(id INTEGER PRIMARY KEY, v)").ok());
+  ASSERT_TRUE(run(b, "INSERT INTO t VALUES (1, 'one'), (2, 'two')").ok());
+  for (const char* text : {"SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", "SELECT v FROM \"T\"",
+                           "SELECT v FROM [t] WHERE id = 2", "INSERT INTO w SELECT v FROM t"}) {
+    std::unique_ptr<Statement> st = std::move(a.prepare(text)).value();
+    const Rows first = rows(*st);
+    const std::uint64_t bound = st->bindings();
+    EXPECT_EQ(rows(*st), first) << text;
+    EXPECT_EQ(st->bindings(), bound) << text;
+  }
+
+  // A table created in a transaction has no root page until its commit:
+  // after it, the table is another one for the binding.
+  ASSERT_TRUE(run(a, "BEGIN").ok());
+  ASSERT_TRUE(run(a, "CREATE TABLE z(x)").ok());
+  std::unique_ptr<Statement> from_z = std::move(a.prepare("SELECT * FROM z")).value();
+  EXPECT_EQ(rows(*from_z), (Rows{}));
+  const std::uint64_t in_creation = from_z->bindings();
+  ASSERT_TRUE(run(a, "INSERT INTO z VALUES (5)").ok());
+  ASSERT_TRUE(run(a, "COMMIT").ok());
+  EXPECT_EQ(rows(*from_z), (Rows{"5"}));
+  EXPECT_EQ(from_z->bindings(), in_creation + 1);
+
+  // A lower column limit set after the prepare applies to a kept binding as
+  // to a new one (the limit is part of what is kept).
+  std::unique_ptr<Statement> wide = std::move(a.prepare("SELECT id, v FROM t")).value();
+  EXPECT_EQ(rows(*wide).size(), 2u);
+  sql::ParseLimits narrow;
+  narrow.max_columns = 1;
+  a.set_limits(narrow);
+  EXPECT_EQ(rows(*wide), (Rows{"error too many columns in result set"}));
+}
+
 // FR-TX-09 at the SQL level (D22): a transaction that used a table, or
 // looked for one that was not there, conflicts with a concurrent DROP or
 // CREATE of it.

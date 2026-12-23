@@ -180,6 +180,9 @@ class Statement {
   void reset();
 
   std::int32_t column_count() const noexcept { return static_cast<std::int32_t>(names_.size()); }
+  // How many times the statement was bound in full (diagnostics and tests):
+  // a run whose tables are as at the last binding reuses it (M4.5-13).
+  std::uint64_t bindings() const noexcept { return bindings_; }
   // The name of a result column; empty outside 0..column_count()-1.
   const std::string& column_name(std::int32_t index) const;
   // The current row's value; NULL without a row or outside it.
@@ -208,6 +211,24 @@ class Statement {
   std::vector<Value> parameters_;
   std::vector<std::string> names_;
   std::optional<sql::BoundStatement> bound_;
+  // M4.5-13: each table the last successful binding looked up, as it was
+  // then; while every lookup in a new transaction gives the same table
+  // again, that binding is reused. The schema is held, so its address
+  // cannot come back for another one.
+  struct Lookup {
+    std::string name;  // as the statement wrote it
+    std::uint64_t object_id = 0;
+    std::int64_t root_page = 0;
+    std::string stored_name;
+    std::shared_ptr<const schemadef::TableSchema> schema;
+    StatusCode status = StatusCode::kOk;
+    std::string message;
+    bool matches(const ResolvedTable& r) const;
+  };
+  std::vector<Lookup> lookups_;
+  std::int32_t bound_max_columns_ = 0;  // the binder's limit the kept binding was made with
+  std::vector<ResolvedTable> resolved_;  // what this execution's binding resolved (exec::Context::resolved)
+  std::uint64_t bindings_ = 0;
   std::unique_ptr<Transaction> own_;  // an autocommit SELECT's
   bool prepared_ = false;             // Session::prepare is done with it
   Transaction* reading_ = nullptr;   // the session's transaction a SELECT reads in
