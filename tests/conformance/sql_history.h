@@ -1,10 +1,10 @@
-#ifndef SQLITE_MT_TESTS_CONFORMANCE_SQL_HISTORY_H
-#define SQLITE_MT_TESTS_CONFORMANCE_SQL_HISTORY_H
+#ifndef SQLIO_TESTS_CONFORMANCE_SQL_HISTORY_H
+#define SQLIO_TESTS_CONFORMANCE_SQL_HISTORY_H
 
 // SQL histories (ADR-0009 layer 4, roadmap M4-12; FR-TX-01, FR-TX-03 to
-// FR-TX-05): N connections run generated transactions on one sqlite-mt
+// FR-TX-05): N connections run generated transactions on one sqlio
 // database at once, and the history they made is checked against the
-// pinned SQLite run serially in sqlite-mt's commit order. This is the
+// pinned SQLite run serially in sqlio's commit order. This is the
 // history checker of M2-7 (tests/support/history.h) lifted from table
 // operations to SQL.
 //
@@ -21,7 +21,7 @@
 // where its transactions sit in the serial order: api::TransactionRecord):
 // - committed read-write transactions run on SQLite in commit-timestamp
 //   order, each on the state after the commits before it, and every
-//   statement's outcome must equal sqlite-mt's (rows, result code,
+//   statement's outcome must equal sqlio's (rows, result code,
 //   changes, column names; SqlDifferential's comparison);
 // - committed read-only transactions run on the state after the commit
 //   they are serialized at, with the same comparison;
@@ -42,7 +42,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 
 struct HistoryOptions {
@@ -71,6 +71,6 @@ struct HistoryReport {
 HistoryReport run_history(const HistoryOptions& options);
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_CONFORMANCE_SQL_HISTORY_H
+#endif  // SQLIO_TESTS_CONFORMANCE_SQL_HISTORY_H

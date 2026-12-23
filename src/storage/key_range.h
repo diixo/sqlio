@@ -1,7 +1,7 @@
-#ifndef SQLITE_MT_STORAGE_KEY_RANGE_H
-#define SQLITE_MT_STORAGE_KEY_RANGE_H
+#ifndef SQLIO_STORAGE_KEY_RANGE_H
+#define SQLIO_STORAGE_KEY_RANGE_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
 #include <iterator>
 #include <optional>
@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Key range for scans: start inclusive (or exclusive after resume_after),
 // end exclusive. Missing bounds are open. Keys compare as unsigned bytes.
@@ -52,6 +52,6 @@ struct KeyRange {
   }
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_KEY_RANGE_H
+#endif  // SQLIO_STORAGE_KEY_RANGE_H

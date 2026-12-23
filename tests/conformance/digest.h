@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_CONFORMANCE_DIGEST_H
-#define SQLITE_MT_TESTS_CONFORMANCE_DIGEST_H
+#ifndef SQLIO_TESTS_CONFORMANCE_DIGEST_H
+#define SQLIO_TESTS_CONFORMANCE_DIGEST_H
 
 // MD5 (RFC 1321), as SQL Logic Test hashes query results, and SHA-256
 // (FIPS 180-4), to check the SLT files against their published hashes.
@@ -10,7 +10,7 @@
 #include <string>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 
 class Md5 {
@@ -30,6 +30,6 @@ class Md5 {
 std::string sha256_hex(std::string_view data);
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_CONFORMANCE_DIGEST_H
+#endif  // SQLIO_TESTS_CONFORMANCE_DIGEST_H

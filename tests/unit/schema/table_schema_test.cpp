@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace schemadef {
 namespace {
 
@@ -90,7 +90,7 @@ void check_table(const std::string& create, Checked* checked) {
   Sqlite db;
   const bool created = db.exec(create);
   if (!created) {
-    // SQLite refuses it; nothing to compare (sqlite-mt may refuse too, or
+    // SQLite refuses it; nothing to compare (sqlio may refuse too, or
     // not: some of SQLite's checks are the DDL's, M4-5).
     ++checked->refused_by_both;
     return;
@@ -344,4 +344,4 @@ TEST(TableSchemaTest, SqlitesRulesHold) {
 
 }  // namespace
 }  // namespace schemadef
-}  // namespace sqlite_mt
+}  // namespace sqlio

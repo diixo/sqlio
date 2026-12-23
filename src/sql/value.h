@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_VALUE_H
-#define SQLITE_MT_SQL_VALUE_H
+#ifndef SQLIO_SQL_VALUE_H
+#define SQLIO_SQL_VALUE_H
 
 // SQL values and the operators on them, as SQLite 3.55.0 computes them
 // (docs/sql/spec.md §3; roadmap M4-2): affinity and the conversion on store,
@@ -20,7 +20,7 @@
 #include <string>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 using Value = sqlite_format::Value;
@@ -129,6 +129,6 @@ double to_double(const Value& value);
 std::string to_text(const Value& value);
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_VALUE_H
+#endif  // SQLIO_SQL_VALUE_H

@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -328,4 +328,4 @@ TEST(TransactionScanTest, ScansOverManyTombstonesValidateCorrectly) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

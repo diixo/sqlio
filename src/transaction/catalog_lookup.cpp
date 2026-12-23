@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 Result<std::optional<catalog::CatalogEntry>> find_in_catalog(Transaction& txn, catalog::Catalog& catalog,
                                                              std::string_view name) {
@@ -15,4 +15,4 @@ Result<std::optional<catalog::CatalogEntry>> find_in_catalog(Transaction& txn, c
   return std::optional<catalog::CatalogEntry>(std::move(entry).value());
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

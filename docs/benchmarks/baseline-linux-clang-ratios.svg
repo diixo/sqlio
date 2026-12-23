@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="450" viewBox="0 0 720 450" role="img" aria-label="sqlite-mt against SQLite 3.55.0 (WSL Ubuntu 22.04, Clang Release, 100,000 rows)">
-<title>sqlite-mt against SQLite 3.55.0 (WSL Ubuntu 22.04, Clang Release, 100,000 rows)</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="450" viewBox="0 0 720 450" role="img" aria-label="sqlio against SQLite 3.55.0 (WSL Ubuntu 22.04, Clang Release, 100,000 rows)">
+<title>sqlio against SQLite 3.55.0 (WSL Ubuntu 22.04, Clang Release, 100,000 rows)</title>
 <rect width="720" height="450" fill="#ffffff"/>
-<text x="16.0" y="28.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#191919" text-anchor="start" font-weight="600">sqlite-mt against SQLite 3.55.0 (WSL Ubuntu 22.04, Clang Release, 100,000 rows)</text>
-<text x="16.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">sqlite-mt's rate divided by SQLite's (log scale): right of 1x faster, left slower</text>
+<text x="16.0" y="28.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#191919" text-anchor="start" font-weight="600">sqlio against SQLite 3.55.0 (WSL Ubuntu 22.04, Clang Release, 100,000 rows)</text>
+<text x="16.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">sqlio's rate divided by SQLite's (log scale): right of 1x faster, left slower</text>
 <line x1="290.0" y1="66" x2="290.0" y2="410" stroke="#e6e6e6" stroke-width="1"/>
 <text x="290.0" y="428.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">0.01x</text>
 <line x1="412.0" y1="66" x2="412.0" y2="410" stroke="#e6e6e6" stroke-width="1"/>

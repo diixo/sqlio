@@ -12,7 +12,7 @@
 #include <limits>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kNoSuchTable(StatusCode::kNotFound, "no such table");
@@ -20,9 +20,9 @@ constexpr Status kIndexedTable(StatusCode::kUnsupported,
                                "a table with indexes is not yet written transactionally (M6)");
 constexpr Status kNoSequenceTable(StatusCode::kUnsupported, "an AUTOINCREMENT table without sqlite_sequence");
 constexpr Status kSequenceTable(StatusCode::kUnsupported,
-                                "sqlite_sequence is kept by sqlite-mt, not opened as a table");
+                                "sqlite_sequence is kept by sqlio, not opened as a table");
 constexpr Status kNotARowidKey(StatusCode::kMisuse, "a durable table's keys are encoded row ids");
-constexpr Status kReadOnlyTable(StatusCode::kUnsupported, "the table is read-only for sqlite-mt");
+constexpr Status kReadOnlyTable(StatusCode::kUnsupported, "the table is read-only for sqlio");
 constexpr Status kPendingCommit(StatusCode::kMisuse, "an earlier commit's changes are not durable yet");
 
 std::string upper(std::string s) {
@@ -157,7 +157,7 @@ Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t 
   const Status scanned = btree::scan_table_from(
       pager_, root_, range.reverse ? high : low,
       [&](std::int64_t rowid, std::string& payload) {
-        SQLITE_MT_TEST_POINT("storage.durable_table.scan.row");
+        SQLIO_TEST_POINT("storage.durable_table.scan.row");
         if (rowid < low || rowid > high) {
           stop = true;
           return Status::Ok();
@@ -257,4 +257,4 @@ Result<std::unique_ptr<VersionedTable>> open_durable_table(Pager& pager, const s
   return table;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

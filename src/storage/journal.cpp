@@ -11,7 +11,7 @@
 #include <optional>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kHotReadOnly(StatusCode::kUnsupported,
@@ -284,4 +284,4 @@ Result<JournalOutcome> roll_back_hot_journal(Vfs& vfs, File& db, const std::stri
   return JournalOutcome::kRolledBack;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

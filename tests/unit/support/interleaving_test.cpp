@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using test_support::Interleaving;
@@ -383,4 +383,4 @@ TEST(InterleavingAsyncDeathTest, EveryAsyncStepMustBeAwaitedOnce) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

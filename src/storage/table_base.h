@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_TABLE_BASE_H
-#define SQLITE_MT_STORAGE_TABLE_BASE_H
+#ifndef SQLIO_STORAGE_TABLE_BASE_H
+#define SQLIO_STORAGE_TABLE_BASE_H
 
 // The durable base of a VersionedTable (roadmap M3-12, ADR-0002 M3): the
 // latest committed version of every key, on disk. Versions older than the
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 class TableBase {
  public:
@@ -57,6 +57,6 @@ class TableBase {
   virtual void abandon() noexcept = 0;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_TABLE_BASE_H
+#endif  // SQLIO_STORAGE_TABLE_BASE_H

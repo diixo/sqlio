@@ -1,6 +1,6 @@
 // Sessions and prepared statements (roadmap M4-8; ADR-0008): scripts run
 // statement by statement through the prepare tail on SQLite 3.55.0 and on
-// sqlite-mt, over copies of one file, with the same results, error
+// sqlio, over copies of one file, with the same results, error
 // classes, change counters and autocommit state; then ADR-0008's cases:
 // counters of the attempt that committed, autocommit retry, a SELECT
 // reading on after COMMIT and failing with ABORT after ROLLBACK, txn_state,
@@ -32,7 +32,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 namespace {
 
@@ -1451,4 +1451,4 @@ TEST(SessionTest, OldVersionsAreReclaimedAsCommitsGo) {
 
 }  // namespace
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_VFS_VFS_H
-#define SQLITE_MT_VFS_VFS_H
+#ifndef SQLIO_VFS_VFS_H
+#define SQLIO_VFS_VFS_H
 
 #include "core/bytes.h"
 #include "core/result.h"
@@ -10,7 +10,7 @@
 #include <memory>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Platform abstraction for files (docs/architecture.md §1, ADR-0002). All
 // persistence goes through these interfaces, so tests can replace the real
@@ -118,6 +118,6 @@ class Vfs {
 
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_VFS_VFS_H
+#endif  // SQLIO_VFS_VFS_H

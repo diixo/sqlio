@@ -12,7 +12,7 @@
 #include <random>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using Bytes = std::vector<std::uint8_t>;
@@ -311,4 +311,4 @@ TEST(ByteCodecPropertyTest, RandomValuesRoundTrip) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

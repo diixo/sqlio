@@ -22,7 +22,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -488,4 +488,4 @@ TEST(RowidConcurrencyTest, ConcurrentImplicitInsertsAllCommitWithDistinctRowids)
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

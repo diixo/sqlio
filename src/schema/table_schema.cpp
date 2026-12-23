@@ -7,7 +7,7 @@
 
 #include <algorithm>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace schemadef {
 namespace {
 
@@ -279,4 +279,4 @@ Result<TableSchema> table_schema(std::string_view sql) {
 }
 
 }  // namespace schemadef
-}  // namespace sqlite_mt
+}  // namespace sqlio

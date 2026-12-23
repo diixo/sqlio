@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 namespace {
 
@@ -124,4 +124,4 @@ int compare_keys(const std::vector<Value>& a, const std::vector<Value>& b,
 }
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio

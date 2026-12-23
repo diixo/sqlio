@@ -12,10 +12,10 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
-// Builds with tests compile test points in by default (SQLITE_MT_TEST_POINTS);
+// Builds with tests compile test points in by default (SQLIO_TEST_POINTS);
 // tests that need them skip otherwise.
 TEST(TestPointsTest, EnabledInTestBuilds) {
   if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
@@ -23,7 +23,7 @@ TEST(TestPointsTest, EnabledInTestBuilds) {
 }
 
 TEST(TestPointsTest, HitWithoutHandlerDoesNothing) {
-  SQLITE_MT_TEST_POINT("test.nothing.registered");
+  SQLIO_TEST_POINT("test.nothing.registered");
   SUCCEED();
 }
 
@@ -32,12 +32,12 @@ TEST(TestPointsTest, ScopedHandlerRunsOnlyForItsNameAndOnlyWhileAlive) {
   int calls = 0;
   {
     test_points::ScopedHandler handler("test.point.a", [&] { ++calls; });
-    SQLITE_MT_TEST_POINT("test.point.a");
-    SQLITE_MT_TEST_POINT("test.point.b");
-    SQLITE_MT_TEST_POINT("test.point.a");
+    SQLIO_TEST_POINT("test.point.a");
+    SQLIO_TEST_POINT("test.point.b");
+    SQLIO_TEST_POINT("test.point.a");
     EXPECT_EQ(calls, 2);
   }
-  SQLITE_MT_TEST_POINT("test.point.a");
+  SQLIO_TEST_POINT("test.point.a");
   EXPECT_EQ(calls, 2);
 }
 
@@ -45,7 +45,7 @@ TEST(TestPointsTest, HandlersRunOnTheThreadThatHitsThePoint) {
   if (!test_points::enabled()) GTEST_SKIP() << "built without test points";
   std::thread::id seen;
   test_points::ScopedHandler handler("test.point.thread", [&] { seen = std::this_thread::get_id(); });
-  std::thread other([] { SQLITE_MT_TEST_POINT("test.point.thread"); });
+  std::thread other([] { SQLIO_TEST_POINT("test.point.thread"); });
   const std::thread::id other_id = other.get_id();
   other.join();
   EXPECT_EQ(seen, other_id);
@@ -58,12 +58,12 @@ TEST(TestPointsTest, ConcurrentHitsAndHandlerChanges) {
   std::vector<std::thread> hitters;
   for (int i = 0; i < 4; ++i) {
     hitters.emplace_back([&] {
-      while (!stop.load()) SQLITE_MT_TEST_POINT("test.point.concurrent");
+      while (!stop.load()) SQLIO_TEST_POINT("test.point.concurrent");
     });
   }
   for (int round = 0; round < 200; ++round) {
     test_points::ScopedHandler handler("test.point.concurrent", [&] { ++calls; });
-    SQLITE_MT_TEST_POINT("test.point.concurrent");  // surely seen: in the handler's scope
+    SQLIO_TEST_POINT("test.point.concurrent");  // surely seen: in the handler's scope
     std::this_thread::yield();
   }
   stop = true;
@@ -84,7 +84,7 @@ TEST(TestPointsTest, DestroyingAHandlerWaitsForRunningCalls) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     finished = true;
   });
-  std::thread hitter([] { SQLITE_MT_TEST_POINT("test.point.slow"); });
+  std::thread hitter([] { SQLIO_TEST_POINT("test.point.slow"); });
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   while (!inside.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
   EXPECT_TRUE(inside.load()) << "the handler never ran";
@@ -108,4 +108,4 @@ TEST_F(TestPointsDeathTest, TwoHandlersForOnePointAbort) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

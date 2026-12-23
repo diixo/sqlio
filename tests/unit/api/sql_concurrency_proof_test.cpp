@@ -33,7 +33,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -147,4 +147,4 @@ TEST_P(SqlDisjointWritersTest, ConnectionsOverlapInsideTheEngineAndAllCommit) {
 INSTANTIATE_TEST_SUITE_P(Connections, SqlDisjointWritersTest, ::testing::Values(2, 4, 8));
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

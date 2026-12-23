@@ -1,9 +1,9 @@
-#ifndef SQLITE_MT_VERSION_H
-#define SQLITE_MT_VERSION_H
+#ifndef SQLIO_VERSION_H
+#define SQLIO_VERSION_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 
 struct Version {
   int major;
@@ -19,6 +19,6 @@ Version version() noexcept;
 // duration and must not be freed.
 const char* version_string() noexcept;
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_VERSION_H
+#endif  // SQLIO_VERSION_H

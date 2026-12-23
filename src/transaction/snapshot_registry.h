@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_SNAPSHOT_REGISTRY_H
-#define SQLITE_MT_TRANSACTION_SNAPSHOT_REGISTRY_H
+#ifndef SQLIO_TRANSACTION_SNAPSHOT_REGISTRY_H
+#define SQLIO_TRANSACTION_SNAPSHOT_REGISTRY_H
 
 #include "core/result.h"
 #include "storage/timestamp.h"
@@ -13,7 +13,7 @@
 #include <mutex>
 #include <optional>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 class SnapshotRegistry;
 
@@ -129,6 +129,6 @@ class SnapshotRegistry {
   std::size_t handles_ = 0;  // including expired ones
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_SNAPSHOT_REGISTRY_H
+#endif  // SQLIO_TRANSACTION_SNAPSHOT_REGISTRY_H

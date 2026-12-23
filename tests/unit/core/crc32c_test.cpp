@@ -10,7 +10,7 @@
 #include <cstring>
 #include <numeric>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 std::uint32_t crc_of(const char* text) {
@@ -67,4 +67,4 @@ TEST(Crc32cTest, DetectsSingleBitFlips) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

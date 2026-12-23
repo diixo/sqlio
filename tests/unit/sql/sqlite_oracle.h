@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_UNIT_SQL_SQLITE_ORACLE_H
-#define SQLITE_MT_TESTS_UNIT_SQL_SQLITE_ORACLE_H
+#ifndef SQLIO_TESTS_UNIT_SQL_SQLITE_ORACLE_H
+#define SQLIO_TESTS_UNIT_SQL_SQLITE_ORACLE_H
 
 // The pinned SQLite as the oracle of the SQL value tests (roadmap M4-2):
 // statements on an in-memory database, values bound and read back, and
@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace oracle {
 
@@ -271,9 +271,9 @@ class RandomValues {
 
 }  // namespace oracle
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
 #define EXPECT_SAME(ours, theirs, what)                                                                   \
   EXPECT_TRUE(same(ours, theirs)) << (what) << ": ours " << describe(ours) << ", SQLite " << describe(theirs)
 
-#endif  // SQLITE_MT_TESTS_UNIT_SQL_SQLITE_ORACLE_H
+#endif  // SQLIO_TESTS_UNIT_SQL_SQLITE_ORACLE_H

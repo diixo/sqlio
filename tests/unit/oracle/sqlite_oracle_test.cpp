@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using test_support::OracleDb;
@@ -83,7 +83,7 @@ TEST(SqliteOracleTest, ErrorsCarrySqlitesMessage) {
 }
 
 // The oracle's integrity check must reject a damaged file: M3 relies on it
-// to judge the files sqlite-mt writes.
+// to judge the files sqlio writes.
 TEST(SqliteOracleTest, IntegrityCheckReportsADamagedFile) {
   TempDir dir;
   const std::string path = dir.file("damaged.db");
@@ -130,4 +130,4 @@ TEST(SqliteOracleTest, TempDirIsRemoved) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

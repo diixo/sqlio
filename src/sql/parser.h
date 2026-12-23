@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_PARSER_H
-#define SQLITE_MT_SQL_PARSER_H
+#ifndef SQLIO_SQL_PARSER_H
+#define SQLIO_SQL_PARSER_H
 
 // The parser of the M4 SQL subset (docs/sql/spec.md §1, §2, §7; ADR-0003;
 // roadmap M4-3): recursive descent over SQLite 3.55.0's grammar (parse.y)
@@ -34,7 +34,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 // Ceilings of ParseLimits: larger values are lowered to them.
@@ -47,7 +47,7 @@ struct ParseLimits {
   std::int32_t max_parameter_number = 32766;        // SQLITE_LIMIT_VARIABLE_NUMBER
   std::int32_t max_function_arguments = 1000;       // SQLITE_LIMIT_FUNCTION_ARG
   std::int32_t max_columns = 2000;                  // SQLITE_LIMIT_COLUMN (UPDATE's set list)
-  std::int32_t max_nesting = 200;                   // sqlite-mt's own (see above)
+  std::int32_t max_nesting = 200;                   // sqlio's own (see above)
 };
 
 struct ParseResult {
@@ -78,6 +78,6 @@ ParseResult parse_statement(std::string_view sql, const ParseLimits& limits = Pa
                             ParseMode mode = ParseMode::kStatement);
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_PARSER_H
+#endif  // SQLIO_SQL_PARSER_H

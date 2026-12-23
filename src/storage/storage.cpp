@@ -2,7 +2,7 @@
 
 #include "format/database_header.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 // The page size in the file's header, or the default when the header is
@@ -42,7 +42,7 @@ Result<Storage> open_storage(Vfs& vfs, const std::string& path, const StorageOpt
   if (options.read_only) {
     // A shared lock keeps SQLite's writers out of a rollback-mode database,
     // but not out of one in WAL mode: they coordinate through the -shm file,
-    // which sqlite-mt does not use, and could commit and checkpoint under
+    // which sqlio does not use, and could commit and checkpoint under
     // it. Such a database is held exclusively even when opened read-only,
     // through a handle that could write (nothing is written).
     const Result<bool> wal_mode = in_wal_mode(vfs, *storage.file, path);
@@ -126,4 +126,4 @@ Status close_storage(Vfs& vfs, Storage& storage, const std::string& path) {
   return status;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

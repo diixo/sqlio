@@ -14,7 +14,7 @@
 #include <memory>
 #include <set>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -213,7 +213,7 @@ TableReading read_sqlite_table(sqlite3* db, const std::string& name) {
   if (rc != SQLITE_DONE) table.error = sqlite3_errmsg(db);
   return table;
 }
-// --- sqlite-mt ------------------------------------------------------------------------
+// --- sqlio ------------------------------------------------------------------------
 
 TableReading read_our_table(Pager& pager, PageNumber root) {
   TableReading table;
@@ -332,7 +332,7 @@ Reading read_with_sqlite(const std::vector<std::uint8_t>& image) {
   return reading;
 }
 
-Reading read_with_sqlite_mt(const std::vector<std::uint8_t>& image) {
+Reading read_with_sqlio(const std::vector<std::uint8_t>& image) {
   Reading reading;
   try {
     MemoryVfs vfs;
@@ -445,4 +445,4 @@ bool is_failure(const std::string& category) {
          category == kUnsupported;
 }
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

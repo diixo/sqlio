@@ -1,13 +1,13 @@
-#ifndef SQLITE_MT_CORE_STATUS_H
-#define SQLITE_MT_CORE_STATUS_H
+#ifndef SQLIO_CORE_STATUS_H
+#define SQLIO_CORE_STATUS_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Outcome classes (docs/architecture.md §2, FR-TX-06). The numeric values
 // will be exposed by the C ABI (M4): append new codes at the end and never
@@ -109,16 +109,16 @@ class [[nodiscard]] Status {
   const char* message_ = "";
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
 // Evaluates `expr` (a Status) once and returns it from the enclosing function
 // if it is an error. The enclosing function returns Status or Result<T>.
-#define SQLITE_MT_RETURN_IF_ERROR(expr)                       \
+#define SQLIO_RETURN_IF_ERROR(expr)                       \
   do {                                                          \
-    const ::sqlite_mt::Status sqlite_mt_status_ = (expr);   \
-    if (!sqlite_mt_status_.ok()) {                            \
-      return sqlite_mt_status_;                               \
+    const ::sqlio::Status sqlio_status_ = (expr);   \
+    if (!sqlio_status_.ok()) {                            \
+      return sqlio_status_;                               \
     }                                                           \
   } while (false)
 
-#endif  // SQLITE_MT_CORE_STATUS_H
+#endif  // SQLIO_CORE_STATUS_H

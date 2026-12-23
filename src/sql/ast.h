@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_AST_H
-#define SQLITE_MT_SQL_AST_H
+#ifndef SQLIO_SQL_AST_H
+#define SQLIO_SQL_AST_H
 
 // The syntax tree of one SQL statement of the M4 subset (docs/sql/spec.md
 // §1, §2; roadmap M4-3). Expressions keep SQLite's shapes (src/parse.y and
@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 using ExprId = std::int32_t;
@@ -232,6 +232,6 @@ struct Statement {
 };
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_AST_H
+#endif  // SQLIO_SQL_AST_H

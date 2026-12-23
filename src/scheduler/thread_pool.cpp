@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kQueueFull(StatusCode::kLimitExceeded, "worker pool queue is full");
@@ -16,7 +16,7 @@ std::size_t worker_count(std::size_t requested) {
     return std::min<std::size_t>(std::max(1u, std::thread::hardware_concurrency()),
                                  Limits::kMaxWorkerThreadsCeiling);
   }
-  SQLITE_MT_CHECK(requested <= Limits::kMaxWorkerThreadsCeiling, "too many worker threads");
+  SQLIO_CHECK(requested <= Limits::kMaxWorkerThreadsCeiling, "too many worker threads");
   return requested;
 }
 
@@ -88,14 +88,14 @@ void ThreadPool::worker_loop() {
 }
 
 void ThreadPool::wait(const TaskHandle& handle) {
-  SQLITE_MT_CHECK(handle.valid(), "waiting for an empty task handle");
-  SQLITE_MT_CHECK(handle.state_->owner == this, "waiting for a task of another pool");
+  SQLIO_CHECK(handle.valid(), "waiting for an empty task handle");
+  SQLIO_CHECK(handle.state_->owner == this, "waiting for a task of another pool");
   scheduler_detail::TaskState& task = *handle.state_;
   std::unique_lock<std::mutex> lock(mutex_);
   if (task.phase == scheduler_detail::TaskState::Phase::kQueued) {
     // Help while waiting: nobody runs it yet, so run it here.
     const auto it = std::find(queue_.begin(), queue_.end(), handle.state_);
-    SQLITE_MT_CHECK(it != queue_.end(), "a queued task is missing from the queue");
+    SQLIO_CHECK(it != queue_.end(), "a queued task is missing from the queue");
     queue_.erase(it);
     task.phase = scheduler_detail::TaskState::Phase::kRunning;
     run(task, lock);
@@ -108,10 +108,10 @@ void ThreadPool::wait(const TaskHandle& handle) {
 }
 
 bool ThreadPool::done(const TaskHandle& handle) const {
-  SQLITE_MT_CHECK(handle.valid(), "querying an empty task handle");
-  SQLITE_MT_CHECK(handle.state_->owner == this, "querying a task of another pool");
+  SQLIO_CHECK(handle.valid(), "querying an empty task handle");
+  SQLIO_CHECK(handle.state_->owner == this, "querying a task of another pool");
   std::lock_guard<std::mutex> guard(mutex_);
   return handle.state_->phase == scheduler_detail::TaskState::Phase::kDone;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

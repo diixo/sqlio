@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace schemadef {
 namespace {
 
@@ -300,4 +300,4 @@ TEST(IndexSchemaTest, TermsResolveAsSqliteResolvesThem) {
 
 }  // namespace
 }  // namespace schemadef
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -163,4 +163,4 @@ std::string sha256_hex(std::string_view data) {
 }
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

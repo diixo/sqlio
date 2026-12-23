@@ -1,6 +1,6 @@
 // Differential libFuzzer target for SQL values (roadmap M4-2; docs/sql/spec.md
 // §3, §4): each input picks an operator, a CAST, a store into a column, a
-// built-in function or LIKE, and the values it applies to; sqlite-mt's result
+// built-in function or LIKE, and the values it applies to; sqlio's result
 // must equal the pinned SQLite's bit for bit, errors included. SQLite is the
 // test oracle only (ADR-0007): it is linked into this target, never into the
 // engine. A difference aborts.
@@ -21,9 +21,9 @@
 
 namespace {
 
-using sqlite_mt::Result;
-using sqlite_mt::StatusCode;
-using namespace sqlite_mt::sql;  // NOLINT(google-build-using-namespace)
+using sqlio::Result;
+using sqlio::StatusCode;
+using namespace sqlio::sql;  // NOLINT(google-build-using-namespace)
 using Type = Value::Type;
 
 [[noreturn]] void fail(const char* what) {

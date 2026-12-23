@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_CONFORMANCE_CORPUS_H
-#define SQLITE_MT_TESTS_CONFORMANCE_CORPUS_H
+#ifndef SQLIO_TESTS_CONFORMANCE_CORPUS_H
+#define SQLIO_TESTS_CONFORMANCE_CORPUS_H
 
 // SQLite's database files from its source tree (ADR-0009, roadmap M3-15):
 // - every row of the db table in test/fuzzdata*.db (dbid, dbcontent):
@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 
 struct CorpusImage {
@@ -40,6 +40,6 @@ struct ManifestEntry {
 std::map<std::string, ManifestEntry> load_manifest(const std::string& path);
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_CONFORMANCE_CORPUS_H
+#endif  // SQLIO_TESTS_CONFORMANCE_CORPUS_H

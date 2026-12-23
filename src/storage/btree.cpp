@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace btree {
 namespace {
 
@@ -403,4 +403,4 @@ Status scan_index(Pager& pager, PageNumber root,
 }
 
 }  // namespace btree
-}  // namespace sqlite_mt
+}  // namespace sqlio

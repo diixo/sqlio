@@ -10,7 +10,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -185,4 +185,4 @@ std::map<std::string, ManifestEntry> load_manifest(const std::string& path) {
 }
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

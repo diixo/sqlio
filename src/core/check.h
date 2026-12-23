@@ -1,9 +1,9 @@
-#ifndef SQLITE_MT_CORE_CHECK_H
-#define SQLITE_MT_CORE_CHECK_H
+#ifndef SQLIO_CORE_CHECK_H
+#define SQLIO_CORE_CHECK_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace internal {
 
 // Reports a violated precondition or invariant on stderr and aborts the
@@ -13,16 +13,16 @@ namespace internal {
                                const char* message) noexcept;
 
 }  // namespace internal
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
 // Active in every build type: a violated invariant must never continue into
 // undefined behaviour (NFR-REL-01).
-#define SQLITE_MT_CHECK(condition, message)                                \
+#define SQLIO_CHECK(condition, message)                                \
   do {                                                                       \
     if (!(condition)) {                                                      \
-      ::sqlite_mt::internal::check_failed(__FILE__, __LINE__, #condition,  \
+      ::sqlio::internal::check_failed(__FILE__, __LINE__, #condition,  \
                                             (message));                      \
     }                                                                        \
   } while (false)
 
-#endif  // SQLITE_MT_CORE_CHECK_H
+#endif  // SQLIO_CORE_CHECK_H

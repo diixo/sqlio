@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_BIND_TABLE_H
-#define SQLITE_MT_TRANSACTION_BIND_TABLE_H
+#ifndef SQLIO_TRANSACTION_BIND_TABLE_H
+#define SQLIO_TRANSACTION_BIND_TABLE_H
 
 // The binder's view of a table (roadmap M4-6): sql::BindTable from the
 // catalog, as a transaction sees it (Database::resolve_table, a validated
@@ -19,7 +19,7 @@
 #include <optional>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // The table `name` as `txn` sees it; nothing if there is none.
 Result<std::optional<sql::BindTable>> bind_table(Database& db, Transaction& txn, const std::string& name);
@@ -30,6 +30,6 @@ sql::BindTable bind_table_of(const ResolvedTable& resolved);
 // bind_table as the binder's lookup; `db` and `txn` must outlive it.
 sql::TableLookup table_lookup(Database& db, Transaction& txn);
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_BIND_TABLE_H
+#endif  // SQLIO_TRANSACTION_BIND_TABLE_H

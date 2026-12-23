@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_ORDERED_TABLE_H
-#define SQLITE_MT_STORAGE_ORDERED_TABLE_H
+#ifndef SQLIO_STORAGE_ORDERED_TABLE_H
+#define SQLIO_STORAGE_ORDERED_TABLE_H
 
 #include "core/latch.h"
 #include "storage/key_range.h"
@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // One in-memory table: keys and values are arbitrary byte strings, ordered
 // by unsigned bytewise comparison (roadmap M1-5, ADR-0002). No transaction
@@ -52,6 +52,6 @@ class OrderedTable {
   std::map<std::string, std::string, std::less<>> rows_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_ORDERED_TABLE_H
+#endif  // SQLIO_STORAGE_ORDERED_TABLE_H

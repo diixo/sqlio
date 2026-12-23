@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_FUNCTIONS_H
-#define SQLITE_MT_SQL_FUNCTIONS_H
+#ifndef SQLIO_SQL_FUNCTIONS_H
+#define SQLIO_SQL_FUNCTIONS_H
 
 // The built-in functions of M4 and LIKE, as SQLite 3.55.0 computes them
 // (docs/sql/spec.md §3.5, §4; src/func.c): each is a port of the SQLite
@@ -12,7 +12,7 @@
 
 #include <cstddef>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 // SQLite's default SQLITE_LIMIT_LIKE_PATTERN_LENGTH.
@@ -58,6 +58,6 @@ Result<Value> like(const Value& string, const Value& pattern, const Value& escap
                    std::size_t max_pattern_bytes = kDefaultLikePatternLength);
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_FUNCTIONS_H
+#endif  // SQLIO_SQL_FUNCTIONS_H

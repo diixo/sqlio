@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SCHEDULER_THREAD_POOL_H
-#define SQLITE_MT_SCHEDULER_THREAD_POOL_H
+#ifndef SQLIO_SCHEDULER_THREAD_POOL_H
+#define SQLIO_SCHEDULER_THREAD_POOL_H
 
 #include "core/result.h"
 
@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 class ThreadPool;
 
@@ -95,6 +95,6 @@ class ThreadPool {
   std::vector<std::thread> workers_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SCHEDULER_THREAD_POOL_H
+#endif  // SQLIO_SCHEDULER_THREAD_POOL_H

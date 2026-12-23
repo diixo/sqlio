@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
-#define SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
+#ifndef SQLIO_TRANSACTION_TRANSACTION_MANAGER_H
+#define SQLIO_TRANSACTION_TRANSACTION_MANAGER_H
 
 #include "core/metrics.h"
 #include "core/result.h"
@@ -28,7 +28,7 @@
 #include <optional>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 class Cursor;
 class TransactionManager;
@@ -517,6 +517,6 @@ class TransactionManager {
   Status commit_impl(Transaction& txn);
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_TRANSACTION_MANAGER_H
+#endif  // SQLIO_TRANSACTION_TRANSACTION_MANAGER_H

@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kShortHeader(StatusCode::kCorrupt, "database file shorter than its header");
@@ -20,7 +20,7 @@ constexpr Status kFreelistCount(StatusCode::kCorrupt, "freelist length differs f
 constexpr Status kShortRead(StatusCode::kIoError, "short read inside the file");
 constexpr Status kCountBeyondFile(StatusCode::kCorrupt,
                                   "database header counts more pages than the file holds");
-constexpr Status kReadOnlyFile(StatusCode::kUnsupported, "database is read-only for sqlite-mt");
+constexpr Status kReadOnlyFile(StatusCode::kUnsupported, "database is read-only for sqlio");
 constexpr Status kNotNew(StatusCode::kMisuse, "initialize() needs a new, empty database");
 constexpr Status kFull(StatusCode::kFull, "database has the maximum number of pages");
 constexpr Status kBadRelease(StatusCode::kMisuse, "releasing a page outside the database");
@@ -91,7 +91,7 @@ std::size_t Pager::shard_capacity() const noexcept {
 }
 
 void Pager::drop_cached(PageNumber number) noexcept {
-  SQLITE_MT_TEST_POINT("storage.pager.drop_cached.before");
+  SQLIO_TEST_POINT("storage.pager.drop_cached.before");
   Shard& shard = shard_of(number);
   std::lock_guard<std::mutex> guard(shard.mutex);
   const auto it = shard.cache.find(number);
@@ -194,7 +194,7 @@ Result<PageRef> Pager::page(PageNumber number, bool* checked) {
     if (!from_file.ok()) return from_file.status();
     page = std::move(from_file).value();
   }
-  SQLITE_MT_TEST_POINT("storage.pager.page.before_cache");
+  SQLIO_TEST_POINT("storage.pager.page.before_cache");
 
   std::lock_guard<std::mutex> guard(shard.mutex);
   if (epoch_.load(std::memory_order_acquire) != epoch) return page;  // possibly stale: not cached
@@ -460,7 +460,7 @@ Status Pager::flush() {
   file_size_ = std::max<std::uint64_t>(file_size_, std::uint64_t{page_count_} * page_size());
   ++epoch_;  // first: pages read before this are not cached (see page())
   for (auto& entry : dirty_) drop_cached(entry.first);  // the written pages become the cached ones
-  SQLITE_MT_TEST_POINT("storage.pager.commit.dropped");
+  SQLIO_TEST_POINT("storage.pager.commit.dropped");
   dirty_.clear();
   checked_dirty_.clear();
   has_dirty_.store(false, std::memory_order_release);
@@ -611,7 +611,7 @@ Status Pager::write_commit() {
   set_header(written);
   ++epoch_;  // first: pages read before this are not cached (see page())
   for (const auto& entry : dirty_) drop_cached(entry.first);  // read back from the WAL from now on
-  SQLITE_MT_TEST_POINT("storage.pager.commit.dropped");
+  SQLIO_TEST_POINT("storage.pager.commit.dropped");
   dirty_.clear();
   checked_dirty_.clear();
   has_dirty_.store(false, std::memory_order_release);
@@ -645,4 +645,4 @@ Result<CheckpointResult> Pager::checkpoint(CheckpointMode mode) {
   return result;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

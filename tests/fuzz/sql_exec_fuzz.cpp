@@ -27,11 +27,11 @@
 
 namespace {
 
-using sqlite_mt::Result;
-using sqlite_mt::Status;
-using sqlite_mt::api::Session;
-using sqlite_mt::api::Statement;
-using sqlite_mt::sqlite_format::Value;
+using sqlio::Result;
+using sqlio::Status;
+using sqlio::api::Session;
+using sqlio::api::Statement;
+using sqlio::sqlite_format::Value;
 
 const char* const kTokens[] = {
     "SELECT", "FROM", "WHERE", "ORDER", "BY", "LIMIT", "OFFSET", "AS", "INSERT", "INTO", "VALUES", "DEFAULT",
@@ -94,20 +94,20 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   } else {
     std::uint64_t seed = 0;
     for (std::size_t i = 1; i < size && i <= 8; ++i) seed = seed << 8 | data[i];
-    sqlite_mt::conformance::SqlGenerator gen(seed);
+    sqlio::conformance::SqlGenerator gen(seed);
     for (const std::string& sql : gen.schema()) text += sql + ";\n";
     for (int i = 0; i < kMaxStatements - 4; ++i) text += gen.statement() + ";\n";
   }
   text = std::string(text.c_str());  // up to the first NUL, as a C caller passes it
 
-  sqlite_mt::MemoryVfs vfs;
-  sqlite_mt::StorageOptions create;
+  sqlio::MemoryVfs vfs;
+  sqlio::StorageOptions create;
   create.create = true;
-  Result<std::unique_ptr<sqlite_mt::Database>> opened = sqlite_mt::Database::open(vfs, "fuzz.db", create);
+  Result<std::unique_ptr<sqlio::Database>> opened = sqlio::Database::open(vfs, "fuzz.db", create);
   if (!opened.ok()) std::abort();
-  sqlite_mt::Database& db = *opened.value();
+  sqlio::Database& db = *opened.value();
   {
-    sqlite_mt::api::SessionOptions options;
+    sqlio::api::SessionOptions options;
     options.max_value_size = 1 << 20;
     options.max_result_buffer = 4 << 20;
     options.timeout = std::chrono::milliseconds(100);

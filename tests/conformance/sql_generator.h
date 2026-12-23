@@ -1,7 +1,7 @@
-#ifndef SQLITE_MT_TESTS_CONFORMANCE_SQL_GENERATOR_H
-#define SQLITE_MT_TESTS_CONFORMANCE_SQL_GENERATOR_H
+#ifndef SQLIO_TESTS_CONFORMANCE_SQL_GENERATOR_H
+#define SQLIO_TESTS_CONFORMANCE_SQL_GENERATOR_H
 
-// A grammar-based random SQL generator over sqlite-mt's M4 subset
+// A grammar-based random SQL generator over sqlio's M4 subset
 // (docs/sql/spec.md; roadmap M4-11a), for the SQL differential harness.
 // The same seed gives the same statements on every platform (only
 // std::mt19937_64 and its raw output are used).
@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 
 class SqlGenerator {
@@ -74,6 +74,6 @@ class SqlGenerator {
 };
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_CONFORMANCE_SQL_GENERATOR_H
+#endif  // SQLIO_TESTS_CONFORMANCE_SQL_GENERATOR_H

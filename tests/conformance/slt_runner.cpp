@@ -17,7 +17,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -166,7 +166,7 @@ bool unsupported(const Status& s) {
   return s.code() == StatusCode::kUnsupported && s.detail() != StatusDetail::kReadOnly;
 }
 
-// The statements of `sql` as sqlite-mt's parser splits them; a text that
+// The statements of `sql` as sqlio's parser splits them; a text that
 // does not parse runs to the next ';' token (as sql_differential's
 // split_statements).
 std::vector<std::string> statements_of(std::string_view sql) {
@@ -441,4 +441,4 @@ SltResult run_slt(std::string_view text) {
 }
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

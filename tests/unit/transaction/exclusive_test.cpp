@@ -19,7 +19,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using std::chrono::milliseconds;
@@ -383,4 +383,4 @@ TEST(ExclusiveTest, ADroppedExclusiveTransactionGivesTheTokenBack) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

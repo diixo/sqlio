@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_LEXER_H
-#define SQLITE_MT_SQL_LEXER_H
+#ifndef SQLIO_SQL_LEXER_H
+#define SQLIO_SQL_LEXER_H
 
 // SQL tokens as SQLite 3.55.0 splits text into them (docs/sql/spec.md §1;
 // roadmap M4-3): a port of sqlite3GetToken (src/tokenize.c) with SQLite's
@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 // Token codes. The keyword codes are SQLite's: several keywords share one
@@ -215,6 +215,6 @@ bool is_id_char(unsigned char c) noexcept;
 bool falls_back_to_id(Tk type) noexcept;
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_LEXER_H
+#endif  // SQLIO_SQL_LEXER_H

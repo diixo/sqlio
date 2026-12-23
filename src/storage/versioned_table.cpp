@@ -9,7 +9,7 @@
 #include <mutex>
 #include <shared_mutex>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 bool is_expired(const std::atomic<bool>* expired) noexcept {
@@ -27,7 +27,7 @@ VersionedTable::VersionedTable()
 
 VersionedTable::VersionedTable(std::unique_ptr<TableBase> base)
     : id_(next_auto_table_id.fetch_add(1, std::memory_order_relaxed)), base_(std::move(base)) {
-  SQLITE_MT_CHECK(base_ != nullptr, "a durable table needs a base");
+  SQLIO_CHECK(base_ != nullptr, "a durable table needs a base");
 }
 
 Lookup VersionedTable::base_lookup(std::string_view key) const {
@@ -46,12 +46,12 @@ Lookup VersionedTable::base_lookup(std::string_view key) const {
 }
 
 VersionedTable::VersionedTable(TableId id) : id_(id) {
-  SQLITE_MT_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
+  SQLIO_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
 }
 
 VersionedTable::VersionedTable(std::unique_ptr<TableBase> base, TableId id) : id_(id), base_(std::move(base)) {
-  SQLITE_MT_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
-  SQLITE_MT_CHECK(base_ != nullptr, "a durable table needs a base");
+  SQLIO_CHECK(id != 0 && id < kFirstAutoTableId, "explicit table id out of range");
+  SQLIO_CHECK(base_ != nullptr, "a durable table needs a base");
 }
 
 void VersionedTable::set_dropped() {
@@ -74,7 +74,7 @@ const VersionedTable::Version* VersionedTable::visible(const Chain& chain, Times
 
 Lookup VersionedTable::get(std::string_view key, Timestamp snapshot,
                            const std::atomic<bool>* expired) const {
-  SQLITE_MT_TEST_POINT("storage.versioned_table.read.before_latch");
+  SQLIO_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
   Lookup lookup;
   if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
@@ -114,8 +114,8 @@ Lookup VersionedTable::get(std::string_view key, Timestamp snapshot, const Stage
 VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp snapshot,
                                                std::size_t max_rows,
                                                const std::atomic<bool>* expired) const {
-  SQLITE_MT_CHECK(max_rows > 0, "scan batch size must be positive");
-  SQLITE_MT_TEST_POINT("storage.versioned_table.read.before_latch");
+  SQLIO_CHECK(max_rows > 0, "scan batch size must be positive");
+  SQLIO_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
   if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
     ScanBatch batch;
@@ -235,7 +235,7 @@ void VersionedTable::update_base(const std::function<void(TableBase&)>& update) 
 }
 
 Status VersionedTable::prepare_install(const StagedWrites& writes, std::unique_lock<SharedLatch>* keep_latch) {
-  SQLITE_MT_TEST_POINT("storage.versioned_table.prepare_install.before_latch");
+  SQLIO_TEST_POINT("storage.versioned_table.prepare_install.before_latch");
   std::unique_lock<SharedLatch> guard(latch_);
   // A durable base may now hold changes that a failure would drop: hand
   // the latch to the caller, so that no reader is inside them meanwhile.
@@ -288,8 +288,8 @@ void VersionedTable::abandon_base() noexcept {
 }
 
 void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noexcept {
-  SQLITE_MT_CHECK(cts != kNoTimestamp, "install needs a commit timestamp");
-  SQLITE_MT_TEST_POINT("storage.versioned_table.install.before_latch");
+  SQLIO_CHECK(cts != kNoTimestamp, "install needs a commit timestamp");
+  SQLIO_TEST_POINT("storage.versioned_table.install.before_latch");
   // Not moved as a whole: that may allocate (MSVC), and nothing here may fail.
   StagedWrites::Map& entries = writes.entries_to_move();
   std::unique_lock<SharedLatch> guard(latch_);
@@ -297,9 +297,9 @@ void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noex
   // anything is installed.
   for (const auto& write : entries) {
     const auto it = rows_.find(write.first);
-    SQLITE_MT_CHECK(it != rows_.end() && it->second.capacity() > it->second.size(),
+    SQLIO_CHECK(it != rows_.end() && it->second.capacity() > it->second.size(),
                       "install without prepare_install");
-    SQLITE_MT_CHECK(it->second.empty() || it->second.back().cts < cts,
+    SQLIO_CHECK(it->second.empty() || it->second.back().cts < cts,
                       "commit timestamps must increase per key");
   }
   for (auto& write : entries) {
@@ -313,13 +313,13 @@ void VersionedTable::install_prepared(StagedWrites&& writes, Timestamp cts) noex
 void VersionedTable::install(const StagedWrites& writes, Timestamp cts) {
   StagedWrites copy = writes;
   const Status prepared = prepare_install(copy);
-  SQLITE_MT_CHECK(prepared.ok(), "install: preparing failed");
+  SQLIO_CHECK(prepared.ok(), "install: preparing failed");
   install_prepared(std::move(copy), cts);
 }
 
 VersionedTable::CollectBatch VersionedTable::collect(
     Timestamp horizon, const std::optional<std::string>& resume_after, std::size_t max_keys) {
-  SQLITE_MT_CHECK(max_keys > 0, "collect batch size must be positive");
+  SQLIO_CHECK(max_keys > 0, "collect batch size must be positive");
   CollectBatch batch;
   std::unique_lock<SharedLatch> guard(latch_);
   auto it = resume_after.has_value() ? rows_.upper_bound(*resume_after) : rows_.begin();
@@ -382,4 +382,4 @@ std::size_t VersionedTable::version_count(std::string_view key) const {
   return it == rows_.end() ? 0 : it->second.size();
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

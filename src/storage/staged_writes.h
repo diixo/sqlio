@@ -1,7 +1,7 @@
-#ifndef SQLITE_MT_STORAGE_STAGED_WRITES_H
-#define SQLITE_MT_STORAGE_STAGED_WRITES_H
+#ifndef SQLIO_STORAGE_STAGED_WRITES_H
+#define SQLIO_STORAGE_STAGED_WRITES_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
 #include <cstddef>
 #include <functional>
@@ -11,7 +11,7 @@
 #include <string_view>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // The private writes of one transaction to one table (ADR-0001 "Execution"):
 // nothing shared changes until commit installs them. The last write to a key
@@ -60,6 +60,6 @@ class StagedWrites {
   Map writes_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_STAGED_WRITES_H
+#endif  // SQLIO_STORAGE_STAGED_WRITES_H

@@ -93,10 +93,10 @@ jobs:
           set -o pipefail
           cmake --preset linux-clang-bench 2>&1 | tee -a configure.log
           cmake --build --preset linux-clang-bench 2>&1 | tee -a build.log
-          if grep -q SQLITE_MT_TEST_POINTS build/linux-clang-bench/build.ninja; then
+          if grep -q SQLIO_TEST_POINTS build/linux-clang-bench/build.ninja; then
             echo "::error::the bench preset compiles the engine's test points"; exit 1
           fi
-          build/linux-clang-bench/bench/sqlite_mt_bench --scale 0.002 --repetitions 1 --dir "$RUNNER_TEMP/bench" 2>&1 | tee -a test.log
+          build/linux-clang-bench/bench/sqlio_bench --scale 0.002 --repetitions 1 --dir "$RUNNER_TEMP/bench" 2>&1 | tee -a test.log
 
       - name: Report failures as annotations
         if: failure() && runner.os != 'Windows'

@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_DURABLE_TABLE_H
-#define SQLITE_MT_STORAGE_DURABLE_TABLE_H
+#ifndef SQLIO_STORAGE_DURABLE_TABLE_H
+#define SQLIO_STORAGE_DURABLE_TABLE_H
 
 // Tables of a SQLite file as transactional tables (roadmap M3-12, ADR-0002
 // M3): the table b-tree holds the latest committed version of every row,
@@ -17,7 +17,7 @@
 #include <optional>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // The base of a rowid table, in a Pager. Calls run under the owning
 // VersionedTable's latch (shared for get and scan, exclusive for apply), so
@@ -28,7 +28,7 @@ class BtreeTableBase final : public TableBase {
   // Table `name` of the database (names compare without case). NOT_FOUND
   // if there is none; UNSUPPORTED for a table with indexes (kept in step
   // from M6) or an AUTOINCREMENT table without sqlite_sequence. A table of
-  // a file that is read-only for sqlite-mt can be read; apply() then fails
+  // a file that is read-only for sqlio can be read; apply() then fails
   // with UNSUPPORTED.
   static Result<std::unique_ptr<BtreeTableBase>> open(Pager& pager, const std::string& name);
 
@@ -87,6 +87,6 @@ Result<std::unique_ptr<VersionedTable>> open_durable_table(Pager& pager, const s
 // an AUTOINCREMENT table, as SQLite does).
 Status delete_sequence_row(Pager& pager, const std::string& name);
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_DURABLE_TABLE_H
+#endif  // SQLIO_STORAGE_DURABLE_TABLE_H

@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_INTERLEAVING_H
-#define SQLITE_MT_TESTS_SUPPORT_INTERLEAVING_H
+#ifndef SQLIO_TESTS_SUPPORT_INTERLEAVING_H
+#define SQLIO_TESTS_SUPPORT_INTERLEAVING_H
 
 // Deterministic interleaving harness (roadmap M2-1 and M2-1b,
 // docs/testing/strategy.md "Deterministic interleaving"). A test declares
@@ -65,7 +65,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 class Interleaving {
@@ -78,7 +78,7 @@ class Interleaving {
   };
 
   ActorId actor(std::string name) {
-    SQLITE_MT_CHECK(!ran_, "actor() after run()");
+    SQLIO_CHECK(!ran_, "actor() after run()");
     actors_.push_back(std::move(name));
     async_outstanding_.push_back(false);
     in_body_.push_back(nullptr);
@@ -86,16 +86,16 @@ class Interleaving {
   }
 
   void step(ActorId actor, std::string label, std::function<void()> body) {
-    SQLITE_MT_CHECK(!ran_, "step() after run()");
-    SQLITE_MT_CHECK(actor < actors_.size(), "step() for an unknown actor");
-    SQLITE_MT_CHECK(!async_outstanding_[actor], "step() for an actor whose async step is not awaited yet");
+    SQLIO_CHECK(!ran_, "step() after run()");
+    SQLIO_CHECK(actor < actors_.size(), "step() for an unknown actor");
+    SQLIO_CHECK(!async_outstanding_[actor], "step() for an actor whose async step is not awaited yet");
     entries_.push_back(Entry{Kind::kStep, actor, std::move(label), std::move(body), 0, {}});
   }
 
   AsyncStep step_async(ActorId actor, std::string label, std::function<void()> body) {
-    SQLITE_MT_CHECK(!ran_, "step_async() after run()");
-    SQLITE_MT_CHECK(actor < actors_.size(), "step_async() for an unknown actor");
-    SQLITE_MT_CHECK(!async_outstanding_[actor], "step_async() for an actor whose async step is not awaited yet");
+    SQLIO_CHECK(!ran_, "step_async() after run()");
+    SQLIO_CHECK(actor < actors_.size(), "step_async() for an unknown actor");
+    SQLIO_CHECK(!async_outstanding_[actor], "step_async() for an actor whose async step is not awaited yet");
     async_outstanding_[actor] = true;
     const std::size_t index = asyncs_.size();
     asyncs_.push_back(AsyncState{label, actor, false, false, false});
@@ -105,16 +105,16 @@ class Interleaving {
 
   void expect_pending(AsyncStep handle, std::string label,
                       std::chrono::milliseconds grace = std::chrono::milliseconds(50)) {
-    SQLITE_MT_CHECK(!ran_, "expect_pending() after run()");
-    SQLITE_MT_CHECK(handle.index < asyncs_.size(), "expect_pending() for an unknown async step");
-    SQLITE_MT_CHECK(!asyncs_[handle.index].awaited, "expect_pending() after await_async()");
+    SQLIO_CHECK(!ran_, "expect_pending() after run()");
+    SQLIO_CHECK(handle.index < asyncs_.size(), "expect_pending() for an unknown async step");
+    SQLIO_CHECK(!asyncs_[handle.index].awaited, "expect_pending() after await_async()");
     entries_.push_back(Entry{Kind::kExpectPending, 0, std::move(label), nullptr, handle.index, grace});
   }
 
   void await_async(AsyncStep handle, std::string label) {
-    SQLITE_MT_CHECK(!ran_, "await_async() after run()");
-    SQLITE_MT_CHECK(handle.index < asyncs_.size(), "await_async() for an unknown async step");
-    SQLITE_MT_CHECK(!asyncs_[handle.index].awaited, "async step awaited twice");
+    SQLIO_CHECK(!ran_, "await_async() after run()");
+    SQLIO_CHECK(handle.index < asyncs_.size(), "await_async() for an unknown async step");
+    SQLIO_CHECK(!asyncs_[handle.index].awaited, "async step awaited twice");
     asyncs_[handle.index].awaited = true;
     async_outstanding_[asyncs_[handle.index].actor] = false;
     entries_.push_back(Entry{Kind::kAwait, 0, std::move(label), nullptr, handle.index, {}});
@@ -123,9 +123,9 @@ class Interleaving {
   // Runs the script once. Returns "" on success, or which entry failed and
   // why. Aborts the process if one entry takes longer than `step_timeout`.
   std::string run(std::chrono::milliseconds step_timeout = std::chrono::seconds(30)) {
-    SQLITE_MT_CHECK(!ran_, "run() called twice");
+    SQLIO_CHECK(!ran_, "run() called twice");
     for (const AsyncState& async : asyncs_) {
-      SQLITE_MT_CHECK(async.awaited, "async step without await_async");
+      SQLIO_CHECK(async.awaited, "async step without await_async");
     }
     ran_ = true;
 
@@ -336,6 +336,6 @@ class Interleaving {
 };
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_INTERLEAVING_H
+#endif  // SQLIO_TESTS_SUPPORT_INTERLEAVING_H

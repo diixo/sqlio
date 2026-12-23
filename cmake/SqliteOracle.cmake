@@ -38,7 +38,7 @@ endif()
 
 # The engine must never link SQLite (ADR-0007, CON-04, NFR-DEP-01).
 foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
-  get_target_property(engine_libraries sqlite_mt ${property})
+  get_target_property(engine_libraries sqlio ${property})
   if(engine_libraries AND "sqlite3_oracle" IN_LIST engine_libraries)
     message(FATAL_ERROR "the engine library links the SQLite test oracle")
   endif()

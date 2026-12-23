@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_HISTORY_H
-#define SQLITE_MT_TESTS_SUPPORT_HISTORY_H
+#ifndef SQLIO_TESTS_SUPPORT_HISTORY_H
+#define SQLIO_TESTS_SUPPORT_HISTORY_H
 
 // History recorder types and serializability checker (roadmap M2-7,
 // ADR-0001 "Why this is serializable", INV-04, docs/testing/strategy.md
@@ -52,7 +52,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 enum class OpKind { kGet, kPut, kErase, kInsert, kScan };
@@ -534,6 +534,6 @@ inline std::string describe_history(const std::vector<TxnRecord>& txns) {
 }
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_HISTORY_H
+#endif  // SQLIO_TESTS_SUPPORT_HISTORY_H

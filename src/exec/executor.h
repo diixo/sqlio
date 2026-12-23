@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_EXEC_EXECUTOR_H
-#define SQLITE_MT_EXEC_EXECUTOR_H
+#ifndef SQLIO_EXEC_EXECUTOR_H
+#define SQLIO_EXEC_EXECUTOR_H
 
 // The executor of the M4 SQL subset (roadmap M4-7; docs/sql/spec.md §2.3 to
 // §2.6, §5; ADR-0003): runs a bound statement in a transaction, one row at
@@ -42,7 +42,7 @@
 #include <memory>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 
 // The messages of a taken rowid (SQLITE_CONSTRAINT_PRIMARYKEY and
@@ -103,6 +103,6 @@ struct WriteResult {
 Status run_write(const Context& context, WriteResult* result);
 
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_EXEC_EXECUTOR_H
+#endif  // SQLIO_EXEC_EXECUTOR_H

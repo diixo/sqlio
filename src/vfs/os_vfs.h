@@ -1,12 +1,12 @@
-#ifndef SQLITE_MT_VFS_OS_VFS_H
-#define SQLITE_MT_VFS_OS_VFS_H
+#ifndef SQLIO_VFS_OS_VFS_H
+#define SQLIO_VFS_OS_VFS_H
 
 #include "vfs/vfs.h"
 
 #include <memory>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // The real file system (roadmap M3-5; docs/file_format/spec.md §11-12;
 // architecture §7). Paths are UTF-8. Thread-safe; a File may be used from
@@ -62,6 +62,6 @@ class OsVfs final : public Vfs {
   std::shared_ptr<State> state_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_VFS_OS_VFS_H
+#endif  // SQLIO_VFS_OS_VFS_H

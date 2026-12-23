@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_CHILD_PROCESS_H
-#define SQLITE_MT_TESTS_SUPPORT_CHILD_PROCESS_H
+#ifndef SQLIO_TESTS_SUPPORT_CHILD_PROCESS_H
+#define SQLIO_TESTS_SUPPORT_CHILD_PROCESS_H
 
 // Runs one test of this test binary in a child process (a real second
 // process on every platform, not a fork: the child shares no state with
@@ -39,7 +39,7 @@
 #include <vector>
 #endif
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 // The path of the running test binary.
@@ -186,6 +186,6 @@ inline std::string environment_value(const char* variable) {
 }
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_CHILD_PROCESS_H
+#endif  // SQLIO_TESTS_SUPPORT_CHILD_PROCESS_H

@@ -4,7 +4,7 @@
 #include <thread>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kInterrupted(StatusCode::kInterrupted, "statement interrupted");
@@ -200,4 +200,4 @@ Status Connection::execute_autocommit(const Body& body) {
   }
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 TEST(SnapshotRegistryTest, StartsAtZero) {
@@ -230,4 +230,4 @@ TEST_F(SnapshotRegistryDeathTest, SharingNeedsAnActiveSnapshot) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

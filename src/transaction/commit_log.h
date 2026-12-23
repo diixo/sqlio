@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_COMMIT_LOG_H
-#define SQLITE_MT_TRANSACTION_COMMIT_LOG_H
+#ifndef SQLIO_TRANSACTION_COMMIT_LOG_H
+#define SQLIO_TRANSACTION_COMMIT_LOG_H
 
 // Where a TransactionManager makes commits durable (roadmap M3-12b;
 // ADR-0001 commit protocol, architecture §4: Accepted → Durable →
@@ -7,7 +7,7 @@
 
 #include "core/status.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 
 class CommitLog {
  public:
@@ -31,6 +31,6 @@ class CommitLog {
   virtual Status checkpoint() = 0;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_COMMIT_LOG_H
+#endif  // SQLIO_TRANSACTION_COMMIT_LOG_H

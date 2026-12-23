@@ -4,13 +4,13 @@
 
 ## Context
 
-sqlite-mt reads and writes SQLite format 3 files (ADR-0007), and its Python module is meant to replace `sqlite3` (ADR-0004, ADR-0006). Applications, the Python driver and Django use SQLite through its C API (319 functions in SQLite 3.55.0). A full SQLite C ABI is out of scope (requirements §4), but each family of functions those clients need should have an equivalent in sqlite-mt's own C ABI (M4) and Python layer (M5), with the same meaning where the concurrency model allows.
+sqlio reads and writes SQLite format 3 files (ADR-0007), and its Python module is meant to replace `sqlite3` (ADR-0004, ADR-0006). Applications, the Python driver and Django use SQLite through its C API (319 functions in SQLite 3.55.0). A full SQLite C ABI is out of scope (requirements §4), but each family of functions those clients need should have an equivalent in sqlio's own C ABI (M4) and Python layer (M5), with the same meaning where the concurrency model allows.
 
 Some SQLite semantics assume one writer at a time:
 
-- Applications expect `SQLITE_BUSY` before a write, almost never at `COMMIT`; sqlite-mt fails at commit with `CONFLICT`.
-- `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` take the write lock in SQLite, after which the transaction cannot fail because of other writers. Django 5.1+ can issue `BEGIN IMMEDIATE` (to verify in M6). sqlite-mt has no global writer lock, and the compatibility matrix left their meaning open.
-- Hooks (`commit_hook`, `update_hook`) run inside the commit in SQLite; sqlite-mt runs no user code inside the commit critical section (INV-06).
+- Applications expect `SQLITE_BUSY` before a write, almost never at `COMMIT`; sqlio fails at commit with `CONFLICT`.
+- `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` take the write lock in SQLite, after which the transaction cannot fail because of other writers. Django 5.1+ can issue `BEGIN IMMEDIATE` (to verify in M6). sqlio has no global writer lock, and the compatibility matrix left their meaning open.
+- Hooks (`commit_hook`, `update_hook`) run inside the commit in SQLite; sqlio runs no user code inside the commit critical section (INV-06).
 - ADR-0001 forbids an autocommit retry once a user-defined function ran. Django registers functions on every connection, so retries would be off for many ORM statements.
 - ADR-0001 records that large DDL may conflict repeatedly under write load (starvation) and expects "a bounded-retry-then-exclusive-mode policy".
 
@@ -24,7 +24,7 @@ Some SQLite semantics assume one writer at a time:
 
 ### Exclusive transactions (option B)
 
-- `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` both start an **exclusive transaction**. In SQLite's WAL mode the two are equivalent, and readers are never blocked; sqlite-mt keeps both properties.
+- `BEGIN IMMEDIATE` and `BEGIN EXCLUSIVE` both start an **exclusive transaction**. In SQLite's WAL mode the two are equivalent, and readers are never blocked; sqlio keeps both properties.
 - **The token and the commit mutex:** the token is taken and released only while holding the commit mutex, and a commit that has writes checks the token after taking the commit mutex, inside the critical section. If another transaction holds the token, that commit releases the mutex without changing anything and waits for the token, then starts its critical section again. So no write can be accepted between "the token is free" and "the token is taken".
 - **Begin:** the transaction takes the token. While another exclusive transaction holds it, the `BEGIN` waits. Then, without holding any mutex or latch, it waits until every accepted commit is visible (`visible_ts` equals the last assigned CTS; from M3 that means durable), and only then takes its snapshot. So its snapshot contains every write that was accepted before it. Both waits count against the connection's `timeout` (D23) and end with `BUSY_TIMEOUT`, the counterpart of SQLite's `SQLITE_BUSY`, giving the token back. The visibility wait also ends with `IO_ERROR` if the database becomes read-only until reopen, like the autocommit retry wait (ADR-0001). Waiting `BEGIN`s take the token in arrival order. A `BEGIN` that is waiting also has priority over commits with writes that have not yet entered their critical section, so a steady stream of commits cannot starve it.
 - **While held:** other transactions keep reading and running statements. A commit with writes waits for the token as described above. That wait counts against its `timeout` and ends with `BUSY_TIMEOUT`, and the transaction then **stays active**: the caller may retry `COMMIT` or roll back, as after `SQLITE_BUSY` in SQLite. Read-only commits do not wait.
@@ -40,7 +40,7 @@ A user-defined function registered as deterministic or innocuous (`SQLITE_DETERM
 
 The C ABI reports each `StatusCode` together with the SQLite result code an application expects. Python exceptions carry `sqlite_errorcode` and `sqlite_errorname`, as CPython 3.11+ does. The Python column follows CPython's mapping of SQLite codes to exceptions (`Modules/_sqlite/util.c`); it is checked against CPython before M5.
 
-| sqlite-mt | SQLite code | Python exception |
+| sqlio | SQLite code | Python exception |
 |---|---|---|
 | `CONFLICT` | `SQLITE_BUSY_SNAPSHOT` ("the snapshot is stale, restart the transaction", so SQLite retry loops work) | `OperationalError` |
 | `BUSY_TIMEOUT` | `SQLITE_BUSY` | `OperationalError` |
@@ -54,7 +54,7 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN` | `SQLITE_IOERR`; extended: `SQLITE_IOERR` for `IO_ERROR`, `SQLITE_IOERR_FSYNC` for `COMMIT_OUTCOME_UNKNOWN` (chosen in M4-10) | `OperationalError` |
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
 | `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` | `DatabaseError` |
-| `UNSUPPORTED` on a file that is read-only for sqlite-mt | `SQLITE_READONLY` | `OperationalError` |
+| `UNSUPPORTED` on a file that is read-only for sqlio | `SQLITE_READONLY` | `OperationalError` |
 | `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` or `NotSupportedError` |
 | `LIMIT_EXCEEDED` | `SQLITE_TOOBIG` for an SQL text or a value that is too long; `SQLITE_RANGE` for a bind index out of range; `SQLITE_ERROR` for the limits SQLite reports so (too many columns, a `?NNN` out of range, an expression too deep; M4-1) | `DataError` for `SQLITE_TOOBIG`, `InterfaceError` for `SQLITE_RANGE` (as CPython), `OperationalError` for `SQLITE_ERROR` |
 | `MISUSE` | `SQLITE_MISUSE` | `InterfaceError` (as CPython maps `SQLITE_MISUSE`; misuse the Python layer detects itself, such as a closed cursor, stays `ProgrammingError`) |
@@ -68,7 +68,7 @@ These are added to the C ABI (FR-API-01) or to later milestones (roadmap):
 - **M4:**
   - Open flags (read-only, read-write, create), `:memory:` and URI filenames (`mode=ro`, `mode=memory`).
   - `close_v2` semantics: closing with live statements is deferred until they end.
-  - `db_readonly`: a file that is read-only for sqlite-mt (ADR-0007) can be detected.
+  - `db_readonly`: a file that is read-only for sqlio (ADR-0007) can be detected.
   - `changes64`, `total_changes64`, `last_insert_rowid`: the values of the attempt that committed, never of a discarded autocommit attempt.
   - `get_autocommit`, `txn_state`.
   - `stmt_readonly`: a read-only statement in autocommit starts a read-only transaction.
@@ -101,11 +101,11 @@ These are added to the C ABI (FR-API-01) or to later milestones (roadmap):
 
 ## Consequences
 
-- Code written for SQLite keeps working: its `BEGIN IMMEDIATE` transactions never fail with a conflict, and its `SQLITE_BUSY_SNAPSHOT` / `SQLITE_BUSY` retry loops also handle sqlite-mt's commit-time conflicts.
+- Code written for SQLite keeps working: its `BEGIN IMMEDIATE` transactions never fail with a conflict, and its `SQLITE_BUSY_SNAPSHOT` / `SQLITE_BUSY` retry loops also handle sqlio's commit-time conflicts.
 - An exclusive transaction stops other writers' commits while it runs, as SQLite does. Workloads that use `BEGIN IMMEDIATE` everywhere lose most of the multi-writer gain; this is documented, and plain `BEGIN` is the way to get concurrent writers.
 - The commit protocol gets one more state (waiting for the token); a commit with writes checks the token inside the critical section, and waiting `BEGIN`s are served in order ahead of new commits.
 - As in SQLite, a thread that holds the token on one connection and commits writes on another connection stalls until its timeout: the second commit waits for a token only that thread can release. Documented; the same pattern gives `SQLITE_BUSY` in SQLite.
-- `txn_state` reports READ from `BEGIN`, because sqlite-mt takes its snapshot at begin (SQLite: at the first read). Documented in the compatibility matrix.
+- `txn_state` reports READ from `BEGIN`, because sqlio takes its snapshot at begin (SQLite: at the first read). Documented in the compatibility matrix.
 - Rowids and change counts of retried autocommit statements come from the committed attempt; rowid gaps remain possible (requirements §5 item 3).
 - Claims marked "to verify" (Django's `BEGIN IMMEDIATE` option, its in-memory test URIs, function registration in 5.2) are checked against Django and CPython sources before M6 relies on them.
 

@@ -29,7 +29,7 @@ Stock SQLite already supports multiple readers and reader/writer overlap in WAL 
 | Database files | A new, documented, versioned and platform-neutral file format; SQLite binary file compatibility is not required initially |
 | Existing SQLite data | Provide a logical import/export or migration tool; never open a SQLite-format file for writing as though it were the new format |
 
-The default Python import is a separate package (e.g. `import sqlite_mt as sqlite3`). Do not overwrite or monkey-patch the standard-library `sqlite3` module, replace its native extension inside an installed CPython distribution, or advertise complete drop-in compatibility before tests prove it. A true replacement for CPython's SQLite library is an optional later deliverable requiring much more C API and behavioral compatibility.
+The default Python import is a separate package (e.g. `import sqlio as sqlite3`). Do not overwrite or monkey-patch the standard-library `sqlite3` module, replace its native extension inside an installed CPython distribution, or advertise complete drop-in compatibility before tests prove it. A true replacement for CPython's SQLite library is an optional later deliverable requiring much more C API and behavioral compatibility.
 
 ### 1.2 Success criteria
 
@@ -147,11 +147,11 @@ Avoid circular dependencies. Define how transaction manager, storage and WAL coo
 ### 4.2 Source layout (proposed)
 
 ```text
-sqlite-mt/
+sqlio/
   CMakeLists.txt
   README.md
   LICENSE                       # owner approval required
-  include/sqlite_mt/           # stable public headers
+  include/sqlio/           # stable public headers
   src/
     api/
     catalog/
@@ -170,8 +170,8 @@ sqlite-mt/
   bindings/python/
   python/
     pyproject.toml
-    sqlite_mt/
-    sqlite_mt_django/
+    sqlio/
+    sqlio_django/
   tools/
     cli/
     import_export/
@@ -324,7 +324,7 @@ Define opaque C ABI handles (database/connection/statement); native C++ façade 
 Example desired interface (illustrative, not code that exists today):
 
 ```python
-import sqlite_mt as sqlite3
+import sqlio as sqlite3
 
 conn = sqlite3.connect("app.multidb", timeout=5.0)
 try:
@@ -357,14 +357,14 @@ Launch independent threads, each opening its own connection to the same fresh da
 
 ## 9. Django integration
 
-Create a separate backend module, e.g. `sqlite_mt_django`, implementing the required Django backend interfaces. Do not reuse the stock SQLite backend unchanged unless a documented compatibility analysis and tests show it is safe.
+Create a separate backend module, e.g. `sqlio_django`, implementing the required Django backend interfaces. Do not reuse the stock SQLite backend unchanged unless a documented compatibility analysis and tests show it is safe.
 
 Target configuration example:
 
 ```python
 DATABASES = {
     "default": {
-        "ENGINE": "sqlite_mt_django",
+        "ENGINE": "sqlio_django",
         "NAME": BASE_DIR / "db.multidb",
         "OPTIONS": {"timeout": 5.0},
     },
@@ -482,10 +482,10 @@ The specification uses the following proposed defaults to avoid silent assumptio
 
 | Decision | Proposed default |
 |---|---|
-| Product/API name | Working name `sqlite-mt`; final naming and availability check later |
+| Product/API name | Working name `sqlio`; final naming and availability check later |
 | Source strategy | New C++17 core; optional reuse of isolated licensed parser/reference components only by approval |
 | Physical compatibility | New file format; provide logical SQLite migration |
-| Python compatibility | Separate DB-API driver, `import sqlite_mt as sqlite3`; no stdlib replacement |
+| Python compatibility | Separate DB-API driver, `import sqlio as sqlite3`; no stdlib replacement |
 | Concurrency scope | Threaded multi-writer core first, multi-process compatibility as explicit later gate |
 | Isolation | Serializable default via conservative MVCC/OCC validation |
 | Platform order | Linux first for development if useful; do not release support claims before Windows/macOS CI |

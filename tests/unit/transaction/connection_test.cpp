@@ -15,7 +15,7 @@
 #include <string>
 #include <thread>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -508,4 +508,4 @@ TEST(WaitVisibleTest, WakesUpWhenTheCommitIsPublished) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

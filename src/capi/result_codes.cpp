@@ -1,40 +1,40 @@
 #include "capi/result_codes.h"
 
-#include "sqlite_mt/sqlite_mt.h"
+#include "sqlio/sqlio.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace capi {
 
 int extended_code(const Status& status) noexcept {
   switch (status.code()) {
-    case StatusCode::kOk: return SQLITE_MT_OK;
-    case StatusCode::kConflict: return SQLITE_MT_BUSY_SNAPSHOT;
-    case StatusCode::kBusyTimeout: return SQLITE_MT_BUSY;
-    case StatusCode::kSnapshotTooOld: return SQLITE_MT_ABORT;
-    case StatusCode::kAbort: return SQLITE_MT_ABORT_ROLLBACK;
+    case StatusCode::kOk: return SQLIO_OK;
+    case StatusCode::kConflict: return SQLIO_BUSY_SNAPSHOT;
+    case StatusCode::kBusyTimeout: return SQLIO_BUSY;
+    case StatusCode::kSnapshotTooOld: return SQLIO_ABORT;
+    case StatusCode::kAbort: return SQLIO_ABORT_ROLLBACK;
     case StatusCode::kConstraint:
-      if (status.detail() == StatusDetail::kPrimaryKey) return SQLITE_MT_CONSTRAINT_PRIMARYKEY;
-      if (status.detail() == StatusDetail::kRowid) return SQLITE_MT_CONSTRAINT_ROWID;
-      return SQLITE_MT_CONSTRAINT;
-    case StatusCode::kMismatch: return SQLITE_MT_MISMATCH;
-    case StatusCode::kError: return SQLITE_MT_ERROR;
-    case StatusCode::kFull: return SQLITE_MT_FULL;
-    case StatusCode::kInterrupted: return SQLITE_MT_INTERRUPT;
-    case StatusCode::kIoError: return SQLITE_MT_IOERR;
-    case StatusCode::kCommitOutcomeUnknown: return SQLITE_MT_IOERR_FSYNC;
-    case StatusCode::kCorrupt: return SQLITE_MT_CORRUPT;
-    case StatusCode::kIncompatibleFormat: return SQLITE_MT_NOTADB;
+      if (status.detail() == StatusDetail::kPrimaryKey) return SQLIO_CONSTRAINT_PRIMARYKEY;
+      if (status.detail() == StatusDetail::kRowid) return SQLIO_CONSTRAINT_ROWID;
+      return SQLIO_CONSTRAINT;
+    case StatusCode::kMismatch: return SQLIO_MISMATCH;
+    case StatusCode::kError: return SQLIO_ERROR;
+    case StatusCode::kFull: return SQLIO_FULL;
+    case StatusCode::kInterrupted: return SQLIO_INTERRUPT;
+    case StatusCode::kIoError: return SQLIO_IOERR;
+    case StatusCode::kCommitOutcomeUnknown: return SQLIO_IOERR_FSYNC;
+    case StatusCode::kCorrupt: return SQLIO_CORRUPT;
+    case StatusCode::kIncompatibleFormat: return SQLIO_NOTADB;
     case StatusCode::kUnsupported:
-      return status.detail() == StatusDetail::kReadOnly ? SQLITE_MT_READONLY : SQLITE_MT_ERROR;
+      return status.detail() == StatusDetail::kReadOnly ? SQLIO_READONLY : SQLIO_ERROR;
     case StatusCode::kLimitExceeded:
-      if (status.detail() == StatusDetail::kTooBig) return SQLITE_MT_TOOBIG;
-      if (status.detail() == StatusDetail::kRange) return SQLITE_MT_RANGE;
-      return SQLITE_MT_ERROR;
-    case StatusCode::kMisuse: return SQLITE_MT_MISUSE;
-    case StatusCode::kNoMemory: return SQLITE_MT_NOMEM;
-    case StatusCode::kNotFound: return SQLITE_MT_CANTOPEN;
+      if (status.detail() == StatusDetail::kTooBig) return SQLIO_TOOBIG;
+      if (status.detail() == StatusDetail::kRange) return SQLIO_RANGE;
+      return SQLIO_ERROR;
+    case StatusCode::kMisuse: return SQLIO_MISUSE;
+    case StatusCode::kNoMemory: return SQLIO_NOMEM;
+    case StatusCode::kNotFound: return SQLIO_CANTOPEN;
   }
-  return SQLITE_MT_ERROR;
+  return SQLIO_ERROR;
 }
 
 const char* error_string(int code) noexcept {
@@ -70,9 +70,9 @@ const char* error_string(int code) noexcept {
       "warning message",                       // WARNING
   };
   switch (code) {
-    case SQLITE_MT_ABORT_ROLLBACK: return "abort due to ROLLBACK";
-    case SQLITE_MT_ROW: return "another row available";
-    case SQLITE_MT_DONE: return "no more rows available";
+    case SQLIO_ABORT_ROLLBACK: return "abort due to ROLLBACK";
+    case SQLIO_ROW: return "another row available";
+    case SQLIO_DONE: return "no more rows available";
     default: break;
   }
   const int primary = code & 0xff;
@@ -83,4 +83,4 @@ const char* error_string(int code) noexcept {
 }
 
 }  // namespace capi
-}  // namespace sqlite_mt
+}  // namespace sqlio

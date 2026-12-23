@@ -1,6 +1,6 @@
 #include "core/metrics.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 
 const char* counter_name(Counter counter) noexcept {
   switch (counter) {
@@ -28,4 +28,4 @@ const char* counter_name(Counter counter) noexcept {
   return "unknown";
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

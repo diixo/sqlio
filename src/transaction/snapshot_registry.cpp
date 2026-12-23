@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kSnapshotTooOld(StatusCode::kSnapshotTooOld,
@@ -43,13 +43,13 @@ void Snapshot::release() noexcept {
 }
 
 Result<Snapshot> Snapshot::share() const {
-  SQLITE_MT_CHECK(registry_ != nullptr, "sharing a snapshot that is not registered here");
+  SQLIO_CHECK(registry_ != nullptr, "sharing a snapshot that is not registered here");
   return registry_->share(*this);
 }
 
 SnapshotRegistry::~SnapshotRegistry() {
   std::lock_guard<std::mutex> guard(mutex_);
-  SQLITE_MT_CHECK(handles_ == 0, "snapshot registry destroyed while snapshots are active");
+  SQLIO_CHECK(handles_ == 0, "snapshot registry destroyed while snapshots are active");
 }
 
 Snapshot SnapshotRegistry::take() {
@@ -69,7 +69,7 @@ Snapshot SnapshotRegistry::take() {
 
 Result<Snapshot> SnapshotRegistry::share(const Snapshot& snapshot) {
   std::lock_guard<std::mutex> guard(mutex_);
-  SQLITE_MT_CHECK(snapshot.registry_ == this, "sharing a snapshot that is not registered here");
+  SQLIO_CHECK(snapshot.registry_ == this, "sharing a snapshot that is not registered here");
   if (snapshot.group_->expired.load(std::memory_order_relaxed)) return kSnapshotTooOld;
   ++snapshot.group_->registrations;
   ++active_registrations_;
@@ -79,7 +79,7 @@ Result<Snapshot> SnapshotRegistry::share(const Snapshot& snapshot) {
 
 void SnapshotRegistry::publish(Timestamp ts) noexcept {
   std::lock_guard<std::mutex> guard(mutex_);
-  SQLITE_MT_CHECK(ts > visible_, "visible_ts must increase");
+  SQLIO_CHECK(ts > visible_, "visible_ts must increase");
   visible_ = ts;
   visible_changed_.notify_all();
 }
@@ -140,7 +140,7 @@ std::size_t SnapshotRegistry::active_count() const {
 
 void SnapshotRegistry::release(snapshot_detail::Group& group) noexcept {
   std::lock_guard<std::mutex> guard(mutex_);
-  SQLITE_MT_CHECK(handles_ > 0 && group.registrations > 0,
+  SQLIO_CHECK(handles_ > 0 && group.registrations > 0,
                   "releasing a snapshot that is not registered");
   --handles_;
   --group.registrations;
@@ -149,4 +149,4 @@ void SnapshotRegistry::release(snapshot_detail::Group& group) noexcept {
   if (group.registrations == 0) active_.erase(group.timestamp);
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

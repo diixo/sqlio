@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -94,7 +94,7 @@ SqlDifferential::SqlDifferential() {
   vfs_ = std::make_unique<MemoryVfs>();
   StorageOptions create;
   create.create = true;
-  sqlite_mt::Result<std::unique_ptr<Database>> opened = Database::open(*vfs_, "differential.db", create);
+  sqlio::Result<std::unique_ptr<Database>> opened = Database::open(*vfs_, "differential.db", create);
   if (!opened.ok()) throw std::runtime_error("Database::open failed: " + opened.status().to_string());
   db_ = std::move(opened).value();
   session_ = std::make_unique<api::Session>(*db_);
@@ -106,13 +106,13 @@ SqlDifferential::SqlDifferential(const std::string& directory) {
   vfs_ = std::make_unique<OsVfs>();
   StorageOptions create;
   create.create = true;
-  sqlite_mt::Result<std::unique_ptr<Database>> opened = Database::open(*vfs_, directory + "/sqlite_mt.db", create);
+  sqlio::Result<std::unique_ptr<Database>> opened = Database::open(*vfs_, directory + "/sqlio.db", create);
   if (!opened.ok()) throw std::runtime_error("Database::open failed: " + opened.status().to_string());
   db_ = std::move(opened).value();
   session_ = std::make_unique<api::Session>(*db_);
 }
 
-void SqlDifferential::close_sqlite_mt() {
+void SqlDifferential::close_sqlio() {
   session_.reset();
   db_.reset();
 }
@@ -125,7 +125,7 @@ SqlDifferential::~SqlDifferential() {
 
 SqlOutcome SqlDifferential::run_sqlite(const std::string& statement) { return run_on(sqlite_, statement); }
 
-SqlOutcome SqlDifferential::run_sqlite_mt(const std::string& statement) { return run_on(*session_, statement); }
+SqlOutcome SqlDifferential::run_sqlio(const std::string& statement) { return run_on(*session_, statement); }
 
 SqlOutcome run_on(sqlite3* db, const std::string& statement) {
   sqlite3* const sqlite_ = db;
@@ -162,14 +162,14 @@ SqlOutcome run_on(api::Session& session, const std::string& statement) {
     o.unsupported = s.code() == StatusCode::kUnsupported && s.detail() != StatusDetail::kReadOnly;
     o.message = s.to_string();
   };
-  sqlite_mt::Result<std::unique_ptr<api::Statement>> prepared = session_->prepare(statement);
+  sqlio::Result<std::unique_ptr<api::Statement>> prepared = session_->prepare(statement);
   if (!prepared.ok()) {
     fail(prepared.status());
   } else if (prepared.value() != nullptr) {
     api::Statement& st = *prepared.value();
     for (int c = 0; c < st.column_count(); ++c) o.prepared_columns.push_back(st.column_name(c));
     for (;;) {
-      const sqlite_mt::Result<bool> row = st.step();
+      const sqlio::Result<bool> row = st.step();
       if (!row.ok()) {
         fail(row.status());
         break;
@@ -191,11 +191,11 @@ SqlOutcome run_on(api::Session& session, const std::string& statement) {
 
 SqlDifferential::Result SqlDifferential::run(const std::string& statement) {
   SqlOutcome sqlite = run_sqlite(statement);
-  SqlOutcome sqlite_mt = run_sqlite_mt(statement);
+  SqlOutcome sqlio = run_sqlio(statement);
   // One connection, no DDL between prepare and step: the names an
   // application reads after prepare are those it reads after the run.
-  const bool names_changed = sqlite_mt.code == 0 && sqlite_mt.prepared_columns != sqlite_mt.columns;
-  Result r = compare_outcomes(statement, std::move(sqlite), std::move(sqlite_mt), true);
+  const bool names_changed = sqlio.code == 0 && sqlio.prepared_columns != sqlio.columns;
+  Result r = compare_outcomes(statement, std::move(sqlite), std::move(sqlio), true);
   if (names_changed && r.verdict == Verdict::kSame) {
     r.verdict = Verdict::kDifferent;
     r.detail = "column names after prepare differ from those after the run";
@@ -203,14 +203,14 @@ SqlDifferential::Result SqlDifferential::run(const std::string& statement) {
   return r;
 }
 
-SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcome sqlite, SqlOutcome sqlite_mt,
+SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcome sqlite, SqlOutcome sqlio,
                                          bool total_changes) {
   using Verdict = SqlDifferential::Verdict;
   SqlDifferential::Result r;
   r.sqlite = std::move(sqlite);
-  r.sqlite_mt = std::move(sqlite_mt);
+  r.sqlio = std::move(sqlio);
   const SqlOutcome& t = r.sqlite;
-  const SqlOutcome& o = r.sqlite_mt;
+  const SqlOutcome& o = r.sqlio;
   const auto differ = [&r](std::string what) {
     r.verdict = Verdict::kDifferent;
     r.detail = std::move(what);
@@ -218,7 +218,7 @@ SqlDifferential::Result compare_outcomes(const std::string& statement, SqlOutcom
   };
   if (o.unsupported) {
     r.verdict = t.code != 0 ? Verdict::kUnsupported : Verdict::kGap;
-    if (t.code == 0) r.detail = "SQLite runs it; sqlite-mt: " + o.message;
+    if (t.code == 0) r.detail = "SQLite runs it; sqlio: " + o.message;
     return r;
   }
   if (o.code != t.code) {
@@ -321,4 +321,4 @@ std::string show_rows(const std::vector<std::vector<Value>>& rows) {
 }
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_CATALOG_CATALOG_H
-#define SQLITE_MT_CATALOG_CATALOG_H
+#ifndef SQLIO_CATALOG_CATALOG_H
+#define SQLIO_CATALOG_CATALOG_H
 
 // The catalog (roadmap M4-4; ADR-0001 "schema changes", owner decision
 // D22): the rows of sqlite_schema as a versioned table keyed by name, so
@@ -33,7 +33,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 namespace catalog {
 
@@ -158,6 +158,6 @@ class Catalog {
 };
 
 }  // namespace catalog
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CATALOG_CATALOG_H
+#endif  // SQLIO_CATALOG_CATALOG_H

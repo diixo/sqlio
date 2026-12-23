@@ -5,7 +5,7 @@
 
 #include <cstring>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 namespace {
 
@@ -125,4 +125,4 @@ std::uint32_t lock_byte_page(std::uint32_t page_size) noexcept {
 }
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio

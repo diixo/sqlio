@@ -8,10 +8,10 @@ Approving M0 means accepting the defaults below, or replacing them. Answers are 
 
 | # | Decision | Proposed default | Where argued |
 |---|---|---|---|
-| D1 | Product and package name | Working name `multisqlite`; renamed by the owner to `sqlite-mt` (2026-12-18, see `progress.md`); availability check before M5 | — |
+| D1 | Product and package name | Working name `multisqlite`; renamed by the owner to `sqlite-mt` (2026-12-18), then to `sqlio` (2026-12-23), see `progress.md`; availability check before M5 | — |
 | D2 | Source strategy for SQL | Independent C++17 parser and executor; SQLite only as a test reference | ADR-0003 |
 | D3 | Physical compatibility | Own file format; logical import/export from SQLite in M9. **Superseded 2026-12-19 by the owner:** SQLite format 3 on disk with SQLite's WAL format; files created by SQLite 3 are opened and written; unsupported content opens read-only; one engine at a time until M8 | requirements CON-08, [ADR-0007](adr/0007-sqlite-format-3-compatibility.md) |
-| D4 | Python compatibility | Separate package, `import sqlite_mt as sqlite3`; no stdlib replacement | requirements CON-12 |
+| D4 | Python compatibility | Separate package, `import sqlio as sqlite3`; no stdlib replacement | requirements CON-12 |
 | D5 | Concurrency scope | Multi-writer within one process first; multi-process at M8 | spec §5.5 |
 | D6 | Isolation | Serializable default via MVCC + OCC | ADR-0001 |
 | D7 | License | Not chosen. Proposal: Apache-2.0 (patent grant) or MIT; decide before the repository is made public | — |

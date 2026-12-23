@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_PROOF_BARRIER_H
-#define SQLITE_MT_TESTS_SUPPORT_PROOF_BARRIER_H
+#ifndef SQLIO_TESTS_SUPPORT_PROOF_BARRIER_H
+#define SQLIO_TESTS_SUPPORT_PROOF_BARRIER_H
 
 // The barrier of the concurrency proofs (roadmap M2-6 and M4-12, FR-TX-02):
 // workers wait inside the engine until all of them hold staged writes.
@@ -10,7 +10,7 @@
 #include <mutex>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 // Waits until `count` distinct workers have arrived, the barrier is given
@@ -77,6 +77,6 @@ class Barrier {
 };
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_PROOF_BARRIER_H
+#endif  // SQLIO_TESTS_SUPPORT_PROOF_BARRIER_H

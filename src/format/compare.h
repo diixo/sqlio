@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_FORMAT_COMPARE_H
-#define SQLITE_MT_FORMAT_COMPARE_H
+#ifndef SQLIO_FORMAT_COMPARE_H
+#define SQLIO_FORMAT_COMPARE_H
 
 // SQLite's ordering of values and index keys (roadmap M3-8b;
 // docs/file_format/spec.md §5): bytes on disk must be in exactly SQLite's
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 
 enum class Collation { kBinary, kNocase, kRtrim };
@@ -41,6 +41,6 @@ int compare_keys(const std::vector<Value>& a, const std::vector<Value>& b,
                  const std::vector<KeyColumn>& columns) noexcept;
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_FORMAT_COMPARE_H
+#endif  // SQLIO_FORMAT_COMPARE_H

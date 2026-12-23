@@ -4,7 +4,7 @@
 
 #include <cstring>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 namespace {
 
@@ -84,4 +84,4 @@ std::array<std::uint8_t, kWalFrameHeaderSize> encode_frame_header(
 }
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio

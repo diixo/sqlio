@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -532,4 +532,4 @@ std::size_t get_token(const unsigned char* z, Tk* type) noexcept {
 }
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

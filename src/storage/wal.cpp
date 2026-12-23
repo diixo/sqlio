@@ -8,7 +8,7 @@
 #include <random>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kWalVersion(StatusCode::kIncompatibleFormat, "WAL format version not supported");
@@ -226,7 +226,7 @@ Status Wal::sync() {
   lock.unlock();
   Status status = Status::Ok();
   try {
-    SQLITE_MT_TEST_POINT("storage.wal.sync.leading");
+    SQLIO_TEST_POINT("storage.wal.sync.leading");
     status = file_->sync();
     if (status.ok() && directory) status = vfs_.sync_directory(path_);
   } catch (...) {
@@ -372,4 +372,4 @@ bool Wal::failed() const {
   return failed_;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

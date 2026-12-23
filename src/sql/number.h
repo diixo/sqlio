@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_NUMBER_H
-#define SQLITE_MT_SQL_NUMBER_H
+#ifndef SQLIO_SQL_NUMBER_H
+#define SQLIO_SQL_NUMBER_H
 
 // Numbers and text as SQLite 3.55.0 converts them (docs/sql/spec.md §3.5,
 // §3.6, §3.7; roadmap M4-2). The conversions are SQLite's own, not the C
@@ -14,7 +14,7 @@
 #include <string>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 // SQLite's isspace: space, \t, \n, \v, \f, \r.
@@ -92,6 +92,6 @@ struct PowerOfTenTables {
 PowerOfTenTables power_of_ten_tables() noexcept;
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_NUMBER_H
+#endif  // SQLIO_SQL_NUMBER_H

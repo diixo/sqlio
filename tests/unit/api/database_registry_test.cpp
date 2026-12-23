@@ -19,7 +19,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 namespace {
 
@@ -183,4 +183,4 @@ TEST(DatabaseRegistryTest, ConcurrentOpensAndClosesShareOneEngine) {
 
 }  // namespace
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio

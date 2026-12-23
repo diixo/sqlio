@@ -2,7 +2,7 @@
 // includes only the public header and links only the shared library, which
 // exports nothing but the C API, so the facade can use nothing else.
 
-#include "sqlite_mt/sqlite_mt.hpp"
+#include "sqlio/sqlio.hpp"
 
 #include <gtest/gtest.h>
 
@@ -19,11 +19,11 @@
 
 namespace {
 
-using sqlite_mt::cxx::Connection;
-using sqlite_mt::cxx::Error;
-using sqlite_mt::cxx::Statement;
-using sqlite_mt::cxx::Transaction;
-using sqlite_mt::cxx::TransactionMode;
+using sqlio::cxx::Connection;
+using sqlio::cxx::Error;
+using sqlio::cxx::Statement;
+using sqlio::cxx::Transaction;
+using sqlio::cxx::TransactionMode;
 
 // A fresh directory, removed afterwards.
 class TempDir {
@@ -31,7 +31,7 @@ class TempDir {
   TempDir() {
     static std::atomic<unsigned> counter{0};
     path_ = std::filesystem::temp_directory_path() /
-            ("sqlite_mt_cxx_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
+            ("sqlio_cxx_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" +
              std::to_string(counter.fetch_add(1)));
     std::filesystem::create_directories(path_);
   }
@@ -53,7 +53,7 @@ Error error_of(F&& f) {
     return e;
   }
   ADD_FAILURE() << "no Error thrown";
-  return Error(SQLITE_MT_OK, "none");
+  return Error(SQLIO_OK, "none");
 }
 
 TEST(CxxFacadeTest, PrepareBindStepAndRead) {
@@ -78,7 +78,7 @@ TEST(CxxFacadeTest, PrepareBindStepAndRead) {
   ASSERT_EQ(select.column_count(), 5);
   EXPECT_STREQ(select.column_name(1), "name");
   ASSERT_TRUE(select.step());
-  EXPECT_EQ(select.column_type(0), SQLITE_MT_INTEGER);
+  EXPECT_EQ(select.column_type(0), SQLIO_INTEGER);
   EXPECT_EQ(select.column_int64(0), 7);
   EXPECT_EQ(select.column_text(1), "seven");
   EXPECT_DOUBLE_EQ(select.column_double(2), 7.5);
@@ -89,14 +89,14 @@ TEST(CxxFacadeTest, PrepareBindStepAndRead) {
   EXPECT_EQ(select.column_text(4), "");
   ASSERT_TRUE(select.step());
   EXPECT_EQ(select.column_text(2), "8.25") << "text bound into a REAL column";
-  EXPECT_EQ(select.column_type(1), SQLITE_MT_TEXT);
+  EXPECT_EQ(select.column_type(1), SQLIO_TEXT);
   EXPECT_FALSE(select.step());
 
   // An empty blob is a blob, not NULL; text keeps an embedded NUL.
   Statement values = db.prepare("SELECT ?1, ?2");
   values.bind_blob(1, nullptr, 0).bind(2, std::string_view("a\0b", 3));
   ASSERT_TRUE(values.step());
-  EXPECT_EQ(values.column_type(0), SQLITE_MT_BLOB);
+  EXPECT_EQ(values.column_type(0), SQLIO_BLOB);
   EXPECT_TRUE(values.column_blob(0).empty());
   EXPECT_EQ(values.column_text(1), std::string_view("a\0b", 3));
 }
@@ -122,47 +122,47 @@ TEST(CxxFacadeTest, ValuesOfEveryTypeBind) {
   s.bind(1, 5u).bind(2, std::size_t{6}).bind(3, -7L).bind(4, 8LL).bind(5, short{9}).bind(6, true);
   s.bind(7, 2.5f).bind(8, std::string_view());
   ASSERT_TRUE(s.step());
-  for (int c = 0; c < 6; ++c) EXPECT_EQ(s.column_type(c), SQLITE_MT_INTEGER) << c;
+  for (int c = 0; c < 6; ++c) EXPECT_EQ(s.column_type(c), SQLIO_INTEGER) << c;
   EXPECT_EQ(s.column_int64(0), 5);
   EXPECT_EQ(s.column_int64(1), 6);
   EXPECT_EQ(s.column_int64(2), -7);
   EXPECT_EQ(s.column_int64(3), 8);
   EXPECT_EQ(s.column_int64(4), 9);
   EXPECT_EQ(s.column_int64(5), 1);
-  EXPECT_EQ(s.column_type(6), SQLITE_MT_FLOAT);
-  EXPECT_EQ(s.column_type(7), SQLITE_MT_TEXT) << "an empty view is '', not NULL";
+  EXPECT_EQ(s.column_type(6), SQLIO_FLOAT);
+  EXPECT_EQ(s.column_type(7), SQLIO_TEXT) << "an empty view is '', not NULL";
   s.reset();
   s.bind(1, std::uint64_t{9223372036854775807ULL});
   const Error big = error_of([&] { s.bind(2, std::uint64_t{9223372036854775808ULL}); });
-  EXPECT_EQ(big.code(), SQLITE_MT_TOOBIG) << "above INT64_MAX: no INTEGER holds it";
+  EXPECT_EQ(big.code(), SQLIO_TOOBIG) << "above INT64_MAX: no INTEGER holds it";
 }
 
 TEST(CxxFacadeTest, ErrorsCarryTheCodesAndTheMessage) {
   Connection db(":memory:");
   db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)");
   const Error duplicate = error_of([&] { db.exec("INSERT INTO t VALUES (1)"); });
-  EXPECT_EQ(duplicate.code(), SQLITE_MT_CONSTRAINT);
-  EXPECT_EQ(duplicate.extended_code(), SQLITE_MT_CONSTRAINT_PRIMARYKEY);
+  EXPECT_EQ(duplicate.code(), SQLIO_CONSTRAINT);
+  EXPECT_EQ(duplicate.extended_code(), SQLIO_CONSTRAINT_PRIMARYKEY);
   EXPECT_STRNE(duplicate.what(), "");
   const Error syntax = error_of([&] { db.prepare("SELEC 1"); });
-  EXPECT_EQ(syntax.code(), SQLITE_MT_ERROR);
-  EXPECT_EQ(db.try_exec("INSERT INTO t VALUES (1)"), SQLITE_MT_CONSTRAINT_PRIMARYKEY);
-  EXPECT_EQ(db.try_exec("INSERT INTO t VALUES (2)"), SQLITE_MT_OK);
+  EXPECT_EQ(syntax.code(), SQLIO_ERROR);
+  EXPECT_EQ(db.try_exec("INSERT INTO t VALUES (1)"), SQLIO_CONSTRAINT_PRIMARYKEY);
+  EXPECT_EQ(db.try_exec("INSERT INTO t VALUES (2)"), SQLIO_OK);
   Statement s = db.prepare("SELECT ?");
   const Error range = error_of([&] { s.bind(2, 1); });
-  EXPECT_EQ(range.code(), SQLITE_MT_RANGE);
+  EXPECT_EQ(range.code(), SQLIO_RANGE);
   const Error limit = error_of([&] { db.exec("SELECT 1 LIMIT 'x'"); });
-  EXPECT_EQ(limit.code(), SQLITE_MT_MISMATCH);
+  EXPECT_EQ(limit.code(), SQLIO_MISMATCH);
 }
 
 TEST(CxxFacadeTest, OpenFailuresThrowAndLeakNothing) {
   TempDir dir;
-  const Error missing = error_of([&] { Connection db(dir.file("missing.db"), SQLITE_MT_OPEN_READWRITE); });
-  EXPECT_EQ(missing.code(), SQLITE_MT_CANTOPEN);
+  const Error missing = error_of([&] { Connection db(dir.file("missing.db"), SQLIO_OPEN_READWRITE); });
+  EXPECT_EQ(missing.code(), SQLIO_CANTOPEN);
   const Error flags = error_of([&] { Connection db(":memory:", 0); });
-  EXPECT_EQ(flags.code(), SQLITE_MT_MISUSE);
-  const Error uri = error_of([&] { Connection db("file:x.db?mode=rwc", SQLITE_MT_OPEN_READWRITE | SQLITE_MT_OPEN_URI); });
-  EXPECT_EQ(uri.code(), SQLITE_MT_PERM);
+  EXPECT_EQ(flags.code(), SQLIO_MISUSE);
+  const Error uri = error_of([&] { Connection db("file:x.db?mode=rwc", SQLIO_OPEN_READWRITE | SQLIO_OPEN_URI); });
+  EXPECT_EQ(uri.code(), SQLIO_PERM);
 }
 
 // A script runs statement by statement; prepare gives the rest.
@@ -176,7 +176,7 @@ TEST(CxxFacadeTest, ScriptsAndTheRest) {
   EXPECT_EQ(first.column_int64(0), 1);
   Statement empty = db.prepare("  ;  ");
   EXPECT_FALSE(empty) << "no statement";
-  EXPECT_EQ(error_of([&] { empty.step(); }).code(), SQLITE_MT_MISUSE);
+  EXPECT_EQ(error_of([&] { empty.step(); }).code(), SQLIO_MISUSE);
   EXPECT_TRUE(first);
 }
 
@@ -202,7 +202,7 @@ TEST(CxxFacadeTest, MovesAndLifetimes) {
   Connection db(":memory:");
   Statement s = db.prepare("SELECT 1");
   s = db.prepare("SELECT 2");
-  EXPECT_EQ(error_of([&] { db.close(); }).code(), SQLITE_MT_BUSY) << "one statement is alive";
+  EXPECT_EQ(error_of([&] { db.close(); }).code(), SQLIO_BUSY) << "one statement is alive";
   s = Statement();
   db.close();
   EXPECT_EQ(db.handle(), nullptr);
@@ -214,19 +214,19 @@ TEST(CxxFacadeTest, TransactionsCommitOrRollBack) {
   {
     Transaction txn(db);
     EXPECT_FALSE(db.autocommit());
-    EXPECT_EQ(db.txn_state(), SQLITE_MT_TXN_READ);
+    EXPECT_EQ(db.txn_state(), SQLIO_TXN_READ);
     db.exec("INSERT INTO t VALUES (1)");
     txn.commit();
     EXPECT_TRUE(db.autocommit());
   }
   try {
     Transaction txn(db, TransactionMode::kImmediate);
-    EXPECT_EQ(db.txn_state(), SQLITE_MT_TXN_WRITE);
+    EXPECT_EQ(db.txn_state(), SQLIO_TXN_WRITE);
     db.exec("INSERT INTO t VALUES (2)");
     db.exec("INSERT INTO nowhere VALUES (3)");  // throws: the transaction rolls back
     ADD_FAILURE() << "no throw";
   } catch (const Error& e) {
-    EXPECT_EQ(e.code(), SQLITE_MT_ERROR);
+    EXPECT_EQ(e.code(), SQLIO_ERROR);
   }
   EXPECT_TRUE(db.autocommit());
   Statement count = db.prepare("SELECT a FROM t");
@@ -242,9 +242,9 @@ TEST(CxxFacadeTest, TransactionsCommitOrRollBack) {
     Transaction txn(db);
     txn.commit();
     const Error ended = error_of([&] { txn.commit(); });
-    EXPECT_EQ(ended.code(), SQLITE_MT_MISUSE) << "it has ended";
+    EXPECT_EQ(ended.code(), SQLIO_MISUSE) << "it has ended";
     EXPECT_STREQ(ended.what(), "the transaction has ended");
-    EXPECT_EQ(txn.try_commit(), SQLITE_MT_MISUSE);
+    EXPECT_EQ(txn.try_commit(), SQLIO_MISUSE);
     txn.rollback();  // nothing to do
     db.exec("BEGIN");  // a transaction of the caller's own
   }
@@ -285,14 +285,14 @@ TEST(CxxFacadeTest, ConflictsAndRetries) {
   b.exec("UPDATE t SET n = n + 10 WHERE id = 1");
   ta.commit();
   const Error conflict = error_of([&] { tb.commit(); });
-  EXPECT_EQ(conflict.code(), SQLITE_MT_BUSY);
-  EXPECT_EQ(conflict.extended_code(), SQLITE_MT_BUSY_SNAPSHOT);
+  EXPECT_EQ(conflict.code(), SQLIO_BUSY);
+  EXPECT_EQ(conflict.extended_code(), SQLIO_BUSY_SNAPSHOT);
   EXPECT_TRUE(b.autocommit());
   tb.rollback();  // already rolled back by the engine: no second error
   for (;;) {
     Transaction retry(b);
     b.exec("UPDATE t SET n = n + 10 WHERE id = 1");
-    if (retry.try_commit() == SQLITE_MT_OK) break;
+    if (retry.try_commit() == SQLIO_OK) break;
   }
   Statement read = a.prepare("SELECT n FROM t");
   ASSERT_TRUE(read.step());
@@ -312,10 +312,10 @@ TEST(CxxFacadeTest, ACommitThatTimesOutStaysOpen) {
   writer.exec("INSERT INTO t VALUES (1)");
   Transaction exclusive(holder, TransactionMode::kImmediate);
   const Error busy = error_of([&] { plain.commit(); });
-  EXPECT_EQ(busy.extended_code(), SQLITE_MT_BUSY);
+  EXPECT_EQ(busy.extended_code(), SQLIO_BUSY);
   EXPECT_FALSE(writer.autocommit()) << "still open";
   exclusive.commit();
-  EXPECT_EQ(plain.try_commit(), SQLITE_MT_OK);
+  EXPECT_EQ(plain.try_commit(), SQLIO_OK);
   Statement read = holder.prepare("SELECT a FROM t");
   EXPECT_TRUE(read.step());
 }
@@ -325,17 +325,17 @@ TEST(CxxFacadeTest, ConnectionSettings) {
   const std::string path = dir.file("a.db");
   Connection w(path);
   w.exec("CREATE TABLE t(a)");
-  Connection r(path, SQLITE_MT_OPEN_READONLY);
+  Connection r(path, SQLIO_OPEN_READONLY);
   EXPECT_TRUE(r.readonly());
   EXPECT_FALSE(w.readonly());
-  EXPECT_EQ(error_of([&] { r.exec("INSERT INTO t VALUES (1)"); }).code(), SQLITE_MT_READONLY);
+  EXPECT_EQ(error_of([&] { r.exec("INSERT INTO t VALUES (1)"); }).code(), SQLIO_READONLY);
   w.busy_timeout(std::chrono::milliseconds(10));
   Connection holder(path);
   Transaction exclusive(holder, TransactionMode::kImmediate);
-  EXPECT_EQ(error_of([&] { Transaction t(w, TransactionMode::kImmediate); }).code(), SQLITE_MT_BUSY);
+  EXPECT_EQ(error_of([&] { Transaction t(w, TransactionMode::kImmediate); }).code(), SQLIO_BUSY);
   exclusive.commit();
-  EXPECT_EQ(w.limit(SQLITE_MT_LIMIT_COLUMN, 100), 2000);
-  EXPECT_EQ(w.limit(SQLITE_MT_LIMIT_COLUMN), 100);
+  EXPECT_EQ(w.limit(SQLIO_LIMIT_COLUMN, 100), 2000);
+  EXPECT_EQ(w.limit(SQLIO_LIMIT_COLUMN), 100);
   Statement s = w.prepare("SELECT a FROM t");
   w.interrupt();
   EXPECT_TRUE(w.is_interrupted());
@@ -358,12 +358,12 @@ TEST(CxxFacadeTest, TwoThreadsWithTheirOwnConnections) {
         Connection c(path);
         Statement increment = c.prepare("UPDATE t SET n = n + 1 WHERE id = 1");
         for (int k = 0; k < 25; ++k) {
-          int rc = SQLITE_MT_BUSY;
-          while ((rc & 0xff) == SQLITE_MT_BUSY) {
+          int rc = SQLIO_BUSY;
+          while ((rc & 0xff) == SQLIO_BUSY) {
             rc = increment.try_step();
             increment.reset();
           }
-          if (rc != SQLITE_MT_DONE) failures.fetch_add(1);
+          if (rc != SQLIO_DONE) failures.fetch_add(1);
         }
       } catch (const Error&) {
         failures.fetch_add(1);

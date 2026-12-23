@@ -31,7 +31,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -708,4 +708,4 @@ TEST(DurableTableTest, ReadersReadTheirSnapshotsWhileCommitsChangeTheBase) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -12,8 +12,8 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "SQLITE_MT_BUILD_TESTS": "ON",
-        "SQLITE_MT_WARNINGS_AS_ERRORS": "ON"
+        "SQLIO_BUILD_TESTS": "ON",
+        "SQLIO_WARNINGS_AS_ERRORS": "ON"
       }
     },
     {
@@ -69,9 +69,9 @@
       "displayName": "Clang, Release, the benchmark only: no tests, no test points (the published numbers, docs/benchmarks)",
       "inherits": "linux-clang-release",
       "cacheVariables": {
-        "SQLITE_MT_BUILD_TESTS": "OFF",
-        "SQLITE_MT_TEST_POINTS": "OFF",
-        "SQLITE_MT_BUILD_BENCH": "ON"
+        "SQLIO_BUILD_TESTS": "OFF",
+        "SQLIO_TEST_POINTS": "OFF",
+        "SQLIO_BUILD_BENCH": "ON"
       }
     },
     {
@@ -79,9 +79,9 @@
       "displayName": "Windows MSVC, Release, the benchmark only: no tests, no test points (the published numbers)",
       "inherits": "msvc-release",
       "cacheVariables": {
-        "SQLITE_MT_BUILD_TESTS": "OFF",
-        "SQLITE_MT_TEST_POINTS": "OFF",
-        "SQLITE_MT_BUILD_BENCH": "ON"
+        "SQLIO_BUILD_TESTS": "OFF",
+        "SQLIO_TEST_POINTS": "OFF",
+        "SQLIO_BUILD_BENCH": "ON"
       }
     },
     {
@@ -126,8 +126,8 @@
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "SQLITE_MT_BUILD_TESTS": "OFF",
-        "SQLITE_MT_BUILD_FUZZERS": "ON"
+        "SQLIO_BUILD_TESTS": "OFF",
+        "SQLIO_BUILD_FUZZERS": "ON"
       }
     },
     {
@@ -138,8 +138,8 @@
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "SQLITE_MT_BUILD_TESTS": "OFF",
-        "SQLITE_MT_BUILD_FUZZERS": "ON"
+        "SQLIO_BUILD_TESTS": "OFF",
+        "SQLIO_BUILD_FUZZERS": "ON"
       }
     },
     {
@@ -147,7 +147,7 @@
       "displayName": "Windows MSVC, Release, with the conformance toolset (ADR-0009)",
       "inherits": "msvc-release",
       "cacheVariables": {
-        "SQLITE_MT_CONFORMANCE": "ON"
+        "SQLIO_CONFORMANCE": "ON"
       }
     },
     {
@@ -155,7 +155,7 @@
       "displayName": "Clang ASan+UBSan, with the conformance toolset (ADR-0009)",
       "inherits": "asan",
       "cacheVariables": {
-        "SQLITE_MT_CONFORMANCE": "ON"
+        "SQLIO_CONFORMANCE": "ON"
       }
     },
     {
@@ -163,7 +163,7 @@
       "displayName": "Clang ThreadSanitizer, with the conformance toolset's concurrency tests (ADR-0009 layer 4)",
       "inherits": "tsan",
       "cacheVariables": {
-        "SQLITE_MT_CONFORMANCE": "ON"
+        "SQLIO_CONFORMANCE": "ON"
       }
     }
   ],
@@ -228,7 +228,7 @@
       "name": "tsan-conformance",
       "configurePreset": "tsan-conformance",
       "targets": [
-        "sqlite_mt_concurrency_tests"
+        "sqlio_concurrency_tests"
       ]
     }
   ],

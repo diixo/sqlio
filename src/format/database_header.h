@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_FORMAT_DATABASE_HEADER_H
-#define SQLITE_MT_FORMAT_DATABASE_HEADER_H
+#ifndef SQLIO_FORMAT_DATABASE_HEADER_H
+#define SQLIO_FORMAT_DATABASE_HEADER_H
 
 // The 100-byte database header of SQLite format 3 (roadmap M3-6;
 // docs/file_format/spec.md §2, §8, §9).
@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 
 inline constexpr std::size_t kHeaderSize = 100;
@@ -49,7 +49,7 @@ struct DatabaseHeader {
 };
 
 // Parses the first kHeaderSize bytes of a database file. INCOMPATIBLE_FORMAT
-// if it is not a SQLite 3 database sqlite-mt can read (wrong magic, a read
+// if it is not a SQLite 3 database sqlio can read (wrong magic, a read
 // version above 2, a schema format above 4); CORRUPT for an invalid page
 // size, payload fractions other than 64/32/32, or a reserved-bytes count
 // that leaves fewer than 480 usable bytes. The text encoding is read as
@@ -59,12 +59,12 @@ Result<DatabaseHeader> parse_header(const std::uint8_t* bytes);
 // The header bytes for `header` (the inverse of parse_header).
 std::array<std::uint8_t, kHeaderSize> encode_header(const DatabaseHeader& header);
 
-// The header of a new, empty database written by sqlite-mt (spec §2): page
+// The header of a new, empty database written by sqlio (spec §2): page
 // size `page_size`, WAL mode, schema format 4, UTF-8, one page,
 // `sqlite_version` as the writer version.
 DatabaseHeader new_database_header(std::uint32_t page_size, std::uint32_t sqlite_version);
 
-// Whether sqlite-mt may write a database with this header (spec §8), and if
+// Whether sqlio may write a database with this header (spec §8), and if
 // not, the feature that stops it, named for the UNSUPPORTED error.
 struct Writability {
   bool writable = true;
@@ -80,10 +80,10 @@ inline std::uint32_t effective_schema_format(const DatabaseHeader& header) {
 }
 
 // The page that holds SQLite's lock bytes (byte 2^30); SQLite never stores
-// anything in it, and neither may sqlite-mt (spec §11).
+// anything in it, and neither may sqlio (spec §11).
 std::uint32_t lock_byte_page(std::uint32_t page_size) noexcept;
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_FORMAT_DATABASE_HEADER_H
+#endif  // SQLIO_FORMAT_DATABASE_HEADER_H

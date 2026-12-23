@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_BTREE_WRITE_H
-#define SQLITE_MT_STORAGE_BTREE_WRITE_H
+#ifndef SQLIO_STORAGE_BTREE_WRITE_H
+#define SQLIO_STORAGE_BTREE_WRITE_H
 
 // Writing table and index b-trees of a SQLite format 3 file (roadmap M3-8,
 // M3-8b; docs/file_format/spec.md §3, §4, §5, §7). Changes go to the
@@ -29,7 +29,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace btree {
 
 // A new, empty table b-tree; returns its root page.
@@ -123,6 +123,6 @@ Result<PageNumber> create_sequence_table(Pager& pager);
 Status drop_table_in_schema(Pager& pager, const std::string& name);
 
 }  // namespace btree
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_BTREE_WRITE_H
+#endif  // SQLIO_STORAGE_BTREE_WRITE_H

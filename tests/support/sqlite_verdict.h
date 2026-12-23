@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_SQLITE_VERDICT_H
-#define SQLITE_MT_TESTS_SUPPORT_SQLITE_VERDICT_H
+#ifndef SQLIO_TESTS_SUPPORT_SQLITE_VERDICT_H
+#define SQLIO_TESTS_SUPPORT_SQLITE_VERDICT_H
 
 // What an error of SQLite's sqlite3_prepare says about a text's syntax, for
 // the parser's differential tests (roadmap M4-3, M4-4): a parse error means
@@ -10,7 +10,7 @@
 
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 inline bool starts_with(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
@@ -45,6 +45,6 @@ inline bool is_sqlite_parse_error(const std::string& m) {
 // The differential tests skip those texts.
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_SQLITE_VERDICT_H
+#endif  // SQLIO_TESTS_SUPPORT_SQLITE_VERDICT_H

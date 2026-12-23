@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -253,4 +253,4 @@ TEST(SqlFunctionTest, SpecExamplesHold) {
 
 }  // namespace
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

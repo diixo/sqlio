@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -734,4 +734,4 @@ Result<BoundStatement> bind_statement(const Statement& statement, std::string_vi
 }
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

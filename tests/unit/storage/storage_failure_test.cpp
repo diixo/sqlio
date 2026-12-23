@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace test_support;
@@ -210,4 +210,4 @@ TEST(StorageFailureTest, WalRefusesWhatItCannotWrite) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

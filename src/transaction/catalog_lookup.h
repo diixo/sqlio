@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_CATALOG_LOOKUP_H
-#define SQLITE_MT_TRANSACTION_CATALOG_LOOKUP_H
+#ifndef SQLIO_TRANSACTION_CATALOG_LOOKUP_H
+#define SQLIO_TRANSACTION_CATALOG_LOOKUP_H
 
 // Name lookups in the catalog inside a transaction (roadmap M4-4; owner
 // decision D22): each is a point read the transaction validates at commit,
@@ -12,13 +12,13 @@
 #include <optional>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // The table, index or view named `name` at the transaction's snapshot (or
 // in its own catalog writes), or nullopt.
 Result<std::optional<catalog::CatalogEntry>> find_in_catalog(Transaction& txn, catalog::Catalog& catalog,
                                                              std::string_view name);
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_CATALOG_LOOKUP_H
+#endif  // SQLIO_TRANSACTION_CATALOG_LOOKUP_H

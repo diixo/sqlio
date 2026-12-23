@@ -1,18 +1,18 @@
-# SQL Logic Test results of sqlite-mt (ADR-0009 layer 2; roadmap M4-11b),
+# SQL Logic Test results of sqlio (ADR-0009 layer 2; roadmap M4-11b),
 # over the files in tests/conformance/slt (their origin in its README.md).
 # SltTest.EveryFileGivesItsManifestCounts runs every file listed here and
 # fails if a file's counts differ from its line, in either direction (a
 # pass that is lost is a regression; a new pass must be recorded), or if a
 # record fails that is not listed below (or fails for another reason than
 # the one listed), or a listed one passes, or a file under tests/conformance/slt
-# has no line here. sqlite_mt_slt --manifest DIR FILE... prints these lines.
+# has no line here. sqlio_slt --manifest DIR FILE... prints these lines.
 #
 #   <file> pass=N skip=N fail=N not-for-sqlite=N
 #   fail <file>:<line> # <reason>
 #
 # - pass: the result (or the error expectation) of sqllogictest's verify
 #   mode, with the values rendered as its SQLite engine renders them;
-# - skip: sqlite-mt refused the record as UNSUPPORTED, outside the M4
+# - skip: sqlio refused the record as UNSUPPORTED, outside the M4
 #   subset (the reasons are printed by the test: aggregate functions,
 #   DISTINCT, subqueries, joins, indexes, views, triggers...), or the record
 #   came after a skipped or failed statement of its file;

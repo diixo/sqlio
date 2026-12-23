@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SCHEMA_TABLE_SCHEMA_H
-#define SQLITE_MT_SCHEMA_TABLE_SCHEMA_H
+#ifndef SQLIO_SCHEMA_TABLE_SCHEMA_H
+#define SQLIO_SCHEMA_TABLE_SCHEMA_H
 
 // Definitions of schema objects from their SQL text (module `schema`, below
 // `storage` and `catalog`, which both read definitions from it; it depends
@@ -21,7 +21,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace schemadef {
 
 enum class Generated : std::uint8_t { kNo, kVirtual, kStored };
@@ -73,7 +73,7 @@ struct TableSchema {
   // the column's. WITHOUT ROWID tables: the PRIMARY KEY's index is
   // included, but where an INTEGER PRIMARY KEY would be the rowid SQLite
   // makes that index last (convertToWithoutRowidTable), so the numbers can
-  // differ; sqlite-mt does not write WITHOUT ROWID tables.
+  // differ; sqlio does not write WITHOUT ROWID tables.
   std::vector<IndexKey> automatic_indexes;
   // False if a PRIMARY KEY or UNIQUE term names no column, is an
   // expression or has NULLS FIRST/LAST, which SQLite refuses:
@@ -100,6 +100,6 @@ Result<TableSchema> table_schema(std::string_view sql);
 bool same_name(std::string_view a, std::string_view b) noexcept;
 
 }  // namespace schemadef
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SCHEMA_TABLE_SCHEMA_H
+#endif  // SQLIO_SCHEMA_TABLE_SCHEMA_H

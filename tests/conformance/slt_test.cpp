@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -33,8 +33,8 @@ std::string read_file(const std::filesystem::path& path) {
   return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
-const std::filesystem::path kSltDir = SQLITE_MT_SLT_DIR;
-const std::filesystem::path kManifest = std::filesystem::path(SQLITE_MT_MANIFEST_DIR) / "slt.txt";
+const std::filesystem::path kSltDir = SQLIO_SLT_DIR;
+const std::filesystem::path kManifest = std::filesystem::path(SQLIO_MANIFEST_DIR) / "slt.txt";
 
 TEST(DigestTest, KnownVectors) {
   Md5 empty;
@@ -367,4 +367,4 @@ TEST(SltTest, EveryFileGivesItsManifestCounts) {
 
 }  // namespace
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

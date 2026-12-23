@@ -7,7 +7,7 @@
 #include <string>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -1943,4 +1943,4 @@ ParseResult parse_statement(std::string_view sql, const ParseLimits& limits, Par
 }
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

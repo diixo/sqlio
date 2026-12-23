@@ -9,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 TEST(MetricsTest, StartAtZeroAndCount) {
@@ -53,4 +53,4 @@ TEST(MetricsTest, ConcurrentAddsAreExact) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

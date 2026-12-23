@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_REFERENCE_MODEL_H
-#define SQLITE_MT_TESTS_SUPPORT_REFERENCE_MODEL_H
+#ifndef SQLIO_TESTS_SUPPORT_REFERENCE_MODEL_H
+#define SQLIO_TESTS_SUPPORT_REFERENCE_MODEL_H
 
 // Trivially correct reference model of an ordered table (roadmap M1-6,
 // docs/testing/strategy.md "Property"). Property tests and, from M2, the
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 // Unsigned bytewise "a < b", written out independently of std::string.
@@ -95,6 +95,6 @@ class ReferenceTable {
 };
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_REFERENCE_MODEL_H
+#endif  // SQLIO_TESTS_SUPPORT_REFERENCE_MODEL_H

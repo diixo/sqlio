@@ -2,7 +2,7 @@
 
 #include "sql/parser.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace schemadef {
 namespace {
 
@@ -73,4 +73,4 @@ Result<std::vector<KeyPart>> index_key(const IndexSchema& index, const TableSche
 }
 
 }  // namespace schemadef
-}  // namespace sqlite_mt
+}  // namespace sqlio

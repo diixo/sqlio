@@ -26,7 +26,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -585,7 +585,7 @@ TEST(DdlTest, AnExistingNameIsCheckedFirst) {
 }
 
 // Each DDL commit changes the schema cookie, which tells SQLite
-// connections to read the schema again (sqlite-mt holds the file
+// connections to read the schema again (sqlio holds the file
 // exclusively while open, so they read it after).
 TEST(DdlTest, DdlCommitsChangeTheSchemaCookie) {
   TempDir dir;
@@ -690,7 +690,7 @@ TEST(DdlTest, CreateTableRefusesWhatTheSubsetDoesNotCover) {
 // In a file SQLite wrote: new tables get objects of their own beside the
 // loaded ones; a table with an index is not dropped yet (M6), an index is
 // no table, and SQLite's own column limit holds. (A view makes a file
-// read-only for sqlite-mt.)
+// read-only for sqlio.)
 TEST(DdlTest, DdlInAFileSqliteWrote) {
   TempDir dir;
   const std::string path = dir.file("theirs.db");
@@ -859,7 +859,7 @@ TEST(DdlTest, DdlNeedsAWritableDatabase) {
   EXPECT_EQ(db->create_table(*txn, "CREATE TABLE u(a)").code(), StatusCode::kUnsupported);
   EXPECT_EQ(db->drop_table(*txn, "t", false).code(), StatusCode::kUnsupported);
   db->manager().rollback(*txn);
-  // Opened for writing, a file with a view is still read-only for sqlite-mt.
+  // Opened for writing, a file with a view is still read-only for sqlio.
   const std::string with_view = dir.file("view.db");
   {
     OracleDb oracle(with_view);
@@ -873,4 +873,4 @@ TEST(DdlTest, DdlNeedsAWritableDatabase) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

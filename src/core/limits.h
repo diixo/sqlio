@@ -1,11 +1,11 @@
-#ifndef SQLITE_MT_CORE_LIMITS_H
-#define SQLITE_MT_CORE_LIMITS_H
+#ifndef SQLIO_CORE_LIMITS_H
+#define SQLIO_CORE_LIMITS_H
 
 #include "core/status.h"
 
 #include <cstdint>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Explicit resource limits for one database (NFR-SEC-02, docs/threat-model.md
 // T1 and T3). Each field has a documented default, a lower bound and a hard
@@ -45,6 +45,6 @@ constexpr Status check_limit(std::uint64_t value, std::uint64_t limit,
                        : Status::Ok();
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CORE_LIMITS_H
+#endif  // SQLIO_CORE_LIMITS_H

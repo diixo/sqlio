@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_WAL_H
-#define SQLITE_MT_STORAGE_WAL_H
+#ifndef SQLIO_STORAGE_WAL_H
+#define SQLIO_STORAGE_WAL_H
 
 // Writing a WAL in SQLite's format (roadmap M3-9; docs/file_format/spec.md
 // §10.1, §12; FR-DUR-01, FR-FMT-03). A commit is a run of frames whose last
@@ -23,9 +23,9 @@
 #include <mutex>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
-// SQLite's checkpoint modes (sqlite3_wal_checkpoint_v2). sqlite-mt keeps
+// SQLite's checkpoint modes (sqlite3_wal_checkpoint_v2). sqlio keeps
 // older row versions in memory (ADR-0002), so no reader ever needs WAL
 // frames and a checkpoint never waits: PASSIVE, FULL and RESTART all copy
 // every committed frame and let the next commit restart the WAL; TRUNCATE
@@ -133,6 +133,6 @@ class Wal {
   std::condition_variable sync_done_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_WAL_H
+#endif  // SQLIO_STORAGE_WAL_H

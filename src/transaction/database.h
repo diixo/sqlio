@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_DATABASE_H
-#define SQLITE_MT_TRANSACTION_DATABASE_H
+#ifndef SQLIO_TRANSACTION_DATABASE_H
+#define SQLIO_TRANSACTION_DATABASE_H
 
 // A SQLite format 3 database with concurrent transactions on its tables
 // (roadmap M3-12b): open_storage (recovery), durable tables (M3-12a), and a
@@ -27,7 +27,7 @@
 #include <optional>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // A CommitLog over a Pager with a WAL.
 class PagerCommitLog final : public CommitLog {
@@ -130,7 +130,7 @@ class Database final : private catalog::CatalogFiles {
   Result<catalog::Catalog*> catalog();
 
   // OK if statements may write (the database is open for writing and its
-  // file writable for sqlite-mt); UNSUPPORTED otherwise.
+  // file writable for sqlio); UNSUPPORTED otherwise.
   Status writable() const { return check_writable(); }
 
   // The file's text encoding (1 UTF-8, 2 UTF-16le, 3 UTF-16be) and schema
@@ -194,7 +194,7 @@ class Database final : private catalog::CatalogFiles {
   std::size_t table_objects();
 
  private:
-  // Refuses DDL on a database sqlite-mt may not write.
+  // Refuses DDL on a database sqlio may not write.
   Status check_writable() const;
   Status create_table_impl(Transaction& txn, const sql::CreateTable& create, std::string_view text, bool apply);
   // Lets go of the table objects nothing can reach through the catalog any
@@ -240,6 +240,6 @@ class Database final : private catalog::CatalogFiles {
   std::atomic<bool> gc_running_{false};
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_DATABASE_H
+#endif  // SQLIO_TRANSACTION_DATABASE_H

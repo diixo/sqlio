@@ -1,12 +1,12 @@
-#ifndef SQLITE_MT_CORE_METRICS_H
-#define SQLITE_MT_CORE_METRICS_H
+#ifndef SQLIO_CORE_METRICS_H
+#define SQLIO_CORE_METRICS_H
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Engine counters (roadmap M2-11, NFR-OBS-01). Append new counters before
 // kCount; the names are part of the diagnostic output. Counters for locks,
@@ -82,6 +82,6 @@ class Metrics {
   std::array<std::atomic<std::uint64_t>, kCounterCount> values_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CORE_METRICS_H
+#endif  // SQLIO_CORE_METRICS_H

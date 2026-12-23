@@ -5,7 +5,7 @@
 
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 namespace {
 
@@ -17,7 +17,7 @@ constexpr Status kNoMemory(StatusCode::kNoMemory, "out of memory opening the dat
 
 DatabaseRegistry::~DatabaseRegistry() {
   std::lock_guard<std::mutex> lock(mutex_);
-  SQLITE_MT_CHECK(entries_.empty(), "a registry's databases must go before it");
+  SQLIO_CHECK(entries_.empty(), "a registry's databases must go before it");
 }
 
 std::size_t DatabaseRegistry::open_count() const {
@@ -76,7 +76,7 @@ Result<std::shared_ptr<Database>> DatabaseRegistry::open(const std::string& path
     }
     std::lock_guard<std::mutex> lock(mutex_);
     const auto entry = entries_.find(id);
-    SQLITE_MT_CHECK(entry != entries_.end(), "an engine being opened stays registered");
+    SQLIO_CHECK(entry != entries_.end(), "an engine being opened stays registered");
     changed_.notify_all();
     if (!opened.ok()) {
       entries_.erase(entry);
@@ -97,7 +97,7 @@ void DatabaseRegistry::release(const FileId& id) noexcept {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto entry = entries_.find(id);
-    SQLITE_MT_CHECK(entry != entries_.end() && entry->second.users > 0, "a released engine is in use");
+    SQLIO_CHECK(entry != entries_.end() && entry->second.users > 0, "a released engine is in use");
     if (--entry->second.users > 0) return;
     entry->second.busy = true;
     closing = std::move(entry->second.db);
@@ -116,4 +116,4 @@ DatabaseRegistry& process_registry() {
 }
 
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio

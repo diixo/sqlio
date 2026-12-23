@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr std::size_t kOpCount = 9;
@@ -95,13 +95,13 @@ struct MemoryVfs::State {
   }
 
   void schedule(VfsOp op, std::uint64_t nth, Fault fault) {
-    SQLITE_MT_CHECK(nth > 0, "operations are numbered from 1");
+    SQLIO_CHECK(nth > 0, "operations are numbered from 1");
     const std::size_t i = index_of(op);
     fault.nth = counts[i] + nth;
     const bool duplicate =
         std::any_of(faults[i].begin(), faults[i].end(),
                     [&fault](const Fault& f) { return f.nth == fault.nth; });
-    SQLITE_MT_CHECK(!duplicate, "two faults scheduled for the same operation");
+    SQLIO_CHECK(!duplicate, "two faults scheduled for the same operation");
     faults[i].push_back(fault);
   }
 };
@@ -151,7 +151,7 @@ class MemoryFile final : public File {
 
   Result<std::size_t> read_at(std::uint64_t offset, std::uint8_t* buffer,
                               std::size_t size) override {
-    SQLITE_MT_CHECK(buffer != nullptr || size == 0, "read_at into null buffer");
+    SQLIO_CHECK(buffer != nullptr || size == 0, "read_at into null buffer");
     std::lock_guard<std::mutex> guard(state_->mutex);
     const auto fault = state_->next(VfsOp::kRead);
     if (state_->generation != generation_) return kStaleHandle;
@@ -355,7 +355,7 @@ void MemoryVfs::crash(CrashMode mode, std::uint64_t seed) {
 }
 
 void MemoryVfs::fail_operation(VfsOp op, std::uint64_t nth, Status status) {
-  SQLITE_MT_CHECK(!status.ok(), "fail_operation needs an error status");
+  SQLIO_CHECK(!status.ok(), "fail_operation needs an error status");
   std::lock_guard<std::mutex> guard(state_->mutex);
   state_->schedule(op, nth, Fault{0, status, std::nullopt});
 }
@@ -370,4 +370,4 @@ std::uint64_t MemoryVfs::operation_count(VfsOp op) const {
   return state_->counts[index_of(op)];
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -17,14 +17,14 @@
    - Hand-written per-platform jobs: the same work, repeated and easier to get subtly wrong (manylinux tags, repairing with auditwheel or delocate).
 3. **Distribution:**
    - **GitHub Releases** first: wheels attached to a tagged release; other projects install them with `pip install <wheel URL>` (or `pip install git+https://github.com/diixo/sqlite-mt`, which needs a C++ compiler).
-   - **PyPI** from the start: the usual `pip install sqlite-mt`, but publishing is public and hard to take back, and needs the name settled first.
+   - **PyPI** from the start: the usual `pip install sqlio`, but publishing is public and hard to take back, and needs the name settled first.
 
 ## Decision
 
 - The Python package is built by **scikit-build-core** from the project's CMake build: `pyproject.toml` at the repository root, `wheel.py-api = "cp311"` (limited API, one `abi3` wheel per platform covering Python 3.11+), the native module as a CMake target that links the engine statically.
 - **cibuildwheel** in GitHub Actions builds wheels for Windows x64, Linux manylinux x86_64 and aarch64, and macOS arm64 and x86_64, and runs the Python test suite against each installed wheel.
 - Wheels are published to **GitHub Releases** for tagged versions first. Publishing to **PyPI** is a later, separate owner decision (needs the name check below and a release policy).
-- Distribution name **`sqlite-mt`**, import name **`sqlite_mt`** (FR-PY-01: `import sqlite_mt as sqlite3`). If `sqlite-mt` is taken on PyPI when publishing is decided, the distribution name is chosen again then; the import name stays.
+- Distribution name **`sqlio`**, import name **`sqlio`** (FR-PY-01: `import sqlio as sqlite3`). *Amended 2026-12-23 by the owner: the project, its library, C ABI and Python package were renamed from sqlite-mt (import `sqlite_mt`) to sqlio, to keep the SQLite trademark out of the product's name.* If `sqlio` is taken on PyPI when publishing is decided, the distribution name is chosen again then; the import name stays.
 - scikit-build-core and cibuildwheel are build-time tools only. Nothing from them is linked into the engine or the module (NFR-DEP-01, CON-04).
 
 ## Consequences
@@ -44,4 +44,4 @@
 
 - scikit-build-core or cibuildwheel stops supporting a target platform or the limited API.
 - Free-threaded CPython support is required (needs non-`abi3` wheels).
-- The owner decides on PyPI publishing, or the name `sqlite-mt` is unavailable there.
+- The owner decides on PyPI publishing, or the name `sqlio` is unavailable there.

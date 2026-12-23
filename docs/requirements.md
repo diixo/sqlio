@@ -64,10 +64,10 @@ These come straight from the specification. Changing any of them needs an ADR an
 
 | ID | Requirement | Milestone |
 |---|---|---|
-| FR-FMT-01 | Databases created by SQLite 3 open in sqlite-mt and read back identically. | M3 (storage), M4 (tables via schema) |
-| FR-FMT-02 | Files written by sqlite-mt are valid SQLite 3 databases: they pass SQLite's `PRAGMA integrity_check` and read back identically in SQLite. | M3, M4 |
-| FR-FMT-03 | The WAL is in SQLite's format, so after a crash SQLite and sqlite-mt recover the same committed state; a hot rollback journal left by SQLite is rolled back on open. | M3 |
-| FR-FMT-04 | While sqlite-mt has a file open it holds SQLite's file locks, so a SQLite process gets `SQLITE_BUSY` instead of opening it. Simultaneous access with SQLite processes: M8. | M3 |
+| FR-FMT-01 | Databases created by SQLite 3 open in sqlio and read back identically. | M3 (storage), M4 (tables via schema) |
+| FR-FMT-02 | Files written by sqlio are valid SQLite 3 databases: they pass SQLite's `PRAGMA integrity_check` and read back identically in SQLite. | M3, M4 |
+| FR-FMT-03 | The WAL is in SQLite's format, so after a crash SQLite and sqlio recover the same committed state; a hot rollback journal left by SQLite is rolled back on open. | M3 |
+| FR-FMT-04 | While sqlio has a file open it holds SQLite's file locks, so a SQLite process gets `SQLITE_BUSY` instead of opening it. Simultaneous access with SQLite processes: M8. | M3 |
 | FR-FMT-05 | A file with content outside the supported subset (listed in the compatibility matrix) opens read-only; writes fail with `UNSUPPORTED`. | M3, M4 |
 | FR-FMT-06 | Bytes on disk follow SQLite exactly: record serial types, number encoding, collation order of index keys (BINARY, NOCASE, RTRIM). | M3, M4 |
 
@@ -87,10 +87,10 @@ These come straight from the specification. Changing any of them needs an ADR an
 |---|---|---|
 | FR-API-01 | Stable C ABI with opaque handles: open/close (open flags, `:memory:`, URI filenames, close deferred while statements live), prepare (with the tail), bind, step, column access, transactions (`BEGIN IMMEDIATE`/`EXCLUSIVE` as exclusive transactions, autocommit and transaction state), changes and last insert rowid, read-only queries (`db_readonly`, `stmt_readonly`), busy timeout, limits, errors (with the matching SQLite result codes), interrupt, version. Equivalents of the SQLite C API families, as listed in ADR-0008. | M4 |
 | FR-API-02 | C++ RAII façade over the engine. | M4 |
-| FR-PY-01 | PEP 249 driver, `import sqlite_mt as sqlite3`, `threadsafety = 1`, qmark params, DB-API exceptions. | M5 |
+| FR-PY-01 | PEP 249 driver, `import sqlio as sqlite3`, `threadsafety = 1`, qmark params, DB-API exceptions. | M5 |
 | FR-PY-02 | Native work runs with the GIL released; objects stay alive while native work is in flight. | M5 |
 | FR-PY-03 | Platform wheels; no manual compilation for supported targets. | M5 |
-| FR-DJ-01 | Separate backend `sqlite_mt_django`; `migrate`, ORM CRUD, `atomic()`, savepoints, constraints pass for the pinned Django version. | M6 |
+| FR-DJ-01 | Separate backend `sqlio_django`; `migrate`, ORM CRUD, `atomic()`, savepoints, constraints pass for the pinned Django version. | M6 |
 | FR-DJ-02 | Until M8, a second worker process is rejected rather than corrupting data. | M3, M6 |
 
 ## 4. Non-functional requirements

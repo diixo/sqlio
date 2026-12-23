@@ -8,7 +8,7 @@
 #include <memory>
 #include <mutex>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_points {
 namespace {
 
@@ -32,7 +32,7 @@ Registry& registry() {
 }  // namespace
 
 bool enabled() noexcept {
-#if defined(SQLITE_MT_TEST_POINTS) && SQLITE_MT_TEST_POINTS
+#if defined(SQLIO_TEST_POINTS) && SQLIO_TEST_POINTS
   return true;
 #else
   return false;
@@ -73,7 +73,7 @@ ScopedHandler::ScopedHandler(std::string name, Handler handler) : name_(std::mov
   auto entry = std::make_shared<Entry>();
   entry->handler = std::move(handler);
   const bool inserted = r.handlers.emplace(name_, std::move(entry)).second;
-  SQLITE_MT_CHECK(inserted, "test point already has a handler");
+  SQLIO_CHECK(inserted, "test point already has a handler");
   r.count.fetch_add(1, std::memory_order_release);
 }
 
@@ -90,4 +90,4 @@ ScopedHandler::~ScopedHandler() {
 }
 
 }  // namespace test_points
-}  // namespace sqlite_mt
+}  // namespace sqlio

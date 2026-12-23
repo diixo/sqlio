@@ -8,7 +8,7 @@
 //   - threaded: several threads run transactions at once (real
 //     concurrency, run under TSan in CI).
 // CI runs 1 000 interleaved histories from fixed seeds plus 100 threaded
-// ones. SQLITE_MT_SEED=<n> replays one interleaved history; a failure
+// ones. SQLIO_SEED=<n> replays one interleaved history; a failure
 // prints the seed and the whole history.
 
 #include "format/sqlite_codec.h"
@@ -33,7 +33,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using test_support::check_history;
@@ -328,7 +328,7 @@ std::string run_interleaved(std::uint64_t seed, Stats* stats, bool durable = fal
     if (final_rows(world) != before) error = "the final state differs after a restart";
   }
   if (error.empty()) return "";
-  return error + (durable ? "\ndurable" : "") + "\nseed " + std::to_string(seed) + " (replay with SQLITE_MT_SEED=" +
+  return error + (durable ? "\ndurable" : "") + "\nseed " + std::to_string(seed) + " (replay with SQLIO_SEED=" +
          std::to_string(seed) + ")\n" + describe_history(records);
 }
 
@@ -455,7 +455,7 @@ TEST(HistoryCheckTest, RandomThreadedHistoriesAreSerializableInCommitOrder) {
 // the tables' bases, commits through the WAL, checkpoints between commits
 // every few frames, garbage collection handing chains back to the bases,
 // and after each history a restart (a close, or a crash and recovery) that
-// must give the same final state. SQLITE_MT_SEED replays both variants.
+// must give the same final state. SQLIO_SEED replays both variants.
 TEST(HistoryCheckTest, DurableInterleavedHistoriesAreSerializableInCommitOrder) {
   Stats stats;
   for (int i = 1; i <= 300; ++i) {
@@ -741,4 +741,4 @@ TEST(HistoryCheckerSelfTest, AcceptsASerialHistory) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

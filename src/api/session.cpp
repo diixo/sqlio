@@ -9,7 +9,7 @@
 #include <thread>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 namespace {
 
@@ -83,7 +83,7 @@ std::chrono::steady_clock::time_point deadline_after(std::chrono::milliseconds t
 Session::Session(Database& db, SessionOptions options) : db_(db), options_(std::move(options)) {}
 
 Session::~Session() {
-  SQLITE_MT_CHECK(statements_.empty(), "a session's statements must go before it");
+  SQLIO_CHECK(statements_.empty(), "a session's statements must go before it");
   if (txn_) db_.manager().rollback(*txn_);
 }
 
@@ -567,4 +567,4 @@ void Statement::end_rows() {
 }
 
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio

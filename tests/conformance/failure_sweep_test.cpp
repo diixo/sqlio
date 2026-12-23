@@ -64,7 +64,7 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -389,4 +389,4 @@ TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfADdlCommit) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

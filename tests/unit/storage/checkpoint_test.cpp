@@ -33,7 +33,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -74,7 +74,7 @@ void write_rows(Storage& s, std::int64_t first, std::int64_t last, std::size_t s
   }
 }
 
-long long rows_seen_by_sqlite_mt(Storage& s) {
+long long rows_seen_by_sqlio(Storage& s) {
   Result<TableDefinition> t = table_definition(*s.pager, "t");
   if (!t.ok()) return -1;
   long long rows = 0;
@@ -151,7 +151,7 @@ TEST(CheckpointTest, EveryModeLeavesTheDatabaseFileComplete) {
     const SqliteView alone = file_alone(path, dir, name + ".alone.db");
     EXPECT_EQ(alone.integrity, "ok");
     EXPECT_EQ(alone.rows, 200);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 200);  // now read from the file
+    EXPECT_EQ(rows_seen_by_sqlio(s), 200);  // now read from the file
   }
 }
 
@@ -177,7 +177,7 @@ TEST(CheckpointTest, TheNextCommitRestartsTheWal) {
     EXPECT_EQ(after.checkpoint_sequence, before.checkpoint_sequence + 1);
     EXPECT_LT(s.wal->frame_count(), 10u);  // started again from frame 1
     EXPECT_EQ(std::filesystem::file_size(path + "-wal"), size_before);  // written over, not cut
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 310);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 310);
   }
   const SqliteView seen = sqlite_view(path);
   EXPECT_EQ(seen.integrity, "ok");
@@ -198,7 +198,7 @@ TEST(CheckpointTest, UnsyncedCommitsAreSyncedFirst) {
   }
   vfs.crash(CrashMode::kLoseUnsynced);
   Storage s = open_or_throw(vfs, "/db/test.db");
-  EXPECT_EQ(rows_seen_by_sqlite_mt(s), 40);
+  EXPECT_EQ(rows_seen_by_sqlio(s), 40);
 }
 
 // A checkpoint after the database shrank (a table dropped, its pages freed
@@ -240,7 +240,7 @@ TEST(CheckpointTest, TheAutomaticCheckpointBoundsTheWal) {
       require_ok(s.pager->flush(), "commit");
       largest = std::max<std::uint64_t>(largest, s.wal->frame_count());
     }
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 1000);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 1000);
   }
   EXPECT_LT(largest, 60u);
   EXPECT_LT(std::filesystem::file_size(path + "-wal"), 60u * (24 + 1024) + 32);
@@ -249,7 +249,7 @@ TEST(CheckpointTest, TheAutomaticCheckpointBoundsTheWal) {
   EXPECT_EQ(seen.rows, 1000);
 }
 
-// A WAL written by SQLite, recovered by sqlite-mt and checkpointed: the
+// A WAL written by SQLite, recovered by sqlio and checkpointed: the
 // file alone then holds SQLite's committed rows.
 TEST(CheckpointTest, ASqliteWalIsCheckpointedIntoTheFile) {
   TempDir dir;
@@ -273,7 +273,7 @@ TEST(CheckpointTest, ASqliteWalIsCheckpointedIntoTheFile) {
 }
 
 // Closing checkpoints and deletes the WAL: the file is a self-contained
-// database in WAL mode, for SQLite and for sqlite-mt.
+// database in WAL mode, for SQLite and for sqlio.
 TEST(CheckpointTest, CloseLeavesASelfContainedFile) {
   TempDir dir;
   const std::string path = dir.file("close.db");
@@ -291,7 +291,7 @@ TEST(CheckpointTest, CloseLeavesASelfContainedFile) {
   {
     OsVfs vfs;
     Storage s = open_or_throw(vfs, path);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 120);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 120);
     require_ok(close_storage(vfs, s, path), "close");
   }
   const SqliteView seen = sqlite_view(path);
@@ -378,7 +378,7 @@ TEST(CheckpointTest, CrashesDuringACheckpointLoseNothing) {
         EXPECT_EQ(seen.integrity, "ok");
         EXPECT_GE(seen.rows, committed);
         Storage s = open_or_throw(vfs, "/db/test.db");
-        EXPECT_EQ(rows_seen_by_sqlite_mt(s), seen.rows);
+        EXPECT_EQ(rows_seen_by_sqlio(s), seen.rows);
       }
     }
   }
@@ -541,7 +541,7 @@ TEST(CheckpointTest, APageReadBeforeACommitIsNotCachedOverIt) {
   release_reader();
   const std::vector<std::uint8_t> now = *s.pager->page(root).value();
   EXPECT_NE(now, old_bytes) << "the reader's stale copy was cached over the commit";
-  EXPECT_EQ(rows_seen_by_sqlite_mt(s), 3);
+  EXPECT_EQ(rows_seen_by_sqlio(s), 3);
 }
 
 // M4.5-5's order inside a commit, which only a test that stops a commit
@@ -600,7 +600,7 @@ TEST(CheckpointTest, AReaderReleasedAfterTheDropsDoesNotCacheItsCopy) {
   release_reader();
   const std::vector<std::uint8_t> now = *s.pager->page(root).value();
   EXPECT_NE(now, old_bytes) << "the reader's copy from before the commit was cached";
-  EXPECT_EQ(rows_seen_by_sqlite_mt(s), 3);
+  EXPECT_EQ(rows_seen_by_sqlio(s), 3);
 }
 
 // And while a commit drops its pages there are still dirty pages: a reader
@@ -647,4 +647,4 @@ TEST(CheckpointTest, AReaderDuringTheDropsWaitsForTheCommit) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

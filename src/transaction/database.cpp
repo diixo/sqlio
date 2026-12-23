@@ -13,7 +13,7 @@
 #include <cctype>
 #include <new>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kClosed(StatusCode::kMisuse, "the database is closed");
@@ -69,7 +69,7 @@ Result<std::unique_ptr<Database>> Database::open(Vfs& vfs, const std::string& pa
     db->catalog_status_ = schema.status();
   }
   if (!db->storage_.pager->is_new()) {
-    // Fixed while the file is open (sqlite-mt holds it exclusively and
+    // Fixed while the file is open (sqlio holds it exclusively and
     // changes neither): read now, so statements need not read the header a
     // commit may be writing.
     db->text_encoding_ = db->storage_.pager->header().text_encoding;
@@ -126,7 +126,7 @@ Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, c
   resolved.schema = std::move(schema).value();
   if (schemadef::same_name(resolved.entry.name, "sqlite_sequence")) {
     // Also while only staged in this transaction, which has no table for it.
-    resolved.table_status = Status(StatusCode::kUnsupported, "sqlite_sequence is kept by sqlite-mt, not opened as a table");
+    resolved.table_status = Status(StatusCode::kUnsupported, "sqlite_sequence is kept by sqlio, not opened as a table");
     return std::optional<ResolvedTable>(std::move(resolved));
   }
   Result<std::shared_ptr<VersionedTable>> table = object_table(resolved.entry);
@@ -143,7 +143,7 @@ Database::~Database() { (void)close(); }
 
 Result<VersionedTable*> Database::table(const std::string& name) {
   if (closed_) return kClosed;
-  SQLITE_MT_TEST_POINT("transaction.database.table.checked");
+  SQLIO_TEST_POINT("transaction.database.table.checked");
   if (catalog_ == nullptr) return catalog_status_;
   const Result<std::optional<catalog::CatalogEntry>> entry = committed_entry(name);
   if (!entry.ok()) return entry.status();
@@ -255,7 +255,7 @@ std::size_t Database::cached_schema_text() const {
 
 Status Database::check_writable() const {
   if (log_ == nullptr) return kReadOnly;
-  if (!writability_.writable) return Status(StatusCode::kUnsupported, StatusDetail::kReadOnly, "the file is read-only for sqlite-mt");
+  if (!writability_.writable) return Status(StatusCode::kUnsupported, StatusDetail::kReadOnly, "the file is read-only for sqlio");
   return Status::Ok();
 }
 
@@ -625,4 +625,4 @@ Status Database::close() {
   return status;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

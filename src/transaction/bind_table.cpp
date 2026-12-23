@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kStatTable(StatusCode::kUnsupported, "the sqlite_stat tables are not supported");
@@ -67,4 +67,4 @@ sql::TableLookup table_lookup(Database& db, Transaction& txn) {
   return [&db, &txn](const std::string& name) { return bind_table(db, txn, name); };
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

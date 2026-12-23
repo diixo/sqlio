@@ -23,7 +23,7 @@
 #include <string>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kNotFound(StatusCode::kNotFound, "file not found");
@@ -155,7 +155,7 @@ class WindowsFile final : public File {
 
   Result<std::size_t> read_at(std::uint64_t offset, std::uint8_t* buffer,
                               std::size_t size) override {
-    SQLITE_MT_CHECK(buffer != nullptr || size == 0, "read_at into null buffer");
+    SQLIO_CHECK(buffer != nullptr || size == 0, "read_at into null buffer");
     std::size_t done = 0;
     while (done < size) {
       const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, kMaxChunk));
@@ -323,6 +323,6 @@ Status OsVfs::remove(const std::string& path) {
 
 Status OsVfs::sync_directory(const std::string&) { return Status::Ok(); }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
 #endif  // _WIN32

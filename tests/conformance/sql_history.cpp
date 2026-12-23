@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -152,7 +152,7 @@ class Oracle {
   sqlite3* db_ = nullptr;
 };
 
-// Every planned statement must be something sqlite-mt runs: one it refused
+// Every planned statement must be something sqlio runs: one it refused
 // as UNSUPPORTED would leave SQLite's replay ahead of it.
 // A failure the engine may judge on the newest state rather than the
 // snapshot (ADR-0001 "Insert uniqueness at the statement"), or a conflict
@@ -236,7 +236,7 @@ HistoryReport run_history(const HistoryOptions& options) {
   for (const std::vector<Run>& list : runs) {
     for (const Run& run : list) {
       if (unsupported(run)) {
-        report.differences.push_back(where(options, run) + ": a statement sqlite-mt refuses as UNSUPPORTED");
+        report.differences.push_back(where(options, run) + ": a statement sqlio refuses as UNSUPPORTED");
         continue;
       }
       if (run.committed) {
@@ -376,4 +376,4 @@ HistoryReport run_history(const HistoryOptions& options) {
 }
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -1,5 +1,5 @@
 // Writing the WAL in SQLite's format (roadmap M3-9; spec §10.1, §12;
-// FR-DUR-01, FR-FMT-03): every WAL sqlite-mt writes is opened by the pinned
+// FR-DUR-01, FR-FMT-03): every WAL sqlio writes is opened by the pinned
 // SQLite, which replays it with its own checks (salts, checksums, commit
 // frames) and must find the committed rows and an intact database. Crashes
 // are simulated with MemoryVfs and the surviving files handed to SQLite.
@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -126,7 +126,7 @@ SqliteView after_crash(MemoryVfs& vfs, CrashMode mode, std::uint64_t seed, const
 // --- Against SQLite --------------------------------------------------------------
 
 // A new database: page 1 in the file, everything after it only in the WAL;
-// SQLite replays the WAL and finds every row. sqlite-mt reads its own
+// SQLite replays the WAL and finds every row. sqlio reads its own
 // commits back through the WAL with a one-page cache.
 TEST(WalTest, ANewDatabaseWrittenThroughTheWalOpensInSqlite) {
   TempDir dir;
@@ -532,4 +532,4 @@ TEST(WalTest, ACommitNeedsASizeCoveringItsPages) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

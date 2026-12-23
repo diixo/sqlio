@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_VFS_MEMORY_VFS_H
-#define SQLITE_MT_VFS_MEMORY_VFS_H
+#ifndef SQLIO_VFS_MEMORY_VFS_H
+#define SQLIO_VFS_MEMORY_VFS_H
 
 #include "vfs/vfs.h"
 
@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <memory>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Operations that fault injection can target.
 enum class VfsOp {
@@ -82,6 +82,6 @@ class MemoryVfs final : public Vfs {
   std::shared_ptr<State> state_;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_VFS_MEMORY_VFS_H
+#endif  // SQLIO_VFS_MEMORY_VFS_H

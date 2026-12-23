@@ -13,7 +13,7 @@
 #include <memory>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -240,4 +240,4 @@ TEST(EngineMetricsTest, ValidationWorkAndCriticalSectionTimeAreCounted) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

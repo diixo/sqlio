@@ -2,7 +2,7 @@
 
 #include "core/status.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr std::uint64_t kSignBit = std::uint64_t{1} << 63;
@@ -55,4 +55,4 @@ std::int64_t RowidCounter::next_value() const noexcept {
   return current >= kExhausted ? INT64_MAX : static_cast<std::int64_t>(current);
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

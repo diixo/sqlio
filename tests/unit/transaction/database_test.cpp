@@ -35,7 +35,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -874,9 +874,9 @@ TEST(DatabaseTest, AWalSyncThatThrowsFailsTheWal) {
 // --- Gate M3: other processes and SQLite after a crash (M3-16) ----------------------------
 
 // Run in a child process by the next test: opens the database named by
-// SQLITE_MT_CHILD_OPEN ("busy:<path>" or "ok:<path>") and expects that.
+// SQLIO_CHILD_OPEN ("busy:<path>" or "ok:<path>") and expects that.
 TEST(DatabaseProcessTest, ChildOpensTheDatabase) {
-  const std::string request = test_support::environment_value("SQLITE_MT_CHILD_OPEN");
+  const std::string request = test_support::environment_value("SQLIO_CHILD_OPEN");
   if (request.empty()) GTEST_SKIP() << "run by ASecondProcessIsRefusedWhileTheDatabaseIsOpen";
   const std::size_t colon = request.find(':');
   ASSERT_NE(colon, std::string::npos);
@@ -895,7 +895,7 @@ TEST(DatabaseProcessTest, ChildOpensTheDatabase) {
   test_support::exit_child(::testing::Test::HasFailure());
 }
 
-// A second sqlite-mt process cannot open a database another one has open
+// A second sqlio process cannot open a database another one has open
 // (spec §11, Gate M3): it gets BUSY_TIMEOUT, and opens it once the first
 // one closed it. The child is a new process of this test binary on every
 // platform (not a fork), so only the operating system's lock can refuse it.
@@ -912,10 +912,10 @@ TEST(DatabaseProcessTest, ASecondProcessIsRefusedWhileTheDatabaseIsOpen) {
     require_ok(db->manager().commit(*w), "commit");
   }
   const std::string child = "DatabaseProcessTest.ChildOpensTheDatabase";
-  EXPECT_EQ(test_support::run_test_in_child(child, "SQLITE_MT_CHILD_OPEN", "busy:" + path), test_support::kChildPassed)
+  EXPECT_EQ(test_support::run_test_in_child(child, "SQLIO_CHILD_OPEN", "busy:" + path), test_support::kChildPassed)
       << "the child opened a database this process holds";
   require_ok(db->close(), "close");
-  EXPECT_EQ(test_support::run_test_in_child(child, "SQLITE_MT_CHILD_OPEN", "ok:" + path), test_support::kChildPassed)
+  EXPECT_EQ(test_support::run_test_in_child(child, "SQLIO_CHILD_OPEN", "ok:" + path), test_support::kChildPassed)
       << "the child could not open the closed database";
 }
 
@@ -967,7 +967,7 @@ std::set<long long> sqlite_rowids(OracleDb& db) {
 // time; the interleaving of the threads still varies from run to run).
 // SQLite opens what the crash left (database file and WAL, recovering the
 // WAL itself) and finds whole commits only, every acknowledged one and none
-// never started; its integrity_check accepts the file. sqlite-mt recovers
+// never started; its integrity_check accepts the file. sqlio recovers
 // the same crashed files on its own (before SQLite checkpoints anything) and
 // finds the same rows. In some crashes SQLite must find rows that only the
 // WAL holds (the database file alone has fewer), so the WAL was really read.
@@ -1026,7 +1026,7 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
     test_support::copy_out(vfs, copy);
     const std::string alone = dir.file("alone" + std::to_string(seed) + ".db");
     std::filesystem::copy_file(copy, alone);  // the database file without its WAL
-    // sqlite-mt recovers the crashed files first (SQLite checkpoints its
+    // sqlio recovers the crashed files first (SQLite checkpoints its
     // copy when it closes it).
     std::set<long long> by_us;
     {
@@ -1075,7 +1075,7 @@ TEST(DatabaseTest, SqliteRecoversTheWalOfACrashedDatabase) {
         if (present == 0 && started) ++lost_unacknowledged;
       }
     }
-    EXPECT_EQ(by_us, by_sqlite) << "sqlite-mt and SQLite recover different rows";
+    EXPECT_EQ(by_us, by_sqlite) << "sqlio and SQLite recover different rows";
     if (::testing::Test::HasFailure()) break;
   }
   std::cout << "[ crashes ] " << cut_short << " of 20 cut writers short, " << from_the_wal
@@ -1295,4 +1295,4 @@ TEST(DatabaseTest, AReadOnlyDatabaseRefusesCommits) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

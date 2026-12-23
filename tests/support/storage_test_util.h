@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_STORAGE_TEST_UTIL_H
-#define SQLITE_MT_TESTS_SUPPORT_STORAGE_TEST_UTIL_H
+#ifndef SQLIO_TESTS_SUPPORT_STORAGE_TEST_UTIL_H
+#define SQLIO_TESTS_SUPPORT_STORAGE_TEST_UTIL_H
 
 // Helpers for storage tests: opening through open_storage, writing and
 // counting rows of t(a INTEGER PRIMARY KEY, b TEXT), and handing MemoryVfs
@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 inline void require_ok(const Status& status, const char* what) {
@@ -59,7 +59,7 @@ inline void write_rows(Storage& s, std::int64_t first, std::int64_t last, std::s
   }
 }
 
-// sqlite-mt's count of t's rows (-1 without t).
+// sqlio's count of t's rows (-1 without t).
 inline long long rows_of(Storage& s) {
   Result<TableDefinition> t = table_definition(*s.pager, "t");
   if (!t.ok()) return -1;
@@ -103,6 +103,6 @@ inline void copy_out(MemoryVfs& vfs, const std::string& to) {
 }
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_STORAGE_TEST_UTIL_H
+#endif  // SQLIO_TESTS_SUPPORT_STORAGE_TEST_UTIL_H

@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SCHEMA_INDEX_SCHEMA_H
-#define SQLITE_MT_SCHEMA_INDEX_SCHEMA_H
+#ifndef SQLIO_SCHEMA_INDEX_SCHEMA_H
+#define SQLIO_SCHEMA_INDEX_SCHEMA_H
 
 // The definition of an index from its CREATE INDEX text (module `schema`;
 // sqlite3CreateIndex): its table, UNIQUE, the terms of its key and a WHERE
@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace schemadef {
 
 // One term of an index or of a PRIMARY KEY / UNIQUE list, as written.
@@ -57,6 +57,6 @@ Result<IndexSchema> index_schema(std::string_view sql);
 Result<std::vector<KeyPart>> index_key(const IndexSchema& index, const TableSchema& table);
 
 }  // namespace schemadef
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SCHEMA_INDEX_SCHEMA_H
+#endif  // SQLIO_SCHEMA_INDEX_SCHEMA_H

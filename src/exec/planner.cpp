@@ -5,7 +5,7 @@
 #include <cmath>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 namespace {
 
@@ -420,4 +420,4 @@ ScanOrder scan_order(const sql::Statement& statement, const sql::BoundStatement&
 }
 
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -25,7 +25,7 @@ void require(bool condition, const char* what) {
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  using namespace sqlite_mt;
+  using namespace sqlio;
   if (size > (std::size_t{1} << 20)) return 0;  // keep images small
 
   // The header encodes back byte for byte (for the fields it keeps).

@@ -1,15 +1,15 @@
-#ifndef SQLITE_MT_CAPI_RESULT_CODES_H
-#define SQLITE_MT_CAPI_RESULT_CODES_H
+#ifndef SQLIO_CAPI_RESULT_CODES_H
+#define SQLIO_CAPI_RESULT_CODES_H
 
-// sqlite-mt statuses as SQLite's result codes (ADR-0008's table, ADR-0010;
+// sqlio statuses as SQLite's result codes (ADR-0008's table, ADR-0010;
 // roadmap M4-10), and SQLite's generic texts for them (sqlite3ErrStr).
 
 #include "core/status.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace capi {
 
-// The extended result code for `status` (SQLITE_MT_OK for OK):
+// The extended result code for `status` (SQLIO_OK for OK):
 //   CONFLICT              SQLITE_BUSY_SNAPSHOT
 //   BUSY_TIMEOUT          SQLITE_BUSY
 //   SNAPSHOT_TOO_OLD      SQLITE_ABORT
@@ -33,6 +33,6 @@ int extended_code(const Status& status) noexcept;
 const char* error_string(int code) noexcept;
 
 }  // namespace capi
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CAPI_RESULT_CODES_H
+#endif  // SQLIO_CAPI_RESULT_CODES_H

@@ -1,6 +1,6 @@
 #include "core/status.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 
 const char* status_code_name(StatusCode code) noexcept {
   switch (code) {
@@ -36,4 +36,4 @@ std::string Status::to_string() const {
   return text;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

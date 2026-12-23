@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_TRANSACTION_CONNECTION_H
-#define SQLITE_MT_TRANSACTION_CONNECTION_H
+#ifndef SQLIO_TRANSACTION_CONNECTION_H
+#define SQLIO_TRANSACTION_CONNECTION_H
 
 #include "core/result.h"
 #include "core/status.h"
@@ -15,7 +15,7 @@
 #include <string>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Per-connection settings (architecture §"Connections", D23).
 struct ConnectionOptions {
@@ -141,6 +141,6 @@ class Connection {
   std::unique_ptr<Transaction> txn_;  // the explicit transaction, if any
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TRANSACTION_CONNECTION_H
+#endif  // SQLIO_TRANSACTION_CONNECTION_H

@@ -9,7 +9,7 @@
 #include <optional>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace btree {
 namespace {
 
@@ -1170,7 +1170,7 @@ Status table_is_writable(Pager& pager, const std::string& name) {
   const Result<sqlite_format::Writability> file = classify_file(pager);
   if (!file.ok()) return file.status();
   if (!file.value().writable) {
-    return Status(StatusCode::kUnsupported, StatusDetail::kReadOnly, "database is read-only for sqlite-mt");
+    return Status(StatusCode::kUnsupported, StatusDetail::kReadOnly, "database is read-only for sqlio");
   }
   return table_definition(pager, name).status();
 }
@@ -1419,4 +1419,4 @@ Result<PageNumber> create_index_in_schema(Pager& pager, const std::string& name,
 }
 
 }  // namespace btree
-}  // namespace sqlite_mt
+}  // namespace sqlio

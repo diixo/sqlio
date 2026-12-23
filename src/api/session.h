@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_API_SESSION_H
-#define SQLITE_MT_API_SESSION_H
+#ifndef SQLIO_API_SESSION_H
+#define SQLIO_API_SESSION_H
 
 // SQL connections and prepared statements in C++ (roadmap M4-8; ADR-0008;
 // docs/sql/spec.md §1, §2.6, §2.7): what the C ABI and the C++ facade
@@ -63,7 +63,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 
 using sqlite_format::Value;
@@ -238,6 +238,6 @@ class Statement {
 };
 
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_API_SESSION_H
+#endif  // SQLIO_API_SESSION_H

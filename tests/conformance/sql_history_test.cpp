@@ -11,7 +11,7 @@
 #include <iostream>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -50,24 +50,24 @@ TEST(SqlHistoryTest, HistoriesAreSerialInCommitOrder) {
 }
 
 // A seed of the test above, run until it fails, with a trace of its history
-// (SQLITE_MT_HISTORY_TRACE=seed*10+connections; skipped without it).
+// (SQLIO_HISTORY_TRACE=seed*10+connections; skipped without it).
 TEST(SqlHistoryTest, TraceOneSeed) {
   std::string env;
 #ifdef _MSC_VER
   char* raw = nullptr;
   std::size_t length = 0;
-  if (_dupenv_s(&raw, &length, "SQLITE_MT_HISTORY_TRACE") == 0 && raw != nullptr) {
+  if (_dupenv_s(&raw, &length, "SQLIO_HISTORY_TRACE") == 0 && raw != nullptr) {
     env = raw;
     std::free(raw);
   }
 #else
-  if (const char* value = std::getenv("SQLITE_MT_HISTORY_TRACE")) env = value;
+  if (const char* value = std::getenv("SQLIO_HISTORY_TRACE")) env = value;
 #endif
-  if (env.empty()) GTEST_SKIP() << "set SQLITE_MT_HISTORY_TRACE";
+  if (env.empty()) GTEST_SKIP() << "set SQLIO_HISTORY_TRACE";
   HistoryOptions options;
   options.seed = std::strtoull(env.c_str(), nullptr, 10);
   options.connections = static_cast<int>(options.seed % 10);
-  if (options.connections < 1) GTEST_SKIP() << "SQLITE_MT_HISTORY_TRACE is seed*10+connections, connections 1..9";
+  if (options.connections < 1) GTEST_SKIP() << "SQLIO_HISTORY_TRACE is seed*10+connections, connections 1..9";
   options.transactions = 60 / options.connections;
   options.trace = true;
   for (int attempt = 0; attempt < 200; ++attempt) {
@@ -81,4 +81,4 @@ TEST(SqlHistoryTest, TraceOneSeed) {
 
 }  // namespace
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

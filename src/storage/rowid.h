@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_ROWID_H
-#define SQLITE_MT_STORAGE_ROWID_H
+#ifndef SQLIO_STORAGE_ROWID_H
+#define SQLIO_STORAGE_ROWID_H
 
 #include "core/result.h"
 
@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Row ids as table keys: 8 bytes, big-endian, with the sign bit flipped, so
 // that unsigned bytewise key order equals numeric order (negative < 0 <
@@ -37,6 +37,6 @@ class RowidCounter {
   std::atomic<std::uint64_t> next_{1};
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_ROWID_H
+#endif  // SQLIO_STORAGE_ROWID_H

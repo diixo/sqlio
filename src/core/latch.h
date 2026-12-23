@@ -1,13 +1,13 @@
-#ifndef SQLITE_MT_CORE_LATCH_H
-#define SQLITE_MT_CORE_LATCH_H
+#ifndef SQLIO_CORE_LATCH_H
+#define SQLIO_CORE_LATCH_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Short-duration reader/writer latch that prefers writers (ADR-0001,
 // "Synchronisation"). std::shared_mutex leaves fairness unspecified, and a
@@ -49,6 +49,6 @@ class SharedLatch {
   bool writer_ = false;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CORE_LATCH_H
+#endif  // SQLIO_CORE_LATCH_H

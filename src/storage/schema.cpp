@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kBadSchemaRow(StatusCode::kCorrupt, "malformed sqlite_schema row");
@@ -53,7 +53,7 @@ std::vector<std::string> first_words(const std::string& sql) {
   return words;
 }
 
-// A table SQLite wrote: what of it sqlite-mt cannot write (spec §8), from
+// A table SQLite wrote: what of it sqlio cannot write (spec §8), from
 // the definition the parser gives (module `schema`).
 Writability classify_table(const SchemaEntry& entry, const Result<schemadef::TableSchema>& parsed) {
   const std::vector<std::string> words = first_words(entry.sql);
@@ -66,7 +66,7 @@ Writability classify_table(const SchemaEntry& entry, const Result<schemadef::Tab
     if (c.generated != schemadef::Generated::kNo) return no("generated column in " + entry.name);
   }
   if (t.strict) return no("STRICT table " + entry.name);
-  // A collation sqlite-mt does not have, on a column or in a key (it can
+  // A collation sqlio does not have, on a column or in a key (it can
   // reach an automatic index through UNIQUE or PRIMARY KEY).
   for (const schemadef::ColumnSchema& c : t.columns) {
     if (!supported_collation(c.collation)) return no("collation in " + entry.name);
@@ -338,4 +338,4 @@ Result<TableDefinition> table_definition(Pager& pager, const std::string& name) 
   return table;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

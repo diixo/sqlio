@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace sqlite_format;
@@ -111,4 +111,4 @@ TEST(WalFormatTest, ReproducesTheWalSqliteWrites) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

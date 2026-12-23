@@ -1,11 +1,11 @@
-#ifndef SQLITE_MT_STORAGE_TIMESTAMP_H
-#define SQLITE_MT_STORAGE_TIMESTAMP_H
+#ifndef SQLIO_STORAGE_TIMESTAMP_H
+#define SQLIO_STORAGE_TIMESTAMP_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
 #include <cstdint>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Commit timestamps (CTS) and snapshots (ADR-0001 "Timestamps"). Commits are
 // numbered from 1; a snapshot S sees exactly the commits with CTS <= S.
@@ -19,6 +19,6 @@ inline constexpr Timestamp kNoTimestamp = 0;
 // every key, used by commit validation.
 inline constexpr Timestamp kNewestTimestamp = ~Timestamp{0};
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_TIMESTAMP_H
+#endif  // SQLIO_STORAGE_TIMESTAMP_H

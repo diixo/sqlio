@@ -6,7 +6,7 @@
 #include <cstring>
 #include <limits>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -401,4 +401,4 @@ std::string to_text(const Value& value) {
 }
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

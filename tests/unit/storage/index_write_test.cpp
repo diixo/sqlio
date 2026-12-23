@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Collation;
@@ -115,7 +115,7 @@ std::map<std::int64_t, std::string> model_view(const std::map<std::int64_t, Row>
 // Random writes and deletes through write_row/erase_row on a table with
 // six indexes (automatic NOCASE UNIQUE, composite UNIQUE, RTRIM DESC,
 // DESC+BLOB), including keys long enough to overflow index cells; the
-// expected CONSTRAINT results come from the model. SQLITE_MT_SEED replays.
+// expected CONSTRAINT results come from the model. SQLIO_SEED replays.
 TEST(IndexWriteTest, RandomRowChangesKeepEveryIndexValid) {
   TempDir dir;
   std::uint64_t first = 1;
@@ -443,7 +443,7 @@ TEST(IndexWriteTest, NanIsIndexedAsNull) {
   EXPECT_EQ(db.query("SELECT count(*) FROM t WHERE a IS NULL").at(0).at(0), "2");
 }
 
-// Indexes sqlite-mt cannot match keep a table from being written; an index
+// Indexes sqlio cannot match keep a table from being written; an index
 // is created only on the table its SQL names, and only in writable files.
 TEST(IndexWriteTest, UnmatchedIndexesAreRefused) {
   TempDir dir;
@@ -473,7 +473,7 @@ TEST(IndexWriteTest, UnmatchedIndexesAreRefused) {
     EXPECT_TRUE(table_definition(*w.pager, "u").ok());
   }
   {
-    OracleDb db(path);  // a view makes the file read-only for sqlite-mt
+    OracleDb db(path);  // a view makes the file read-only for sqlio
     db.exec("PRAGMA writable_schema=ON;"
             "UPDATE sqlite_schema SET name='sqlite_autoindex_t_1' WHERE name='sqlite_autoindex_t_01';"
             "PRAGMA writable_schema=OFF; CREATE VIEW v AS SELECT a FROM u;");
@@ -545,4 +545,4 @@ TEST(IndexWriteTest, TheRowidAliasInAnIndexIsTheRowid) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

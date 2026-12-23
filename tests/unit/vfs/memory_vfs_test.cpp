@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using Bytes = std::vector<std::uint8_t>;
@@ -574,4 +574,4 @@ TEST(MemoryVfsConcurrencyTest, ParallelFilesAndSharedReads) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

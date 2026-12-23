@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_BTREE_H
-#define SQLITE_MT_STORAGE_BTREE_H
+#ifndef SQLIO_STORAGE_BTREE_H
+#define SQLIO_STORAGE_BTREE_H
 
 // Reading the table and index b-trees of a SQLite format 3 file (roadmap
 // M3-7; docs/file_format/spec.md §3-5). Every structure read from the file
@@ -14,7 +14,7 @@
 #include <optional>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace btree {
 
 enum class PageType : std::uint8_t {
@@ -106,6 +106,6 @@ Status scan_index(Pager& pager, PageNumber root,
                   const std::function<Status(const std::string& payload)>& visit);
 
 }  // namespace btree
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_BTREE_H
+#endif  // SQLIO_STORAGE_BTREE_H

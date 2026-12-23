@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_CORE_BYTES_H
-#define SQLITE_MT_CORE_BYTES_H
+#ifndef SQLIO_CORE_BYTES_H
+#define SQLIO_CORE_BYTES_H
 
 #include "core/check.h"
 #include "core/result.h"
@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // Non-owning view of bytes (std::span is C++20). The bytes must outlive it.
 class ByteView {
@@ -23,7 +23,7 @@ class ByteView {
 
   // Checked: an index outside the view aborts instead of reading past it.
   std::uint8_t operator[](std::size_t i) const noexcept {
-    SQLITE_MT_CHECK(i < size_, "ByteView index out of range");
+    SQLIO_CHECK(i < size_, "ByteView index out of range");
     return data_[i];
   }
 
@@ -69,7 +69,7 @@ class ByteReader {
  public:
   ByteReader(const std::uint8_t* data, std::size_t size) noexcept
       : data_(data), size_(size) {
-    SQLITE_MT_CHECK(data != nullptr || size == 0, "ByteReader over null data");
+    SQLIO_CHECK(data != nullptr || size == 0, "ByteReader over null data");
   }
   explicit ByteReader(ByteView view) noexcept : ByteReader(view.data(), view.size()) {}
 
@@ -101,7 +101,7 @@ class ByteWriter {
  public:
   ByteWriter(std::uint8_t* data, std::size_t capacity) noexcept
       : data_(data), capacity_(capacity) {
-    SQLITE_MT_CHECK(data != nullptr || capacity == 0, "ByteWriter over null buffer");
+    SQLIO_CHECK(data != nullptr || capacity == 0, "ByteWriter over null buffer");
   }
 
   std::size_t position() const noexcept { return pos_; }
@@ -123,6 +123,6 @@ class ByteWriter {
   std::size_t pos_ = 0;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CORE_BYTES_H
+#endif  // SQLIO_CORE_BYTES_H

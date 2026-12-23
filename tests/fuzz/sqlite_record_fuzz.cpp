@@ -24,7 +24,7 @@ void require(bool condition, const char* what) {
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  using namespace sqlite_mt::sqlite_format;
+  using namespace sqlio::sqlite_format;
 
   const auto varint = get_varint(data, size);
   if (varint.ok()) {

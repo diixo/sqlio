@@ -17,7 +17,7 @@
 #include <string>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 namespace {
 
@@ -793,4 +793,4 @@ Status run_write(const Context& context, WriteResult* result) {
 }
 
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio

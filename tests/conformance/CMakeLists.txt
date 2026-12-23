@@ -1,6 +1,6 @@
 # Conformance toolset (ADR-0009, roadmap M3-15): the differential harness
 # against the pinned SQLite, SQLite's corpus of database files, and
-# SQLite-style failure sweeps. Built with SQLITE_MT_CONFORMANCE=ON (the
+# SQLite-style failure sweeps. Built with SQLIO_CONFORMANCE=ON (the
 # conformance presets); its tests carry the CTest label "conformance".
 
 # The SQLite source tree of the pinned version, for its test files only
@@ -16,7 +16,7 @@ FetchContent_Declare(sqlite3_source
 FetchContent_MakeAvailable(sqlite3_source)  # no CMakeLists: just unpacked
 
 # The harness and SQLite's corpus.
-add_executable(sqlite_mt_conformance_tests
+add_executable(sqlio_conformance_tests
   differential.cpp
   corpus.cpp
   fuzz_corpus_test.cpp
@@ -29,7 +29,7 @@ add_executable(sqlite_mt_conformance_tests
 # The failure sweeps, in a binary of their own: they replace the global
 # operator new, which would hide AddressSanitizer's new/delete checks from
 # the corpus run.
-add_executable(sqlite_mt_failure_sweep_tests
+add_executable(sqlio_failure_sweep_tests
   failure_sweep_test.cpp)
 
 # SQL histories from many connections (ADR-0009 layer 4, M4-12), in a
@@ -38,55 +38,55 @@ add_executable(sqlite_mt_failure_sweep_tests
 # them, and the tsan-conformance preset (label "concurrency") runs only
 # them, under ThreadSanitizer. (A list of two labels would not survive
 # gtest_discover_tests' PROPERTIES.)
-add_executable(sqlite_mt_concurrency_tests
+add_executable(sqlio_concurrency_tests
   sql_history.cpp
   sql_history_test.cpp
   sql_differential.cpp
   sql_generator.cpp)
-target_link_libraries(sqlite_mt_concurrency_tests PRIVATE sqlite_mt::sqlite_mt GTest::gtest_main sqlite3_oracle)
-target_include_directories(sqlite_mt_concurrency_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
-sqlite_mt_configure_target(sqlite_mt_concurrency_tests)
-gtest_discover_tests(sqlite_mt_concurrency_tests
+target_link_libraries(sqlio_concurrency_tests PRIVATE sqlio::sqlio GTest::gtest_main sqlite3_oracle)
+target_include_directories(sqlio_concurrency_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+sqlio_configure_target(sqlio_concurrency_tests)
+gtest_discover_tests(sqlio_concurrency_tests
   DISCOVERY_TIMEOUT 60
   PROPERTIES TIMEOUT 900 LABELS conformance-concurrency)
 
 # The SQL differential tool (M4-11a): a workload on both engines.
-add_executable(sqlite_mt_sqldiff
+add_executable(sqlio_sqldiff
   sqldiff_main.cpp
   sql_differential.cpp
   sql_generator.cpp)
-target_link_libraries(sqlite_mt_sqldiff PRIVATE sqlite_mt::sqlite_mt sqlite3_oracle)
-target_include_directories(sqlite_mt_sqldiff PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
-sqlite_mt_configure_target(sqlite_mt_sqldiff)
+target_link_libraries(sqlio_sqldiff PRIVATE sqlio::sqlio sqlite3_oracle)
+target_include_directories(sqlio_sqldiff PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+sqlio_configure_target(sqlio_sqldiff)
 # The tool itself: a generated workload, and its exit status.
-add_test(NAME SqlDiff.GeneratedWorkload COMMAND sqlite_mt_sqldiff --generate 1000 300)
+add_test(NAME SqlDiff.GeneratedWorkload COMMAND sqlio_sqldiff --generate 1000 300)
 set_tests_properties(SqlDiff.GeneratedWorkload PROPERTIES TIMEOUT 300 LABELS conformance)
 
 # The SQL Logic Test runner (M4-11b) for any SLT file.
-add_executable(sqlite_mt_slt slt_main.cpp slt_runner.cpp digest.cpp)
-target_link_libraries(sqlite_mt_slt PRIVATE sqlite_mt::sqlite_mt)
-target_include_directories(sqlite_mt_slt PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
-sqlite_mt_configure_target(sqlite_mt_slt)
+add_executable(sqlio_slt slt_main.cpp slt_runner.cpp digest.cpp)
+target_link_libraries(sqlio_slt PRIVATE sqlio::sqlio)
+target_include_directories(sqlio_slt PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+sqlio_configure_target(sqlio_slt)
 # The tool itself: an SLT file without failures exits 0, and --manifest
 # gives that file's manifest line.
 add_test(NAME Slt.ToolRunsAFile
-  COMMAND sqlite_mt_slt --manifest "${CMAKE_CURRENT_SOURCE_DIR}/slt" "${CMAKE_CURRENT_SOURCE_DIR}/slt/evidence/in2.test")
+  COMMAND sqlio_slt --manifest "${CMAKE_CURRENT_SOURCE_DIR}/slt" "${CMAKE_CURRENT_SOURCE_DIR}/slt/evidence/in2.test")
 set_tests_properties(Slt.ToolRunsAFile PROPERTIES TIMEOUT 120 LABELS conformance
   PASS_REGULAR_EXPRESSION "^evidence/in2\\.test pass=48 skip=5 fail=0 not-for-sqlite=1")
 
-foreach(target sqlite_mt_conformance_tests sqlite_mt_failure_sweep_tests)
+foreach(target sqlio_conformance_tests sqlio_failure_sweep_tests)
   target_link_libraries(${target} PRIVATE
-    sqlite_mt::sqlite_mt
+    sqlio::sqlio
     GTest::gtest_main
     sqlite3_oracle)
   target_include_directories(${target} PRIVATE
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/tests")
   target_compile_definitions(${target} PRIVATE
-    SQLITE_MT_SQLITE_TEST_DIR="${sqlite3_source_SOURCE_DIR}/test"
-    SQLITE_MT_MANIFEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/manifests"
-    SQLITE_MT_SLT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/slt")
-  sqlite_mt_configure_target(${target})
+    SQLIO_SQLITE_TEST_DIR="${sqlite3_source_SOURCE_DIR}/test"
+    SQLIO_MANIFEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/manifests"
+    SQLIO_SLT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/slt")
+  sqlio_configure_target(${target})
   # Shorter than a CI job, so that a hang names its test.
   gtest_discover_tests(${target}
     DISCOVERY_TIMEOUT 60

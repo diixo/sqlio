@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::string_literals;
@@ -209,4 +209,4 @@ TEST(OrderedTableConcurrencyTest, ReadersAndOneWriter) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

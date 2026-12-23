@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_API_DATABASE_REGISTRY_H
-#define SQLITE_MT_API_DATABASE_REGISTRY_H
+#ifndef SQLIO_API_DATABASE_REGISTRY_H
+#define SQLIO_API_DATABASE_REGISTRY_H
 
 // One Database per file per process (architecture §6, roadmap M4-10): the
 // connections of the C ABI to one file share one engine, found by the
@@ -30,7 +30,7 @@
 #include <mutex>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 
 struct SharedOpenOptions {
@@ -77,6 +77,6 @@ class DatabaseRegistry {
 DatabaseRegistry& process_registry();
 
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_API_DATABASE_REGISTRY_H
+#endif  // SQLIO_API_DATABASE_REGISTRY_H

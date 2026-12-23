@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 namespace {
 
@@ -161,7 +161,7 @@ std::string encode_record(const std::vector<Value>& values, std::uint32_t schema
       at += value.bytes.size();
     }
   }
-  SQLITE_MT_CHECK(at == record.size(), "record encoding size mismatch");
+  SQLIO_CHECK(at == record.size(), "record encoding size mismatch");
   return record;
 }
 
@@ -276,4 +276,4 @@ std::string utf16_to_utf8(std::string_view utf16, bool big_endian) {
   return out;
 }
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio

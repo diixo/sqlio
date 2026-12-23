@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 void seed(TransactionManager& manager, VersionedTable& table, const std::string& key,
@@ -528,4 +528,4 @@ TEST(CursorTest, OpeningACursorOnAnExpiredSnapshotFails) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

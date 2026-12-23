@@ -1,9 +1,9 @@
-// sqlite_mt_slt (roadmap M4-11b): runs SQL Logic Test files on sqlite-mt and
+// sqlio_slt (roadmap M4-11b): runs SQL Logic Test files on sqlio and
 // reports, per file, the records that passed, were skipped (with the
 // reasons) and failed (with their lines).
 //
-//   sqlite_mt_slt FILE.test...          counts, skip reasons and failures
-//   sqlite_mt_slt --manifest DIR FILE... the lines of
+//   sqlio_slt FILE.test...          counts, skip reasons and failures
+//   sqlio_slt --manifest DIR FILE... the lines of
 //                                        tests/conformance/manifests/slt.txt
 //                                        for the files (paths relative to DIR)
 //
@@ -20,7 +20,7 @@
 #include <vector>
 
 int main(int argc, char** argv) {
-  using sqlite_mt::conformance::SltOutcome;
+  using sqlio::conformance::SltOutcome;
   std::vector<std::string> files;
   std::string manifest_root;
   for (int i = 1; i < argc; ++i) {
@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     }
   }
   if (files.empty()) {
-    std::cerr << "usage: sqlite_mt_slt [--manifest DIR] FILE.test...\n";
+    std::cerr << "usage: sqlio_slt [--manifest DIR] FILE.test...\n";
     return 2;
   }
   std::map<std::string, int> reasons;
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
       return 2;
     }
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const sqlite_mt::conformance::SltResult r = sqlite_mt::conformance::run_slt(text);
+    const sqlio::conformance::SltResult r = sqlio::conformance::run_slt(text);
     std::string name = file;
     if (!manifest_root.empty() && name.rfind(manifest_root, 0) == 0) {
       name = name.substr(manifest_root.size());

@@ -9,7 +9,7 @@
 #include <string>
 #include <type_traits>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 // The numeric values become part of the C ABI in M4; changing one is a
@@ -139,4 +139,4 @@ TEST(StatusTest, IsCheapAndCannotThrow) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

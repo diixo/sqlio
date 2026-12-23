@@ -8,7 +8,7 @@
 #include <limits>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -390,4 +390,4 @@ Result<Value> like(const Value& string, const Value& pattern, const Value& escap
 }
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -1,9 +1,9 @@
-#ifndef SQLITE_MT_STORAGE_JOURNAL_H
-#define SQLITE_MT_STORAGE_JOURNAL_H
+#ifndef SQLIO_STORAGE_JOURNAL_H
+#define SQLIO_STORAGE_JOURNAL_H
 
 // Rolling back a hot journal that a crashed SQLite left beside a database
 // (roadmap M3-10; docs/file_format/spec.md §10.2), as SQLite's
-// hasHotJournal and pager_playback do, so that sqlite-mt recovers exactly
+// hasHotJournal and pager_playback do, so that sqlio recovers exactly
 // the state SQLite would.
 
 #include "core/result.h"
@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 // What became of `<db_path>-journal`.
 enum class JournalOutcome {
@@ -46,6 +46,6 @@ inline constexpr std::uint8_t kJournalMagic[8] = {0xd9, 0xd5, 0x05, 0xf9, 0x20, 
 Result<JournalOutcome> roll_back_hot_journal(Vfs& vfs, File& db, const std::string& db_path,
                                              std::uint32_t db_page_size, bool read_only);
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_JOURNAL_H
+#endif  // SQLIO_STORAGE_JOURNAL_H

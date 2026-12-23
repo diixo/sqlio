@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_STORAGE_PAGER_H
-#define SQLITE_MT_STORAGE_PAGER_H
+#ifndef SQLIO_STORAGE_PAGER_H
+#define SQLIO_STORAGE_PAGER_H
 
 // Pages of a SQLite format 3 database file (roadmap M3-6;
 // docs/file_format/spec.md §1-3, §7-9).
@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 class Wal;
 
@@ -159,7 +159,7 @@ class Pager {
   Result<sqlite_format::DatabaseHeader*> modify_header();
 
   // Without a WAL: writes the dirty pages and the header (change counter
-  // incremented, page count valid, sqlite-mt's writer version) to the
+  // incremented, page count valid, sqlio's writer version) to the
   // database file in place, then syncs it. With a WAL: write_commit(), then
   // sync().
   Status flush();
@@ -197,7 +197,7 @@ class Pager {
   bool has_changes() const;
 
   // The writer version recorded at header offset 96: the pinned SQLite
-  // release sqlite-mt is tested against (spec §2).
+  // release sqlio is tested against (spec §2).
   static constexpr std::uint32_t kWriterVersion = 3055000;
 
   struct CacheStats {
@@ -279,6 +279,6 @@ class Pager {
   sqlite_format::Writability writability_for(const sqlite_format::DatabaseHeader& header) const;
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_PAGER_H
+#endif  // SQLIO_STORAGE_PAGER_H

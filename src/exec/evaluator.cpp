@@ -8,7 +8,7 @@
 #include <limits>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 namespace {
 
@@ -664,4 +664,4 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
 }
 
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""SVG charts from a sqlite_mt_bench JSON file (roadmap M4.5; docs/benchmarks).
+"""SVG charts from a sqlio_bench JSON file (roadmap M4.5; docs/benchmarks).
 
 Writes two static charts beside the JSON, for README.md and docs/benchmarks:
 
 - <stem>-writers.svg: transactions per second of the concurrent-writer
-  workloads by thread count, sqlite-mt against SQLite (grouped bars);
-- <stem>-ratios.svg: sqlite-mt's rate over SQLite's for every workload, on a
+  workloads by thread count, sqlio against SQLite (grouped bars);
+- <stem>-ratios.svg: sqlio's rate over SQLite's for every workload, on a
   logarithmic scale around 1x (bars left of 1x: slower, right: faster);
 - with --baseline OTHER.json, <stem>-compare.svg: each workload's ratio then
   (grey dot) and now (blue dot) on the same scale, joined, the two values
   written beside (a workload new since has its dot alone).
 
 Standard library only. Colours: the validated default categorical slots 1
-(blue, sqlite-mt) and 2 (orange, SQLite) on a white surface; values and labels
+(blue, sqlio) and 2 (orange, SQLite) on a white surface; values and labels
 in text inks, a legend for the two series, and every bar labelled with its
 value (the orange's contrast on white is below 3:1).
 
@@ -33,6 +33,11 @@ OURS = "#257de0"    # categorical slot 1
 THEIRS = "#f47230"  # categorical slot 2
 BEFORE = "#8c8c8c"  # the baseline in the comparison: a recessive grey, named in the legend
 FONT = "font-family=\"-apple-system, Segoe UI, Helvetica, Arial, sans-serif\""
+
+
+def ours_of(workload):
+    """This engine's measurements: "sqlio", or "sqlite_mt" in results from before the rename (2026-12-23)."""
+    return workload["sqlio"] if "sqlio" in workload else workload["sqlite_mt"]
 
 
 def bar_path(x, y, width, height, radius=4, horizontal=False):
@@ -82,7 +87,7 @@ def writers_chart(data, title):
     for w in data["workloads"]:
         if w["name"].startswith("writers, disjoint rows"):
             threads = int(w["name"].split(",")[2].split()[0])  # "writers, disjoint rows, N thread(s)"
-            groups.append((threads, w["sqlite_mt"]["median_ops_per_second"], w["sqlite"]["median_ops_per_second"]))
+            groups.append((threads, ours_of(w)["median_ops_per_second"], w["sqlite"]["median_ops_per_second"]))
     groups.sort()
     width, height = 720, 360
     left, right, top, bottom = 64, 24, 72, 48
@@ -95,7 +100,7 @@ def writers_chart(data, title):
     body += text(left, 48, "Transactions per second, every commit durable; higher is better", size=12, color=TEXT_SECONDARY)
     # Legend, above the plot.
     lx = width - right - 190
-    for i, (name, color) in enumerate((("sqlite-mt", OURS), ("SQLite", THEIRS))):
+    for i, (name, color) in enumerate((("sqlio", OURS), ("SQLite", THEIRS))):
         x = lx + i * 100
         body += f'<rect x="{x}" y="38" width="12" height="12" rx="2" fill="{color}"/>\n'
         body += text(x + 18, 48, name, size=12)
@@ -121,7 +126,7 @@ def writers_chart(data, title):
 
 
 def ratios_chart(data, title):
-    rows = [(w["name"], w["sqlite_mt"]["median_ops_per_second"] / w["sqlite"]["median_ops_per_second"])
+    rows = [(w["name"], ours_of(w)["median_ops_per_second"] / w["sqlite"]["median_ops_per_second"])
             for w in data["workloads"]]
     label_w, width = 290, 720
     row_h, top, bottom = 26, 72, 40
@@ -135,7 +140,7 @@ def ratios_chart(data, title):
         return plot_left + (plot_right - plot_left) * (math.log10(ratio) - math.log10(lo)) / span
 
     body = text(16, 28, title, size=15, weight="600")
-    body += text(16, 48, "sqlite-mt's rate divided by SQLite's (log scale): right of 1x faster, left slower", size=12,
+    body += text(16, 48, "sqlio's rate divided by SQLite's (log scale): right of 1x faster, left slower", size=12,
                  color=TEXT_SECONDARY)
     for tick in (0.01, 0.1, 1, 10):
         x = x_of(tick)
@@ -162,7 +167,7 @@ def ratios_chart(data, title):
 
 
 def ratio_of(workload):
-    return workload["sqlite_mt"]["median_ops_per_second"] / workload["sqlite"]["median_ops_per_second"]
+    return ours_of(workload)["median_ops_per_second"] / workload["sqlite"]["median_ops_per_second"]
 
 
 def compare_chart(baseline, current, title):
@@ -181,7 +186,7 @@ def compare_chart(baseline, current, title):
         return plot_left + (plot_right - plot_left) * (math.log10(ratio) - math.log10(lo)) / span
 
     body = text(16, 28, title, size=15, weight="600")
-    body += text(16, 48, "sqlite-mt's rate divided by SQLite's (log scale), at the baseline and now; right of 1x faster",
+    body += text(16, 48, "sqlio's rate divided by SQLite's (log scale), at the baseline and now; right of 1x faster",
                  size=12, color=TEXT_SECONDARY)
     for i, (name, color) in enumerate((("baseline", BEFORE), ("now", OURS))):
         x = 16 + i * 110
@@ -227,12 +232,12 @@ def main():
     write_svg(stem.parent / f"{stem.name}-writers.svg",
         writers_chart(data, f"Concurrent writers on disjoint rows{suffix}"))
     write_svg(stem.parent / f"{stem.name}-ratios.svg",
-        ratios_chart(data, f"sqlite-mt against SQLite {data['sqlite']}{suffix}"))
+        ratios_chart(data, f"sqlio against SQLite {data['sqlite']}{suffix}"))
     print(f"wrote {stem.name}-writers.svg and {stem.name}-ratios.svg in {stem.parent}")
     if args.baseline:
         baseline = json.loads(pathlib.Path(args.baseline).read_text(encoding="utf-8"))
         write_svg(stem.parent / f"{stem.name}-compare.svg",
-            compare_chart(baseline, data, f"sqlite-mt against SQLite, the baseline and now{suffix}"))
+            compare_chart(baseline, data, f"sqlio against SQLite, the baseline and now{suffix}"))
         print(f"wrote {stem.name}-compare.svg in {stem.parent}")
 
 

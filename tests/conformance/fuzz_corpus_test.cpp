@@ -4,7 +4,7 @@
 // and never crash or hang on a damaged one. A difference is a bug or a
 // manifest entry (manifests/sqlite_corpus.txt) with its reason.
 //
-// SQLITE_MT_CONFORMANCE_SAMPLE=<n> checks every n-th image (for quick local
+// SQLIO_CONFORMANCE_SAMPLE=<n> checks every n-th image (for quick local
 // runs); the full corpus runs otherwise, also in CI. A report of every image goes to
 // conformance_corpus_report.txt in the working directory.
 
@@ -22,7 +22,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -31,12 +31,12 @@ std::size_t sample_every() {
 #ifdef _MSC_VER
   char* raw = nullptr;
   std::size_t length = 0;
-  if (_dupenv_s(&raw, &length, "SQLITE_MT_CONFORMANCE_SAMPLE") == 0 && raw != nullptr) {
+  if (_dupenv_s(&raw, &length, "SQLIO_CONFORMANCE_SAMPLE") == 0 && raw != nullptr) {
     text = raw;
     std::free(raw);
   }
 #else
-  if (const char* value = std::getenv("SQLITE_MT_CONFORMANCE_SAMPLE")) text = value;
+  if (const char* value = std::getenv("SQLIO_CONFORMANCE_SAMPLE")) text = value;
 #endif
   if (text.empty()) return 1;
   const unsigned long n = std::strtoul(text.c_str(), nullptr, 10);
@@ -144,18 +144,18 @@ TEST(ConformanceHarnessTest, TheComparisonTellsOutcomesApart) {
   EXPECT_EQ(compare(sqlite, ours).category, kCorruptForBoth);
 
   const std::vector<std::uint8_t> empty;
-  EXPECT_EQ(compare(read_with_sqlite(empty), read_with_sqlite_mt(empty)).category, kSame)
+  EXPECT_EQ(compare(read_with_sqlite(empty), read_with_sqlio(empty)).category, kSame)
       << "an empty file is an empty database to both";
   const std::vector<std::uint8_t> junk(4096, 0x41);
-  const Comparison junk_result = compare(read_with_sqlite(junk), read_with_sqlite_mt(junk));
+  const Comparison junk_result = compare(read_with_sqlite(junk), read_with_sqlio(junk));
   EXPECT_EQ(junk_result.category, kBothRefuse) << junk_result.detail;
 }
 
 // --- The corpus ------------------------------------------------------------------------------
 
 TEST(SqliteCorpusTest, EveryDatabaseFileGivesSqlitesVerdict) {
-  const std::vector<CorpusImage> corpus = load_corpus(SQLITE_MT_SQLITE_TEST_DIR);
-  const std::map<std::string, ManifestEntry> manifest = load_manifest(std::string(SQLITE_MT_MANIFEST_DIR) + "/sqlite_corpus.txt");
+  const std::vector<CorpusImage> corpus = load_corpus(SQLIO_SQLITE_TEST_DIR);
+  const std::map<std::string, ManifestEntry> manifest = load_manifest(std::string(SQLIO_MANIFEST_DIR) + "/sqlite_corpus.txt");
   ASSERT_GT(corpus.size(), 9000u) << "the corpus is smaller than SQLite 3.55.0's";
   const std::size_t every = sample_every();
 
@@ -166,7 +166,7 @@ TEST(SqliteCorpusTest, EveryDatabaseFileGivesSqlitesVerdict) {
   for (std::size_t i = 0; i < corpus.size(); i += every) {
     const CorpusImage& image = corpus[i];
     checked.insert(image.id);
-    const Comparison result = compare(read_with_sqlite(image.bytes), read_with_sqlite_mt(image.bytes));
+    const Comparison result = compare(read_with_sqlite(image.bytes), read_with_sqlio(image.bytes));
     ++counts[result.category];
     std::string detail = result.detail;  // one line per image
     std::replace_if(detail.begin(), detail.end(), [](char c) { return c == '\n' || c == '\r' || c == '\0'; }, ' ');
@@ -196,4 +196,4 @@ TEST(SqliteCorpusTest, EveryDatabaseFileGivesSqlitesVerdict) {
 
 }  // namespace
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

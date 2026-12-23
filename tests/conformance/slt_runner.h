@@ -1,8 +1,8 @@
-#ifndef SQLITE_MT_TESTS_CONFORMANCE_SLT_RUNNER_H
-#define SQLITE_MT_TESTS_CONFORMANCE_SLT_RUNNER_H
+#ifndef SQLIO_TESTS_CONFORMANCE_SLT_RUNNER_H
+#define SQLIO_TESTS_CONFORMANCE_SLT_RUNNER_H
 
 // A SQL Logic Test runner (ADR-0009 layer 2; roadmap M4-11b): sqllogictest's
-// verify mode with sqlite-mt as the engine, on a fresh in-memory database
+// verify mode with sqlio as the engine, on a fresh in-memory database
 // per script. The script format and the comparison are sqllogictest.c's
 // (commit c93ac41 of the mirror, tests/conformance/slt/README.md):
 // - records separated by blank lines; lines starting with '#' skipped
@@ -21,7 +21,7 @@
 // Each record ends as:
 // - pass;
 // - not-for-sqlite: skipif/onlyif excluded it (not counted);
-// - skip: sqlite-mt refused it as UNSUPPORTED (the reason is its message),
+// - skip: sqlio refused it as UNSUPPORTED (the reason is its message),
 //   or it came after a `statement` that was skipped or failed in the same
 //   script, whose state then differs ("after a skipped or failed
 //   statement");
@@ -37,7 +37,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 
 enum class SltOutcome { kPass, kSkip, kFail, kNotForSqlite };
@@ -59,6 +59,6 @@ SltResult run_slt(std::string_view script);
 std::string sqlite_format_3f(double r);
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_CONFORMANCE_SLT_RUNNER_H
+#endif  // SQLIO_TESTS_CONFORMANCE_SLT_RUNNER_H

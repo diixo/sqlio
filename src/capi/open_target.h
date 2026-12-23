@@ -1,12 +1,12 @@
-#ifndef SQLITE_MT_CAPI_OPEN_TARGET_H
-#define SQLITE_MT_CAPI_OPEN_TARGET_H
+#ifndef SQLIO_CAPI_OPEN_TARGET_H
+#define SQLIO_CAPI_OPEN_TARGET_H
 
-// What sqlite_mt_open_v2 opens (roadmap M4-10; ADR-0008 "M4": open flags,
+// What sqlio_open_v2 opens (roadmap M4-10; ADR-0008 "M4": open flags,
 // ":memory:" and URI filenames), decided as sqlite3_open_v2 and
 // sqlite3ParseUri decide it:
 // - flags: READONLY, READWRITE or READWRITE|CREATE, else MISUSE; NOMUTEX,
 //   PRIVATECACHE, EXRESCODE, URI and MEMORY may be added; any other flag is
-//   MISUSE (sqlite-mt has no shared cache, no full mutex and no other
+//   MISUSE (sqlio has no shared cache, no full mutex and no other
 //   flags to honour).
 // - with URI, a name starting "file:" is a URI: the authority must be
 //   empty or "localhost" ("invalid uri authority"); %HH escapes are
@@ -22,7 +22,7 @@
 
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace capi {
 
 struct OpenTarget {
@@ -33,7 +33,7 @@ struct OpenTarget {
 };
 
 struct OpenDecision {
-  int code = 0;               // SQLITE_MT_OK, or the open's result code
+  int code = 0;               // SQLIO_OK, or the open's result code
   const char* message = "";   // a fixed text for errmsg when code != OK
   OpenTarget target;
 };
@@ -41,6 +41,6 @@ struct OpenDecision {
 OpenDecision decide_open(const char* filename, int flags);
 
 }  // namespace capi
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_CAPI_OPEN_TARGET_H
+#endif  // SQLIO_CAPI_OPEN_TARGET_H

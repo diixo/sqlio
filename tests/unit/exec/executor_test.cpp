@@ -37,7 +37,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 namespace {
 
@@ -175,7 +175,7 @@ class Theirs {
   sqlite3* db_ = nullptr;
 };
 
-// sqlite-mt's engine: each statement in a transaction of its own
+// sqlio's engine: each statement in a transaction of its own
 // (committed if it succeeds), or in `txn` when given.
 class Ours {
  public:
@@ -882,4 +882,4 @@ TEST(ExecutorTest, InterruptsStopBetweenRows) {
 
 }  // namespace
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio

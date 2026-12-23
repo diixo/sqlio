@@ -1,8 +1,8 @@
 // The SQL differential harness and the random SQL generator (ADR-0009
 // layer 1; roadmap M4-11a). Random workloads run on SQLite 3.55.0 and on
-// sqlite-mt with identical outcomes. Seeds: SQLITE_MT_SQL_SEED (the first,
-// default 1) and SQLITE_MT_SQL_SEEDS (how many, default 40); every run
-// prints them, and `sqlite_mt_sqldiff --generate SEED COUNT` replays one.
+// sqlio with identical outcomes. Seeds: SQLIO_SQL_SEED (the first,
+// default 1) and SQLIO_SQL_SEEDS (how many, default 40); every run
+// prints them, and `sqlio_sqldiff --generate SEED COUNT` replays one.
 
 #include "conformance/sql_differential.h"
 #include "conformance/sql_generator.h"
@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -62,9 +62,9 @@ TEST(SqlDifferentialTest, OutcomesAreComparedAndClassified) {
   EXPECT_EQ(d.run("SELECT x FROM nowhere").verdict, Verdict::kBothFailed);
   EXPECT_EQ(d.run("INSERT INTO a(rowid, x) VALUES (1, 0)").verdict, Verdict::kBothFailed) << "a constraint";
   const SqlDifferential::Result view = d.run("CREATE VIEW v AS SELECT 1");
-  EXPECT_EQ(view.verdict, Verdict::kGap) << "SQLite runs it; sqlite-mt has no views in M4";
+  EXPECT_EQ(view.verdict, Verdict::kGap) << "SQLite runs it; sqlio has no views in M4";
   // A documented difference (spec §9): after the highest row is deleted,
-  // SQLite reuses its rowid, sqlite-mt's counter does not. The harness
+  // SQLite reuses its rowid, sqlio's counter does not. The harness
   // reports it.
   EXPECT_EQ(d.run("DELETE FROM a WHERE rowid = 2").verdict, Verdict::kSame);
   EXPECT_EQ(d.run("INSERT INTO a(x) VALUES (3)").verdict, Verdict::kSame);
@@ -104,10 +104,10 @@ TEST(SqlGeneratorTest, WorkloadsAreTheSameOnEveryPlatform) {
 
 // Random workloads: identical outcomes, no gap in the subset.
 TEST(SqlGeneratorTest, RandomWorkloadsMatchSqlite) {
-  const std::uint64_t first = env_number("SQLITE_MT_SQL_SEED", 1);
-  const std::uint64_t seeds = env_number("SQLITE_MT_SQL_SEEDS", 40);
+  const std::uint64_t first = env_number("SQLIO_SQL_SEED", 1);
+  const std::uint64_t seeds = env_number("SQLIO_SQL_SEEDS", 40);
   constexpr int kStatements = 400;
-  std::cout << "[ sql differential ] SQLite " << sqlite_mt::conformance::sqlite_version() << ", seeds " << first << ".."
+  std::cout << "[ sql differential ] SQLite " << sqlio::conformance::sqlite_version() << ", seeds " << first << ".."
             << first + seeds - 1 << ", " << kStatements << " statements each\n";
   std::map<std::string, int> verdicts;
   int reported = 0;
@@ -122,7 +122,7 @@ TEST(SqlGeneratorTest, RandomWorkloadsMatchSqlite) {
         const SqlDifferential::Result r = d.run(statement);
         ++verdicts[verdict_name(r.verdict)];
         if (r.verdict == Verdict::kDifferent || r.verdict == Verdict::kGap) {
-          ADD_FAILURE() << "seed " << seed << ", statement " << index << " (replay: sqlite_mt_sqldiff --generate "
+          ADD_FAILURE() << "seed " << seed << ", statement " << index << " (replay: sqlio_sqldiff --generate "
                         << seed << " " << kStatements << "):\n  " << statement << "\n  " << r.detail;
           ++reported;
         }
@@ -154,9 +154,9 @@ TEST(SqlGeneratorTest, FilesWrittenThroughSqlAreSqlites) {
       for (const std::string& statement : split_statements(text)) (void)d.run(statement);
     }
     (void)d.run("ROLLBACK");  // a transaction the workload left open ends alike on both
-    d.close_sqlite_mt();
+    d.close_sqlio();
     sqlite3* ours = nullptr;
-    const int opened = sqlite3_open_v2(dir.file("sqlite_mt.db").c_str(), &ours, SQLITE_OPEN_READONLY, nullptr);
+    const int opened = sqlite3_open_v2(dir.file("sqlio.db").c_str(), &ours, SQLITE_OPEN_READONLY, nullptr);
     const std::unique_ptr<sqlite3, int (*)(sqlite3*)> close_ours(ours, sqlite3_close);  // also when an ASSERT returns
     ASSERT_EQ(opened, SQLITE_OK);
     const SqlOutcome check = run_on(ours, "PRAGMA integrity_check");
@@ -180,4 +180,4 @@ TEST(SqlGeneratorTest, FilesWrittenThroughSqlAreSqlites) {
 
 }  // namespace
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

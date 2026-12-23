@@ -1,8 +1,8 @@
 // Recovery on open (roadmap M3-10; spec §9, §10; FR-DUR-02, FR-DUR-03,
 // FR-FMT-03): crash snapshots left by the pinned SQLite (a WAL with or
 // without uncommitted frames, a hot rollback journal) are recovered by
-// sqlite-mt and, from an identical copy, by SQLite; both must give the same
-// database. Crashes injected at every write of sqlite-mt's own commits must
+// sqlio and, from an identical copy, by SQLite; both must give the same
+// database. Crashes injected at every write of sqlio's own commits must
 // leave every acknowledged commit and no partial one, as both engines see it.
 
 #include "storage/storage.h"
@@ -30,7 +30,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -48,7 +48,7 @@ Storage open_or_throw(Vfs& vfs, const std::string& path, StorageOptions options 
 }
 
 // Rows [first, last] of t(a INTEGER PRIMARY KEY, b TEXT), written by
-// sqlite-mt (t is created if missing).
+// sqlio (t is created if missing).
 void write_rows(Storage& s, std::int64_t first, std::int64_t last, std::size_t size = 60) {
   Result<TableDefinition> t = table_definition(*s.pager, "t");
   if (t.status().code() == StatusCode::kNotFound) {
@@ -65,8 +65,8 @@ void write_rows(Storage& s, std::int64_t first, std::int64_t last, std::size_t s
   }
 }
 
-// sqlite-mt's view: the number of rows of t (-1 without t).
-long long rows_seen_by_sqlite_mt(Storage& s) {
+// sqlio's view: the number of rows of t (-1 without t).
+long long rows_seen_by_sqlio(Storage& s) {
   Result<TableDefinition> t = table_definition(*s.pager, "t");
   if (!t.ok()) return -1;
   long long rows = 0;
@@ -95,9 +95,9 @@ long long sqlite_rows(const std::string& path) {
   return std::stoll(db.query("SELECT count(*) FROM t").at(0).at(0));
 }
 
-// sqlite-mt's own view of t, in the form of sqlite_dump's rows ("-"
+// sqlio's own view of t, in the form of sqlite_dump's rows ("-"
 // without t).
-std::string sqlite_mt_dump(Storage& s) {
+std::string sqlio_dump(Storage& s) {
   Result<TableDefinition> t = table_definition(*s.pager, "t");
   if (!t.ok()) return "-";
   std::string dump;
@@ -122,7 +122,7 @@ void copy_files(const std::string& from, const std::string& to) {
   }
 }
 
-// Recovers `snapshot` twice: a copy with SQLite, a copy with sqlite-mt
+// Recovers `snapshot` twice: a copy with SQLite, a copy with sqlio
 // (then read by SQLite); both dumps must agree. Returns the dump.
 std::string recover_both(const std::string& snapshot, const TempDir& dir, const std::string& name) {
   const std::string by_sqlite = dir.file(name + ".sqlite.db");
@@ -133,16 +133,16 @@ std::string recover_both(const std::string& snapshot, const TempDir& dir, const 
   {
     OsVfs vfs;
     Storage s = open_or_throw(vfs, by_us);
-    // What sqlite-mt itself reads (the rows after the integrity line). A
+    // What sqlio itself reads (the rows after the integrity line). A
     // database that SQLite's integrity check faults (a playback that
-    // stopped early, a stale journal) may instead be CORRUPT for sqlite-mt,
+    // stopped early, a stale journal) may instead be CORRUPT for sqlio,
     // which checks b-trees as it reads them.
     const std::string rows = expected.substr(expected.find('\n') + 1);
     if (expected.compare(0, 3, "ok\n") == 0) {
-      EXPECT_EQ(sqlite_mt_dump(s), rows) << name;
+      EXPECT_EQ(sqlio_dump(s), rows) << name;
     } else {
       try {
-        EXPECT_EQ(sqlite_mt_dump(s), rows) << name;
+        EXPECT_EQ(sqlio_dump(s), rows) << name;
       } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find("CORRUPT"), std::string::npos) << e.what();
       }
@@ -273,7 +273,7 @@ sqlite_format::WalChecksum chain_before(const std::vector<unsigned char>& wal, s
 
 // A commit frame whose page number is 0, with a checksum that matches:
 // SQLite ends the valid prefix there (walDecodeFrame), so that commit is
-// not part of the database; nor is it for sqlite-mt.
+// not part of the database; nor is it for sqlio.
 TEST(RecoveryTest, ACommitFrameForPageZeroEndsTheWal) {
   TempDir dir;
   const std::string live = dir.file("zero.db");
@@ -306,7 +306,7 @@ TEST(RecoveryTest, ACommitFrameForPageZeroEndsTheWal) {
 }
 
 // After a WAL whose last frames belong to no commit (SQLite spilled an open
-// transaction), sqlite-mt continues the checksum chain from the last commit
+// transaction), sqlio continues the checksum chain from the last commit
 // frame, writing over those frames; SQLite then reads everything.
 TEST(RecoveryTest, CommitsContinueAfterUncommittedFrames) {
   TempDir dir;
@@ -331,7 +331,7 @@ TEST(RecoveryTest, CommitsContinueAfterUncommittedFrames) {
   {
     OsVfs vfs;
     Storage s = open_or_throw(vfs, snapshot);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 200);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 200);
     EXPECT_LT(s.wal->frame_count(), frames);  // the uncommitted frames are not part of it
     write_rows(s, 201, 260, 40);  // fits in the frames after the last commit
     require_ok(s.pager->flush(), "commit");
@@ -375,7 +375,7 @@ TEST(RecoveryTest, AValidFrameAfterTheLastCommitIsWrittenOver) {
     OsVfs vfs;
     Storage s = open_or_throw(vfs, path);
     EXPECT_EQ(s.wal->frame_count(), frames);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 50);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 50);
     write_rows(s, 51, 100);
     require_ok(s.pager->flush(), "commit B");
   }
@@ -385,7 +385,7 @@ TEST(RecoveryTest, AValidFrameAfterTheLastCommitIsWrittenOver) {
 }
 
 // A valid WAL header of another format version: SQLite refuses the
-// database (SQLITE_CANTOPEN), and so does sqlite-mt.
+// database (SQLITE_CANTOPEN), and so does sqlio.
 TEST(RecoveryTest, AnotherWalVersionIsRefused) {
   TempDir dir;
   const std::string path = dir.file("version.db");
@@ -414,7 +414,7 @@ TEST(RecoveryTest, AnotherWalVersionIsRefused) {
   EXPECT_EQ(test_support::read_file(snapshot + "-wal"), wal_before);
 }
 
-// SQLite deletes a WAL beside a database file of 0 pages; so does sqlite-mt.
+// SQLite deletes a WAL beside a database file of 0 pages; so does sqlio.
 TEST(RecoveryTest, AWalBesideAnEmptyDatabaseIsDeleted) {
   MemoryVfs vfs;
   {
@@ -428,9 +428,9 @@ TEST(RecoveryTest, AWalBesideAnEmptyDatabaseIsDeleted) {
   EXPECT_FALSE(vfs.exists("/db/test.db-wal").value());
 }
 
-// --- sqlite-mt's own WAL ---------------------------------------------------------
+// --- sqlio's own WAL ---------------------------------------------------------
 
-// sqlite-mt reopens its own WAL (no checkpoint yet), reads every commit,
+// sqlio reopens its own WAL (no checkpoint yet), reads every commit,
 // keeps writing after them, and SQLite reads it all; a garbage tail after
 // the last commit is ignored and written over.
 TEST(RecoveryTest, OwnWalIsRecoveredAndContinued) {
@@ -455,14 +455,14 @@ TEST(RecoveryTest, OwnWalIsRecoveredAndContinued) {
   {
     OsVfs vfs;
     Storage s = open_or_throw(vfs, path);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 200);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 200);
     write_rows(s, 201, 300);
     require_ok(s.pager->flush(), "commit 3");
   }
   {
     OsVfs vfs;
     Storage s = open_or_throw(vfs, path);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 300);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 300);
   }
   EXPECT_EQ(sqlite_rows(path), 300);
   OracleDb db(path);
@@ -711,7 +711,7 @@ TEST(RecoveryTest, AWalOfAnotherPageSize) {
     Storage s = open_or_throw(vfs, "/db/test.db");
     write_rows(s, 1, 10);
     require_ok(s.pager->flush(), "commit over the old WAL");
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 10);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 10);
   }
   {  // a commit in a 4096-byte WAL beside a 1024-byte database
     sqlite_format::WalHeader h;
@@ -813,7 +813,7 @@ std::vector<std::size_t> frames_for(const std::vector<unsigned char>& wal, std::
 }
 
 // A header whose magic or page size is wrong, with a checksum that matches:
-// SQLite counts the WAL as empty, and so does sqlite-mt (the magic and the
+// SQLite counts the WAL as empty, and so does sqlio (the magic and the
 // page size are checked, not only the checksum).
 TEST(RecoveryTest, AWalHeaderWithAWrongMagicOrPageSizeCountsAsEmpty) {
   TempDir dir;
@@ -959,14 +959,14 @@ TEST(RecoveryTest, AWalInTheOtherByteOrder) {
   write_whole(snapshot + "-wal", wal);
   const std::string dump = recover_both(snapshot, dir, "order");
   EXPECT_NE(dump.find("100="), std::string::npos);
-  const std::string path = dir.file("order.us.db");  // recovered by sqlite-mt (and by SQLite since)
+  const std::string path = dir.file("order.us.db");  // recovered by sqlio (and by SQLite since)
   copy_files(snapshot, path);
   {
     OsVfs vfs;
     StorageOptions options;
     options.pager.autocheckpoint_frames = 0;
     Storage s = open_or_throw(vfs, path, options);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 100);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 100);
     require_ok(s.pager->checkpoint(CheckpointMode::kPassive).status(), "checkpoint");
     write_rows(s, 101, 120);
     require_ok(s.pager->flush(), "commit");
@@ -1130,11 +1130,11 @@ TEST(RecoveryTest, JournalPlaybackPathsMatchSqlite) {
   }
 }
 
-// --- Crashes injected into sqlite-mt's commits --------------------------------------
+// --- Crashes injected into sqlio's commits --------------------------------------
 
 // A workload of commits through open_storage on MemoryVfs, with the k-th
 // write torn or failed and then a crash (random survival of unsynced data):
-// sqlite-mt and SQLite recover the same rows, at a commit boundary, never
+// sqlio and SQLite recover the same rows, at a commit boundary, never
 // fewer than the commits acknowledged before the fault.
 TEST(RecoveryTest, CrashesAtEveryWriteKeepAcknowledgedCommits) {
   TempDir dir;
@@ -1209,7 +1209,7 @@ TEST(RecoveryTest, CrashesAtEveryWriteKeepAcknowledgedCommits) {
       if (exists) {
         Result<Storage> s = open_storage(vfs, "/db/test.db");
         ASSERT_TRUE(s.ok()) << s.status().to_string();
-        if (!s.value().pager->is_new()) by_us = rows_seen_by_sqlite_mt(s.value());
+        if (!s.value().pager->is_new()) by_us = rows_seen_by_sqlio(s.value());
       }
       EXPECT_EQ(by_us, by_sqlite);
       EXPECT_GE(by_us, acknowledged);
@@ -1219,7 +1219,7 @@ TEST(RecoveryTest, CrashesAtEveryWriteKeepAcknowledgedCommits) {
   }
 }
 
-// A crash while sqlite-mt rolls a hot journal back (any write failed or
+// A crash while sqlio rolls a hot journal back (any write failed or
 // torn, then random survival): the journal is still there, and the next
 // open finishes the rollback; the result equals SQLite's own recovery.
 TEST(RecoveryTest, ACrashDuringJournalRollbackIsRecoveredOnTheNextOpen) {
@@ -1346,7 +1346,7 @@ TEST(RecoveryTest, AReadOnlyOpenReadsThroughTheWal) {
     read_only.read_only = true;
     Storage s = open_or_throw(vfs, snapshot, read_only);
     ASSERT_NE(s.wal, nullptr);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 250);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 250);
     EXPECT_EQ(s.pager->modify(1).status().code(), StatusCode::kUnsupported);
   }
   EXPECT_EQ(test_support::read_file(snapshot), file_before);
@@ -1375,7 +1375,7 @@ TEST(RecoveryTest, ReadOnlyOpensKeepSqliteWritersOut) {
   read_only.read_only = true;
   {
     Storage s = open_or_throw(vfs, wal_db, read_only);
-    EXPECT_EQ(rows_seen_by_sqlite_mt(s), 1);
+    EXPECT_EQ(rows_seen_by_sqlio(s), 1);
     OracleDb sqlite(wal_db);
     EXPECT_THROW(sqlite.exec("INSERT INTO t VALUES (2, 'y');"), std::runtime_error);  // SQLITE_BUSY
   }
@@ -1423,4 +1423,4 @@ TEST(RecoveryTest, AFileCountBeyondTheFileIsFineWhenTheWalHoldsThePages) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

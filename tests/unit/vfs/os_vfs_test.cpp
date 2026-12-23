@@ -31,7 +31,7 @@
 #include <unistd.h>
 #endif
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using test_support::OracleDb;
@@ -351,7 +351,7 @@ TEST(OsVfsLockTest, AnotherHandleOfThisVfsCannotTakeTheLock) {
 }
 
 // The point of the lock: SQLite cannot read or write the file while
-// sqlite-mt holds it, and works again once it is released.
+// sqlio holds it, and works again once it is released.
 TEST(OsVfsLockTest, SqliteGetsBusyWhileTheLockIsHeld) {
   TempDir dir;
   const std::string path = make_database(dir);
@@ -391,7 +391,7 @@ TEST(OsVfsLockTest, AReadOnlyHandleHoldsASharedLock) {
   EXPECT_EQ(sqlite_attempt(path, "INSERT INTO t VALUES (2)"), "ok");
 }
 
-// And the other way round: while SQLite reads, sqlite-mt cannot take it.
+// And the other way round: while SQLite reads, sqlio cannot take it.
 // SQLite holds its lock in this process, so this needs per-handle locks.
 TEST(OsVfsLockTest, TheLockIsBusyWhileSqliteReads) {
 #if !defined(_WIN32) && !defined(F_OFD_SETLK)
@@ -446,4 +446,4 @@ TEST(OsVfsLockTest, AnotherProcessIsRejectedAndInheritedHandlesAreRefused) {
 #endif
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

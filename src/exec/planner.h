@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_EXEC_PLANNER_H
-#define SQLITE_MT_EXEC_PLANNER_H
+#ifndef SQLIO_EXEC_PLANNER_H
+#define SQLIO_EXEC_PLANNER_H
 
 // The access path of a statement's table (roadmap M4-7; docs/sql/spec.md
 // §5): the rows a WHERE can match, from its terms (joined by AND) that
@@ -18,7 +18,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 
 struct Access {
@@ -66,6 +66,6 @@ ScanOrder scan_order(const sql::Statement& statement, const sql::BoundStatement&
                      const std::vector<sql::OrderItem>& order_by, const Access& access);
 
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_EXEC_PLANNER_H
+#endif  // SQLIO_EXEC_PLANNER_H

@@ -15,7 +15,7 @@
 #include <string>
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  using namespace sqlite_mt;
+  using namespace sqlio;
   if (size > (std::size_t{1} << 20)) return 0;
   MemoryVfs vfs;
   auto file = std::move(vfs.open("db", {true, false})).value();

@@ -1,7 +1,7 @@
-#ifndef SQLITE_MT_STORAGE_STORAGE_H
-#define SQLITE_MT_STORAGE_STORAGE_H
+#ifndef SQLIO_STORAGE_STORAGE_H
+#define SQLIO_STORAGE_STORAGE_H
 
-// Opening a SQLite format 3 database for sqlite-mt, with recovery (roadmap
+// Opening a SQLite format 3 database for sqlio, with recovery (roadmap
 // M3-10; docs/file_format/spec.md §9-§12): in SQLite's order, the file is
 // locked, a hot journal left by SQLite is rolled back, the pager opens, and
 // a WAL beside the database is recovered and read through; a writable
@@ -17,7 +17,7 @@
 #include <memory>
 #include <string>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 struct StorageOptions {
   bool read_only = false;  // open the file read-only: nothing is written
@@ -61,6 +61,6 @@ Result<Storage> open_storage(Vfs& vfs, const std::string& path, const StorageOpt
 // returned. `path` is the database's path. Pending changes are dropped.
 Status close_storage(Vfs& vfs, Storage& storage, const std::string& path);
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_STORAGE_STORAGE_H
+#endif  // SQLIO_STORAGE_STORAGE_H

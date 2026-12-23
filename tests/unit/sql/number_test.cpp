@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -95,8 +95,8 @@ std::vector<std::uint64_t> sqlite_table(const std::string& source, const std::st
 // reach, so each constant is checked against SQLite's own, read from the
 // pinned amalgamation.
 TEST(SqlNumberTest, PowerOfTenTablesEqualSqlites) {
-  std::ifstream in(SQLITE_MT_SQLITE_AMALGAMATION, std::ios::binary);
-  ASSERT_TRUE(in) << SQLITE_MT_SQLITE_AMALGAMATION;
+  std::ifstream in(SQLIO_SQLITE_AMALGAMATION, std::ios::binary);
+  ASSERT_TRUE(in) << SQLIO_SQLITE_AMALGAMATION;
   const std::string source((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   const std::vector<std::uint64_t> base = sqlite_table(source, "aBase[]");
   const std::vector<std::uint64_t> scale = sqlite_table(source, "aScale[]");
@@ -262,4 +262,4 @@ TEST(SqlNumberTest, IntegerParseCodesAreSqlites) {
 
 }  // namespace
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

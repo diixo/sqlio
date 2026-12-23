@@ -34,14 +34,14 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
 using sqlite_format::Value;
 using test_support::TempDir;
 
-// The schema of every differential test, in SQLite and in sqlite-mt.
+// The schema of every differential test, in SQLite and in sqlio.
 const char* const kSchema =
     "CREATE TABLE t(a INTEGER PRIMARY KEY, b, c TEXT, d REAL COLLATE NOCASE, e INT COLLATE RTRIM);"
     "CREATE TABLE u(x, y NUMERIC, \"Mixed Case\" BLOB);"
@@ -743,4 +743,4 @@ TEST(SqlBinderTest, TablesTheSubsetCannotUseAreUnsupported) {
 
 }  // namespace
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

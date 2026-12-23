@@ -1,9 +1,9 @@
-#ifndef SQLITE_MT_TESTS_SUPPORT_SQLITE_ORACLE_H
-#define SQLITE_MT_TESTS_SUPPORT_SQLITE_ORACLE_H
+#ifndef SQLIO_TESTS_SUPPORT_SQLITE_ORACLE_H
+#define SQLIO_TESTS_SUPPORT_SQLITE_ORACLE_H
 
 // The real SQLite 3 as a test oracle (roadmap M3-3, ADR-0007): tests use it
-// to create databases that sqlite-mt must read, and to check databases that
-// sqlite-mt wrote. Test code only; the engine never links SQLite.
+// to create databases that sqlio must read, and to check databases that
+// sqlio wrote. Test code only; the engine never links SQLite.
 
 #include <sqlite3.h>
 
@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_support {
 
 // A fresh directory under the system temporary directory, removed with its
@@ -29,7 +29,7 @@ class TempDir {
     static std::atomic<unsigned> counter{0};
     const auto base = std::filesystem::temp_directory_path();
     for (int attempt = 0; attempt < 1000; ++attempt) {
-      path_ = base / ("sqlite_mt_test_" + std::to_string(unique_id()) + "_" +
+      path_ = base / ("sqlio_test_" + std::to_string(unique_id()) + "_" +
                       std::to_string(counter.fetch_add(1)));
       if (std::filesystem::create_directory(path_)) return;
     }
@@ -158,6 +158,6 @@ inline std::uint64_t read_be(const std::vector<unsigned char>& bytes, std::size_
 }
 
 }  // namespace test_support
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_SUPPORT_SQLITE_ORACLE_H
+#endif  // SQLIO_TESTS_SUPPORT_SQLITE_ORACLE_H

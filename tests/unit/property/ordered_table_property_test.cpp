@@ -1,7 +1,7 @@
 // Property test: random operation sequences on OrderedTable give exactly the
 // results of the reference model (roadmap M1-6; docs/testing/strategy.md).
 //
-// Seeds are fixed for CI. To replay one seed, set SQLITE_MT_SEED=<n>; a
+// Seeds are fixed for CI. To replay one seed, set SQLIO_SEED=<n>; a
 // failure message names the seed and the operation number.
 
 #include "storage/ordered_table.h"
@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using test_support::parse_seed;
@@ -99,7 +99,7 @@ class Runner {
     if (ok) return "";
     std::ostringstream out;
     out << what << " at operation " << operation_ << " (seed " << seed_
-        << "; replay with SQLITE_MT_SEED=" << seed_ << ")";
+        << "; replay with SQLIO_SEED=" << seed_ << ")";
     return out.str();
   }
 
@@ -200,7 +200,7 @@ TEST(OrderedTablePropertyTest, SeedVariableIsParsedStrictly) {
   EXPECT_EQ(parse_seed("010", &error).value(), 10u);  // decimal, not octal
   for (const char* bad : {"seed3", "3x", "-1", "0x", " 3", "99999999999999999999999"}) {
     EXPECT_FALSE(parse_seed(bad, &error).has_value()) << bad;
-    EXPECT_NE(error.find("SQLITE_MT_SEED"), std::string::npos);
+    EXPECT_NE(error.find("SQLIO_SEED"), std::string::npos);
   }
 }
 
@@ -224,4 +224,4 @@ TEST(ReferenceModelTest, OrdersBytesUnsignedAndHonoursBounds) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

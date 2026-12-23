@@ -21,7 +21,7 @@
 | BEGIN [DEFERRED / IMMEDIATE / EXCLUSIVE], COMMIT/END, ROLLBACK | ✅ | M4 | `BEGIN IMMEDIATE`/`EXCLUSIVE`: an exclusive transaction that never conflicts; other writers' commits wait while it runs, readers are not blocked (ADR-0008) |
 | Tables SQLite wrote | 🟡 | M4 | Read, except `WITHOUT ROWID` and `STRICT` tables, tables with generated columns, `sqlite_sequence` and `sqlite_stat*` (❌ until M6). INSERT and UPDATE refused (M6) for tables with indexes, `NOT NULL` beyond the rowid or `CHECK`, and an INSERT that leaves out a column with a `DEFAULT`; writes to `sqlite_sequence` and `sqlite_stat*` refused. `WITHOUT ROWID`, `STRICT`, generated columns, virtual tables, views and triggers make the whole file read-only (`SQLITE_READONLY`) |
 | Limits | ✅ | M4 | `SQLITE_LIMIT_LENGTH` checked where SQLite checks it; lower defaults than SQLite (SQL text 16 MiB, values 64 MiB, parser nesting 200 levels); a statement's buffers bounded by `max_result_buffer` (1 GiB) |
-| C ABI (`sqlite_mt_*`) and C++ façade | ✅ | M4 | 42 functions mirroring SQLite's (ADR-0010); result codes per ADR-0008 |
+| C ABI (`sqlio_*`) and C++ façade | ✅ | M4 | 42 functions mirroring SQLite's (ADR-0010); result codes per ADR-0008 |
 | Joins, subqueries, compound selects, aggregates, GROUP BY/HAVING, DISTINCT, window functions, `VALUES` as a select | ❌ | M6 | |
 | Secondary indexes, UNIQUE, NOT NULL, CHECK, FOREIGN KEY, DEFAULT, COLLATE on a column, a PRIMARY KEY that is not the rowid | ❌ | M6 | |
 | Conflict clauses, `REPLACE`, upsert, `RETURNING` | ❌ | M6+ | |
@@ -33,7 +33,7 @@
 
 ## Documented intentional differences
 
-| Topic | SQLite | sqlite-mt | Reason |
+| Topic | SQLite | sqlio | Reason |
 |---|---|---|---|
 | Concurrent writers | One writer at a time | Many; conflicts detected at commit | Product goal |
 | Commit of an explicit transaction | Fails only on I/O, constraints, busy | May also fail with a conflict error, reported as `SQLITE_BUSY_SNAPSHOT` so SQLite retry loops apply; the caller retries. A lost uniqueness race is a constraint error. `BEGIN IMMEDIATE` transactions never conflict | ADR-0001, ADR-0008 |
@@ -41,14 +41,14 @@
 | Hooks | `commit_hook`/`update_hook` run inside the commit | Split into a pre-validation hook and a post-commit notification (M9) | ADR-0008 |
 | Rowid allocation | `max+1`, may reuse; `AUTOINCREMENT` never reuses, gaps only in some failure cases | Per-table counter outside validation, so concurrent inserts do not conflict; gaps after rollback; explicit rowids advance the counter. After the file is opened the counter starts at `max(rowid)+1` (`sqlite_sequence` for `AUTOINCREMENT`), as in SQLite, because the format has no place for it. Once the counter has handed out `INT64_MAX`, an insert without an explicit rowid is `SQLITE_FULL`, also without AUTOINCREMENT, where SQLite picks random free rowids | Requirements §5 item 3, ADR-0007 |
 | File format | SQLite format 3 | SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written; our files open in SQLite. Content outside the supported subset (triggers, views, `WITHOUT ROWID`, `STRICT`, virtual tables, generated columns, expression and partial indexes, UTF-16, auto-vacuum, reserved bytes) opens read-only (M3–M4) | CON-08, ADR-0007 |
-| Same file used by SQLite and sqlite-mt | Many SQLite processes share a file | One engine at a time: while sqlite-mt has it open, SQLite gets `SQLITE_BUSY`; shared access decided in M8 | ADR-0007 |
+| Same file used by SQLite and sqlio | Many SQLite processes share a file | One engine at a time: while sqlio has it open, SQLite gets `SQLITE_BUSY`; shared access decided in M8 | ADR-0007 |
 | Multi-process write access | Supported | Second process rejected until M8 | Spec §5.5 |
 | `sqlite_sequence` before a positive rowid | An INSERT into an AUTOINCREMENT table writes `(table, 0)` even if it inserted no row | Written once a rowid above 0 is inserted; then the same value | SQL spec §9 |
 | Reads of a table dropped after the snapshot | A reader keeps its WAL snapshot of the table until its read transaction ends | `SNAPSHOT_TOO_OLD` (`SQLITE_ABORT`); a DDL commit that fails may have made such readers fail while it ran | SQL spec §9 |
 | A SELECT whose transaction rolled back | A read-only statement goes on reading (only cursors that write are tripped, `sqlite3RollbackAll`) | `SQLITE_ABORT_ROLLBACK` | SQL spec §9 (owner decision 2026-12-21) |
 | Constants with a function | Computed in the statement's prologue (an `integer overflow` even with `WHERE 0`; any oversized constant under a low `SQLITE_LIMIT_LENGTH`) | Computed when reached | SQL spec §9 |
 | DDL | — | The first AUTOINCREMENT table created by two concurrent transactions conflicts (`sqlite_sequence` comes with it); several CREATE/DROP in one transaction can give other root pages than SQLite | SQL spec §9 |
-| Parser nesting | 2500 parser-stack entries | 200 levels (a few entries each): every text within sqlite-mt's limit is within SQLite's | SQL spec §9 |
+| Parser nesting | 2500 parser-stack entries | 200 levels (a few entries each): every text within sqlio's limit is within SQLite's | SQL spec §9 |
 | Failed statement | Transaction rolled back on `TOOBIG`, `FULL`, `NOMEM` without a statement journal | Only the statement is taken back | SQL spec §2.6, §9 |
 | Statement buffers | Sorts spill to temporary files | Each buffer bounded by `max_result_buffer` (1 GiB, C++ setting). When rowid order satisfies ORDER BY, both ASC and DESC stream without buffering the range. | SQL spec §3.9 |
 | Connections to one file in a process | Each has its own pager | Share one engine; a read-write open fails with `SQLITE_BUSY` while it is open read-only; `:memory:` and the empty name are private databases (at most 1 GiB); `cache=shared` and `vfs=` refused | ADR-0010 |
@@ -72,7 +72,7 @@ Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its
 
 | Feature | Status | Milestone |
 |---|---|---|
-| Backend `sqlite_mt_django`, `migrate` from empty database | ⏳ | M6 |
+| Backend `sqlio_django`, `migrate` from empty database | ⏳ | M6 |
 | ORM CRUD, lookups, relations, aggregation | ⏳ | M6 |
 | `transaction.atomic()`, savepoints | ⏳ | M6 |
 | Multi-threaded single-process deployment | ⏳ | M6 |

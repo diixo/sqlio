@@ -36,7 +36,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -235,4 +235,4 @@ INSTANTIATE_TEST_SUITE_P(Writers, DisjointWritersTest, ::testing::Values(2, 4, 8
                          });
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

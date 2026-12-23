@@ -1,12 +1,12 @@
-#include "sqlite_mt/version.h"
+#include "sqlio/version.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 
 Version version() noexcept {
-  return Version{SQLITE_MT_VERSION_MAJOR, SQLITE_MT_VERSION_MINOR,
-                 SQLITE_MT_VERSION_PATCH};
+  return Version{SQLIO_VERSION_MAJOR, SQLIO_VERSION_MINOR,
+                 SQLIO_VERSION_PATCH};
 }
 
-const char* version_string() noexcept { return SQLITE_MT_VERSION_STRING; }
+const char* version_string() noexcept { return SQLIO_VERSION_STRING; }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

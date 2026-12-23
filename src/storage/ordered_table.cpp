@@ -5,7 +5,7 @@
 #include <mutex>
 #include <shared_mutex>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 std::optional<std::string> OrderedTable::get(std::string_view key) const {
   std::shared_lock<SharedLatch> guard(latch_);
@@ -35,7 +35,7 @@ std::size_t OrderedTable::size() const {
 
 OrderedTable::ScanBatch OrderedTable::scan(const KeyRange& range,
                                            std::size_t max_rows) const {
-  SQLITE_MT_CHECK(max_rows > 0, "scan batch size must be positive");
+  SQLIO_CHECK(max_rows > 0, "scan batch size must be positive");
   ScanBatch batch;
   std::shared_lock<SharedLatch> guard(latch_);
 
@@ -51,4 +51,4 @@ OrderedTable::ScanBatch OrderedTable::scan(const KeyRange& range,
   return batch;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

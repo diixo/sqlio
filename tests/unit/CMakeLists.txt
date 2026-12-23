@@ -1,4 +1,4 @@
-add_executable(sqlite_mt_unit_tests
+add_executable(sqlio_unit_tests
   version_test.cpp
   catalog/catalog_test.cpp
   schema/index_schema_test.cpp
@@ -59,23 +59,23 @@ add_executable(sqlite_mt_unit_tests
   storage/index_write_test.cpp
   property/history_checker_test.cpp)
 
-target_link_libraries(sqlite_mt_unit_tests PRIVATE
-  sqlite_mt::sqlite_mt
+target_link_libraries(sqlio_unit_tests PRIVATE
+  sqlio::sqlio
   GTest::gtest_main
   sqlite3_oracle)
 
 # Unit tests exercise internal headers under src/ as well as the public API.
-target_include_directories(sqlite_mt_unit_tests PRIVATE
+target_include_directories(sqlio_unit_tests PRIVATE
   "${PROJECT_SOURCE_DIR}/src"
   "${PROJECT_SOURCE_DIR}/tests")  # tests/support/
 
-target_compile_definitions(sqlite_mt_unit_tests PRIVATE
+target_compile_definitions(sqlio_unit_tests PRIVATE
   EXPECTED_VERSION_STRING="${PROJECT_VERSION}"
-  SQLITE_MT_SQLITE_AMALGAMATION="${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c")
+  SQLIO_SQLITE_AMALGAMATION="${sqlite3_amalgamation_SOURCE_DIR}/sqlite3.c")
 
-sqlite_mt_configure_target(sqlite_mt_unit_tests)
+sqlio_configure_target(sqlio_unit_tests)
 
 # A hanging test must fail, not stall CI: every test gets a time limit.
-gtest_discover_tests(sqlite_mt_unit_tests
+gtest_discover_tests(sqlio_unit_tests
   DISCOVERY_TIMEOUT 30
   PROPERTIES TIMEOUT 120)

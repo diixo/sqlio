@@ -4,7 +4,7 @@
 <text x="64.0" y="28.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#191919" text-anchor="start" font-weight="600">Concurrent writers on disjoint rows (Windows 11, MSVC Release, 100,000 rows)</text>
 <text x="64.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">Transactions per second, every commit durable; higher is better</text>
 <rect x="506" y="38" width="12" height="12" rx="2" fill="#257de0"/>
-<text x="524.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">sqlite-mt</text>
+<text x="524.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">sqlio</text>
 <rect x="606" y="38" width="12" height="12" rx="2" fill="#f47230"/>
 <text x="624.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">SQLite</text>
 <line x1="64" y1="312.0" x2="696" y2="312.0" stroke="#e6e6e6" stroke-width="1"/>

@@ -1,5 +1,5 @@
 // The C ABI (FR-API-01; ADR-0010, ADR-0008; roadmap M4-10):
-// - one scenario of API calls run on SQLite 3.55.0 and on sqlite-mt, with
+// - one scenario of API calls run on SQLite 3.55.0 and on sqlio, with
 //   the same return values, error codes and column values;
 // - every row of ADR-0008's result-code table provoked through the ABI,
 //   checking errcode and extended_errcode;
@@ -8,11 +8,11 @@
 // - threads: two connections writing at once, a second thread refused
 //   with MISUSE, interrupt from another thread.
 
-#include "sqlite_mt/sqlite_mt.h"
+#include "sqlio/sqlio.h"
 
 #include "capi/testing.h"
 #include "core/test_points.h"
-#include "sqlite_mt/version.h"
+#include "sqlio/version.h"
 #include "support/sqlite_oracle.h"
 #include "transaction/database.h"
 #include "vfs/memory_vfs.h"
@@ -34,12 +34,12 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using test_support::TempDir;
 
-constexpr int kRwc = SQLITE_MT_OPEN_READWRITE | SQLITE_MT_OPEN_CREATE;
+constexpr int kRwc = SQLIO_OPEN_READWRITE | SQLIO_OPEN_CREATE;
 
 // --- One scenario on both libraries ---------------------------------------------------
 
@@ -93,49 +93,49 @@ struct Theirs {
 };
 
 struct Ours {
-  using Db = sqlite_mt_db;
-  using Stmt = sqlite_mt_stmt;
+  using Db = sqlio_db;
+  using Stmt = sqlio_stmt;
   static int open(const char* name, Db** db, int flags, const char* vfs = nullptr) {
-    return sqlite_mt_open_v2(name, db, flags, vfs);
+    return sqlio_open_v2(name, db, flags, vfs);
   }
-  static int close(Db* db) { return sqlite_mt_close(db); }
-  static int close_v2(Db* db) { return sqlite_mt_close_v2(db); }
+  static int close(Db* db) { return sqlio_close(db); }
+  static int close_v2(Db* db) { return sqlio_close_v2(db); }
   static int prepare(Db* db, const char* sql, int n, Stmt** s, const char** tail) {
-    return sqlite_mt_prepare_v2(db, sql, n, s, tail);
+    return sqlio_prepare_v2(db, sql, n, s, tail);
   }
-  static int step(Stmt* s) { return sqlite_mt_step(s); }
-  static int reset(Stmt* s) { return sqlite_mt_reset(s); }
-  static int finalize(Stmt* s) { return sqlite_mt_finalize(s); }
-  static int readonly(Stmt* s) { return sqlite_mt_stmt_readonly(s); }
-  static int bind_int64(Stmt* s, int i, std::int64_t v) { return sqlite_mt_bind_int64(s, i, v); }
-  static int bind_null(Stmt* s, int i) { return sqlite_mt_bind_null(s, i); }
-  static int bind_double(Stmt* s, int i, double v) { return sqlite_mt_bind_double(s, i, v); }
+  static int step(Stmt* s) { return sqlio_step(s); }
+  static int reset(Stmt* s) { return sqlio_reset(s); }
+  static int finalize(Stmt* s) { return sqlio_finalize(s); }
+  static int readonly(Stmt* s) { return sqlio_stmt_readonly(s); }
+  static int bind_int64(Stmt* s, int i, std::int64_t v) { return sqlio_bind_int64(s, i, v); }
+  static int bind_null(Stmt* s, int i) { return sqlio_bind_null(s, i); }
+  static int bind_double(Stmt* s, int i, double v) { return sqlio_bind_double(s, i, v); }
   static int bind_text(Stmt* s, int i, const char* v, int n, void (*d)(void*)) {
-    return sqlite_mt_bind_text(s, i, v, n, d);
+    return sqlio_bind_text(s, i, v, n, d);
   }
   static int bind_blob(Stmt* s, int i, const void* v, int n, void (*d)(void*)) {
-    return sqlite_mt_bind_blob(s, i, v, n, d);
+    return sqlio_bind_blob(s, i, v, n, d);
   }
-  static int parameter_count(Stmt* s) { return sqlite_mt_bind_parameter_count(s); }
-  static int clear_bindings(Stmt* s) { return sqlite_mt_clear_bindings(s); }
-  static int column_count(Stmt* s) { return sqlite_mt_column_count(s); }
-  static const char* column_name(Stmt* s, int c) { return sqlite_mt_column_name(s, c); }
-  static int column_type(Stmt* s, int c) { return sqlite_mt_column_type(s, c); }
-  static std::int64_t column_int64(Stmt* s, int c) { return sqlite_mt_column_int64(s, c); }
-  static double column_double(Stmt* s, int c) { return sqlite_mt_column_double(s, c); }
-  static const unsigned char* column_text(Stmt* s, int c) { return sqlite_mt_column_text(s, c); }
-  static const void* column_blob(Stmt* s, int c) { return sqlite_mt_column_blob(s, c); }
-  static int column_bytes(Stmt* s, int c) { return sqlite_mt_column_bytes(s, c); }
-  static std::int64_t changes(Db* db) { return sqlite_mt_changes64(db); }
-  static std::int64_t total_changes(Db* db) { return sqlite_mt_total_changes64(db); }
-  static std::int64_t last_rowid(Db* db) { return sqlite_mt_last_insert_rowid(db); }
-  static int autocommit(Db* db) { return sqlite_mt_get_autocommit(db); }
-  static int limit(Db* db, int id, int v) { return sqlite_mt_limit(db, id, v); }
-  static int extended_result_codes(Db* db, int on) { return sqlite_mt_extended_result_codes(db, on); }
-  static int errcode(Db* db) { return sqlite_mt_errcode(db); }
-  static int extended_errcode(Db* db) { return sqlite_mt_extended_errcode(db); }
-  static int db_readonly(Db* db, const char* name) { return sqlite_mt_db_readonly(db, name); }
-  static int txn_state(Db* db, const char* name) { return sqlite_mt_txn_state(db, name); }
+  static int parameter_count(Stmt* s) { return sqlio_bind_parameter_count(s); }
+  static int clear_bindings(Stmt* s) { return sqlio_clear_bindings(s); }
+  static int column_count(Stmt* s) { return sqlio_column_count(s); }
+  static const char* column_name(Stmt* s, int c) { return sqlio_column_name(s, c); }
+  static int column_type(Stmt* s, int c) { return sqlio_column_type(s, c); }
+  static std::int64_t column_int64(Stmt* s, int c) { return sqlio_column_int64(s, c); }
+  static double column_double(Stmt* s, int c) { return sqlio_column_double(s, c); }
+  static const unsigned char* column_text(Stmt* s, int c) { return sqlio_column_text(s, c); }
+  static const void* column_blob(Stmt* s, int c) { return sqlio_column_blob(s, c); }
+  static int column_bytes(Stmt* s, int c) { return sqlio_column_bytes(s, c); }
+  static std::int64_t changes(Db* db) { return sqlio_changes64(db); }
+  static std::int64_t total_changes(Db* db) { return sqlio_total_changes64(db); }
+  static std::int64_t last_rowid(Db* db) { return sqlio_last_insert_rowid(db); }
+  static int autocommit(Db* db) { return sqlio_get_autocommit(db); }
+  static int limit(Db* db, int id, int v) { return sqlio_limit(db, id, v); }
+  static int extended_result_codes(Db* db, int on) { return sqlio_extended_result_codes(db, on); }
+  static int errcode(Db* db) { return sqlio_errcode(db); }
+  static int extended_errcode(Db* db) { return sqlio_extended_errcode(db); }
+  static int db_readonly(Db* db, const char* name) { return sqlio_db_readonly(db, name); }
+  static int txn_state(Db* db, const char* name) { return sqlio_txn_state(db, name); }
 };
 
 class Log {
@@ -179,7 +179,7 @@ std::vector<std::string> scenario(const std::string& dir) {
   log("errcode", Api::errcode(db));
   log("bind 3", Api::bind_int64(s, 3, 1));
   log("bind 1", Api::bind_int64(s, 1, 1));
-  log("bind 2", Api::bind_text(s, 2, "a", -1, SQLITE_MT_TRANSIENT));
+  log("bind 2", Api::bind_text(s, 2, "a", -1, SQLIO_TRANSIENT));
   log("step", Api::step(s));
   log("changes", Api::changes(db));
   log("last rowid", Api::last_rowid(db));
@@ -200,7 +200,7 @@ std::vector<std::string> scenario(const std::string& dir) {
   log("step null", Api::step(s));
   log("rebind double", Api::reset(s));
   log("bind double", Api::bind_double(s, 1, 3.0));
-  log("bind blob", Api::bind_blob(s, 2, "", 0, SQLITE_MT_STATIC));
+  log("bind blob", Api::bind_blob(s, 2, "", 0, SQLIO_STATIC));
   log("step double rowid", Api::step(s));
   log("finalize", Api::finalize(s));
 
@@ -277,11 +277,11 @@ std::vector<std::string> scenario(const std::string& dir) {
   log("errcode after finalize", Api::errcode(db));
 
   // Limits and extended codes.
-  Api::limit(db, SQLITE_MT_LIMIT_LENGTH, 5);  // the defaults differ (core/limits.h)
-  log("min length", Api::limit(db, SQLITE_MT_LIMIT_LENGTH, -1));
+  Api::limit(db, SQLIO_LIMIT_LENGTH, 5);  // the defaults differ (core/limits.h)
+  log("min length", Api::limit(db, SQLIO_LIMIT_LENGTH, -1));
   log("bad limit", Api::limit(db, 99, 1));
-  Api::limit(db, SQLITE_MT_LIMIT_COLUMN, 100000);
-  log("hard limit", Api::limit(db, SQLITE_MT_LIMIT_COLUMN, -1));
+  Api::limit(db, SQLIO_LIMIT_COLUMN, 100000);
+  log("hard limit", Api::limit(db, SQLIO_LIMIT_COLUMN, -1));
   log("insert", Api::prepare(db, "INSERT INTO t VALUES (?1, ?2)", -1, &s, nullptr));
   destructor_calls = 0;
   static char long_text[] = "0123456789012345678901234567890123456789";
@@ -290,13 +290,13 @@ std::vector<std::string> scenario(const std::string& dir) {
   log("errcode", Api::errcode(db));
   log("bad index", Api::bind_text(s, 7, long_text, 3, count_destructor));
   log("destructor", destructor_calls);
-  log("bad index too big", Api::bind_text(s, 7, long_text, -1, SQLITE_MT_STATIC));
+  log("bad index too big", Api::bind_text(s, 7, long_text, -1, SQLIO_STATIC));
   log("reset unstepped", Api::reset(s));
   log("errcode kept by reset", Api::errcode(db));
   log("extended on", Api::extended_result_codes(db, 1));
   log("bind 1", Api::bind_int64(s, 1, 1));
-  log("bind 2 before too big", Api::bind_text(s, 2, "kept", -1, SQLITE_MT_STATIC));
-  log("too big again", Api::bind_text(s, 2, long_text, -1, SQLITE_MT_STATIC));
+  log("bind 2 before too big", Api::bind_text(s, 2, "kept", -1, SQLIO_STATIC));
+  log("too big again", Api::bind_text(s, 2, long_text, -1, SQLIO_STATIC));
   log("step duplicate extended", Api::step(s));
   log("errcode extended", Api::errcode(db));
   log("finalize extended", Api::finalize(s));
@@ -306,19 +306,19 @@ std::vector<std::string> scenario(const std::string& dir) {
   log("errcode kept by finalize", Api::errcode(db));
   log("big while running", Api::prepare(db, "SELECT ?1", -1, &s, nullptr));
   log("step", Api::step(s));
-  log("too big while running", Api::bind_text(s, 1, long_text, -1, SQLITE_MT_STATIC));
+  log("too big while running", Api::bind_text(s, 1, long_text, -1, SQLIO_STATIC));
   log("finalize", Api::finalize(s));
-  Api::limit(db, SQLITE_MT_LIMIT_SQL_LENGTH, 10);
+  Api::limit(db, SQLIO_LIMIT_SQL_LENGTH, 10);
   log("sql length", Api::prepare(db, "SELECT 1 + 2 + 3", -1, &s, nullptr));
-  Api::limit(db, SQLITE_MT_LIMIT_SQL_LENGTH, 1000);
+  Api::limit(db, SQLIO_LIMIT_SQL_LENGTH, 1000);
   log("sql length ok", Api::prepare(db, "SELECT 1", -1, &s, nullptr));
   log("finalize", Api::finalize(s));
-  Api::limit(db, SQLITE_MT_LIMIT_EXPR_DEPTH, 3);
+  Api::limit(db, SQLIO_LIMIT_EXPR_DEPTH, 3);
   log("depth", Api::prepare(db, "SELECT 1+1+1+1+1", -1, &s, nullptr));
-  Api::limit(db, SQLITE_MT_LIMIT_EXPR_DEPTH, 0);  // every expression is too deep (sqlite3ExprCheckHeight)
+  Api::limit(db, SQLIO_LIMIT_EXPR_DEPTH, 0);  // every expression is too deep (sqlite3ExprCheckHeight)
   log("depth 0", Api::prepare(db, "SELECT 1", -1, &s, nullptr));
-  Api::limit(db, SQLITE_MT_LIMIT_EXPR_DEPTH, 1000);
-  Api::limit(db, SQLITE_MT_LIMIT_VARIABLE_NUMBER, 2);
+  Api::limit(db, SQLIO_LIMIT_EXPR_DEPTH, 1000);
+  Api::limit(db, SQLIO_LIMIT_VARIABLE_NUMBER, 2);
   log("variables", Api::prepare(db, "SELECT ?3", -1, &s, nullptr));
 
   // close with a statement alive, then close_v2.
@@ -338,19 +338,19 @@ std::vector<std::string> scenario(const std::string& dir) {
   log("errcode", Api::errcode(db));
   log("close failed", Api::close(db));
   const std::string missing = dir + "/missing.db";
-  log("missing", Api::open(missing.c_str(), &db, SQLITE_MT_OPEN_READWRITE));
+  log("missing", Api::open(missing.c_str(), &db, SQLIO_OPEN_READWRITE));
   log("errcode", Api::errcode(db));
   log("close failed", Api::close(db));
   const std::string perm = "file:" + dir + "/x.db?mode=rwc";
-  log("perm", Api::open(perm.c_str(), &db, SQLITE_MT_OPEN_READWRITE | SQLITE_MT_OPEN_URI));
+  log("perm", Api::open(perm.c_str(), &db, SQLIO_OPEN_READWRITE | SQLIO_OPEN_URI));
   log("close failed", Api::close(db));
   // In the temporary directory, so that nothing is created elsewhere if an
   // open wrongly succeeds.
-  log("authority", Api::open(("file://host/" + dir + "/x.db").c_str(), &db, kRwc | SQLITE_MT_OPEN_URI));
+  log("authority", Api::open(("file://host/" + dir + "/x.db").c_str(), &db, kRwc | SQLIO_OPEN_URI));
   log("close failed", Api::close(db));
-  log("mode", Api::open(("file:" + dir + "/x.db?mode=x").c_str(), &db, kRwc | SQLITE_MT_OPEN_URI));
+  log("mode", Api::open(("file:" + dir + "/x.db?mode=x").c_str(), &db, kRwc | SQLIO_OPEN_URI));
   log("close failed", Api::close(db));
-  log("vfs", Api::open(("file:" + dir + "/x.db?vfs=nope").c_str(), &db, kRwc | SQLITE_MT_OPEN_URI));
+  log("vfs", Api::open(("file:" + dir + "/x.db?vfs=nope").c_str(), &db, kRwc | SQLIO_OPEN_URI));
   log("close failed", Api::close(db));
   log("close null", Api::close(nullptr));
   return log.lines();
@@ -379,12 +379,12 @@ std::vector<std::string> length_scenario(const std::string& dir, const char* fil
     const int prepared = Api::prepare(db, sql.c_str(), -1, &st, nullptr);
     int rc = prepared;
     std::string first;
-    if (prepared == SQLITE_MT_OK) {
+    if (prepared == SQLIO_OK) {
       rc = Api::step(st);
-      if (rc == SQLITE_MT_ROW) {
+      if (rc == SQLIO_ROW) {
         const unsigned char* text = Api::column_text(st, 0);
         first = text != nullptr ? reinterpret_cast<const char*>(text) : "NULL";
-        while ((rc = Api::step(st)) == SQLITE_MT_ROW) {
+        while ((rc = Api::step(st)) == SQLIO_ROW) {
         }
       }
       rc = Api::finalize(st);
@@ -398,7 +398,7 @@ std::vector<std::string> length_scenario(const std::string& dir, const char* fil
   run("CREATE TABLE big(id INTEGER PRIMARY KEY, b, c)");
   run("INSERT INTO big VALUES (1, x'" + hex5000 + "', '" + std::string(5000, 'c') + "')");
 
-  Api::limit(db, SQLITE_MT_LIMIT_LENGTH, 200);
+  Api::limit(db, SQLIO_LIMIT_LENGTH, 200);
   const std::string s120(120, 'a');
   const std::string s201(201, 'b');
   const std::string hex120 = [] {
@@ -479,49 +479,49 @@ TEST(CApiTest, LengthLimitHoldsInStatementsAsInSqlite) {
   EXPECT_TRUE(too_big) << "the scenario reaches SQLITE_TOOBIG";
 }
 
-// --- Helpers for sqlite-mt only --------------------------------------------------------
+// --- Helpers for sqlio only --------------------------------------------------------
 
 class Connection {
  public:
   explicit Connection(const std::string& name, int flags = kRwc) {
-    rc_ = sqlite_mt_open_v2(name.c_str(), &db_, flags, nullptr);
+    rc_ = sqlio_open_v2(name.c_str(), &db_, flags, nullptr);
   }
   ~Connection() {
-    if (db_ != nullptr) sqlite_mt_close_v2(db_);
+    if (db_ != nullptr) sqlio_close_v2(db_);
   }
   Connection(const Connection&) = delete;
   Connection& operator=(const Connection&) = delete;
   int open_rc() const { return rc_; }
-  sqlite_mt_db* db() const { return db_; }
+  sqlio_db* db() const { return db_; }
 
   // Runs every statement of `sql`; the first failing code, or OK.
   int exec(const char* sql) const {
     const char* rest = sql;
     while (*rest != '\0') {
-      sqlite_mt_stmt* s = nullptr;
-      int rc = sqlite_mt_prepare_v2(db_, rest, -1, &s, &rest);
-      if (rc != SQLITE_MT_OK) return rc;
+      sqlio_stmt* s = nullptr;
+      int rc = sqlio_prepare_v2(db_, rest, -1, &s, &rest);
+      if (rc != SQLIO_OK) return rc;
       if (s == nullptr) break;
-      while ((rc = sqlite_mt_step(s)) == SQLITE_MT_ROW) {
+      while ((rc = sqlio_step(s)) == SQLIO_ROW) {
       }
-      sqlite_mt_finalize(s);
-      if (rc != SQLITE_MT_DONE) return rc;
+      sqlio_finalize(s);
+      if (rc != SQLIO_DONE) return rc;
     }
-    return SQLITE_MT_OK;
+    return SQLIO_OK;
   }
   std::int64_t integer(const char* sql) const {
-    sqlite_mt_stmt* s = nullptr;
-    if (sqlite_mt_prepare_v2(db_, sql, -1, &s, nullptr) != SQLITE_MT_OK) return -1;
-    const std::int64_t v = sqlite_mt_step(s) == SQLITE_MT_ROW ? sqlite_mt_column_int64(s, 0) : -1;
-    sqlite_mt_finalize(s);
+    sqlio_stmt* s = nullptr;
+    if (sqlio_prepare_v2(db_, sql, -1, &s, nullptr) != SQLIO_OK) return -1;
+    const std::int64_t v = sqlio_step(s) == SQLIO_ROW ? sqlio_column_int64(s, 0) : -1;
+    sqlio_finalize(s);
     return v;
   }
-  int errcode() const { return sqlite_mt_errcode(db_); }
-  int extended() const { return sqlite_mt_extended_errcode(db_); }
+  int errcode() const { return sqlio_errcode(db_); }
+  int extended() const { return sqlio_extended_errcode(db_); }
 
  private:
-  sqlite_mt_db* db_ = nullptr;
-  int rc_ = SQLITE_MT_ERROR;
+  sqlio_db* db_ = nullptr;
+  int rc_ = SQLIO_ERROR;
 };
 
 #define EXPECT_CODES(connection, primary, extended_code)       \
@@ -537,13 +537,13 @@ TEST(CApiCodeTableTest, ConflictIsBusySnapshot) {
   const std::string path = dir.file("a.db");
   Connection a(path);
   Connection b(path);
-  ASSERT_EQ(a.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v); INSERT INTO t VALUES (1, 0)"), SQLITE_MT_OK);
-  ASSERT_EQ(a.exec("BEGIN; UPDATE t SET v = 1 WHERE id = 1"), SQLITE_MT_OK);
-  ASSERT_EQ(b.exec("BEGIN; UPDATE t SET v = 2 WHERE id = 1"), SQLITE_MT_OK);
-  ASSERT_EQ(a.exec("COMMIT"), SQLITE_MT_OK);
-  EXPECT_EQ(b.exec("COMMIT"), SQLITE_MT_BUSY);
-  EXPECT_CODES(b, SQLITE_MT_BUSY, SQLITE_MT_BUSY_SNAPSHOT);
-  EXPECT_EQ(sqlite_mt_get_autocommit(b.db()), 1) << "rolled back";
+  ASSERT_EQ(a.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, v); INSERT INTO t VALUES (1, 0)"), SQLIO_OK);
+  ASSERT_EQ(a.exec("BEGIN; UPDATE t SET v = 1 WHERE id = 1"), SQLIO_OK);
+  ASSERT_EQ(b.exec("BEGIN; UPDATE t SET v = 2 WHERE id = 1"), SQLIO_OK);
+  ASSERT_EQ(a.exec("COMMIT"), SQLIO_OK);
+  EXPECT_EQ(b.exec("COMMIT"), SQLIO_BUSY);
+  EXPECT_CODES(b, SQLIO_BUSY, SQLIO_BUSY_SNAPSHOT);
+  EXPECT_EQ(sqlio_get_autocommit(b.db()), 1) << "rolled back";
   EXPECT_EQ(b.integer("SELECT v FROM t"), 1);
 }
 
@@ -552,12 +552,12 @@ TEST(CApiCodeTableTest, BusyTimeoutIsBusy) {
   const std::string path = dir.file("a.db");
   Connection a(path);
   Connection b(path);
-  ASSERT_EQ(a.exec("BEGIN IMMEDIATE"), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_busy_timeout(b.db(), 20), SQLITE_MT_OK);
-  EXPECT_EQ(b.exec("BEGIN IMMEDIATE"), SQLITE_MT_BUSY);
-  EXPECT_CODES(b, SQLITE_MT_BUSY, SQLITE_MT_BUSY);
-  ASSERT_EQ(a.exec("COMMIT"), SQLITE_MT_OK);
-  EXPECT_EQ(b.exec("BEGIN IMMEDIATE; COMMIT"), SQLITE_MT_OK);
+  ASSERT_EQ(a.exec("BEGIN IMMEDIATE"), SQLIO_OK);
+  ASSERT_EQ(sqlio_busy_timeout(b.db(), 20), SQLIO_OK);
+  EXPECT_EQ(b.exec("BEGIN IMMEDIATE"), SQLIO_BUSY);
+  EXPECT_CODES(b, SQLIO_BUSY, SQLIO_BUSY);
+  ASSERT_EQ(a.exec("COMMIT"), SQLIO_OK);
+  EXPECT_EQ(b.exec("BEGIN IMMEDIATE; COMMIT"), SQLIO_OK);
 }
 
 // A table dropped after a transaction's snapshot (spec §9).
@@ -566,68 +566,68 @@ TEST(CApiCodeTableTest, SnapshotTooOldIsAbort) {
   const std::string path = dir.file("a.db");
   Connection a(path);
   Connection b(path);
-  ASSERT_EQ(a.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1)"), SQLITE_MT_OK);
-  ASSERT_EQ(a.exec("BEGIN"), SQLITE_MT_OK);
-  ASSERT_EQ(b.exec("DROP TABLE t"), SQLITE_MT_OK);
-  EXPECT_EQ(a.exec("SELECT * FROM t"), SQLITE_MT_ABORT);
-  EXPECT_CODES(a, SQLITE_MT_ABORT, SQLITE_MT_ABORT);
+  ASSERT_EQ(a.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1)"), SQLIO_OK);
+  ASSERT_EQ(a.exec("BEGIN"), SQLIO_OK);
+  ASSERT_EQ(b.exec("DROP TABLE t"), SQLIO_OK);
+  EXPECT_EQ(a.exec("SELECT * FROM t"), SQLIO_ABORT);
+  EXPECT_CODES(a, SQLIO_ABORT, SQLIO_ABORT);
 }
 
 TEST(CApiCodeTableTest, ConstraintsArePrimaryKeyAndRowid) {
   Connection c(":memory:");
   ASSERT_EQ(c.exec("CREATE TABLE t(id INTEGER PRIMARY KEY); CREATE TABLE r(a); INSERT INTO t VALUES (1);"
                    "INSERT INTO r(rowid, a) VALUES (1, 1)"),
-            SQLITE_MT_OK);
-  EXPECT_EQ(c.exec("INSERT INTO t VALUES (1)"), SQLITE_MT_CONSTRAINT);
-  EXPECT_CODES(c, SQLITE_MT_CONSTRAINT, SQLITE_MT_CONSTRAINT_PRIMARYKEY);
-  EXPECT_EQ(c.exec("INSERT INTO r(rowid, a) VALUES (1, 2)"), SQLITE_MT_CONSTRAINT);
-  EXPECT_CODES(c, SQLITE_MT_CONSTRAINT, SQLITE_MT_CONSTRAINT_ROWID);
+            SQLIO_OK);
+  EXPECT_EQ(c.exec("INSERT INTO t VALUES (1)"), SQLIO_CONSTRAINT);
+  EXPECT_CODES(c, SQLIO_CONSTRAINT, SQLIO_CONSTRAINT_PRIMARYKEY);
+  EXPECT_EQ(c.exec("INSERT INTO r(rowid, a) VALUES (1, 2)"), SQLIO_CONSTRAINT);
+  EXPECT_CODES(c, SQLIO_CONSTRAINT, SQLIO_CONSTRAINT_ROWID);
 }
 
 TEST(CApiCodeTableTest, MismatchErrorAndUnsupported) {
   Connection c(":memory:");
-  EXPECT_EQ(c.exec("SELECT 1 LIMIT 'x'"), SQLITE_MT_MISMATCH);
-  EXPECT_CODES(c, SQLITE_MT_MISMATCH, SQLITE_MT_MISMATCH);
-  EXPECT_EQ(c.exec("SELEC 1"), SQLITE_MT_ERROR);
-  EXPECT_CODES(c, SQLITE_MT_ERROR, SQLITE_MT_ERROR);
-  EXPECT_EQ(c.exec("CREATE VIEW v AS SELECT 1"), SQLITE_MT_ERROR) << "outside the subset";
-  EXPECT_CODES(c, SQLITE_MT_ERROR, SQLITE_MT_ERROR);
+  EXPECT_EQ(c.exec("SELECT 1 LIMIT 'x'"), SQLIO_MISMATCH);
+  EXPECT_CODES(c, SQLIO_MISMATCH, SQLIO_MISMATCH);
+  EXPECT_EQ(c.exec("SELEC 1"), SQLIO_ERROR);
+  EXPECT_CODES(c, SQLIO_ERROR, SQLIO_ERROR);
+  EXPECT_EQ(c.exec("CREATE VIEW v AS SELECT 1"), SQLIO_ERROR) << "outside the subset";
+  EXPECT_CODES(c, SQLIO_ERROR, SQLIO_ERROR);
 }
 
 TEST(CApiCodeTableTest, NoRowidLeftIsFull) {
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE f(a); INSERT INTO f(rowid, a) VALUES (9223372036854775807, 1)"), SQLITE_MT_OK);
-  EXPECT_EQ(c.exec("INSERT INTO f(a) VALUES (2)"), SQLITE_MT_FULL);
-  EXPECT_CODES(c, SQLITE_MT_FULL, SQLITE_MT_FULL);
+  ASSERT_EQ(c.exec("CREATE TABLE f(a); INSERT INTO f(rowid, a) VALUES (9223372036854775807, 1)"), SQLIO_OK);
+  EXPECT_EQ(c.exec("INSERT INTO f(a) VALUES (2)"), SQLIO_FULL);
+  EXPECT_CODES(c, SQLIO_FULL, SQLIO_FULL);
 }
 
 TEST(CApiCodeTableTest, InterruptFromAnotherThread) {
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2), (3)"), SQLITE_MT_OK);
-  sqlite_mt_stmt* s = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
-  std::thread other([&] { sqlite_mt_interrupt(c.db()); });
+  ASSERT_EQ(c.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2), (3)"), SQLIO_OK);
+  sqlio_stmt* s = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  std::thread other([&] { sqlio_interrupt(c.db()); });
   other.join();
-  EXPECT_EQ(sqlite_mt_is_interrupted(c.db()), 1);
-  EXPECT_EQ(sqlite_mt_step(s), SQLITE_MT_INTERRUPT);
-  EXPECT_CODES(c, SQLITE_MT_INTERRUPT, SQLITE_MT_INTERRUPT);
-  EXPECT_EQ(sqlite_mt_finalize(s), SQLITE_MT_INTERRUPT);
-  EXPECT_EQ(c.exec("SELECT a FROM t"), SQLITE_MT_OK) << "cleared when a statement starts";
+  EXPECT_EQ(sqlio_is_interrupted(c.db()), 1);
+  EXPECT_EQ(sqlio_step(s), SQLIO_INTERRUPT);
+  EXPECT_CODES(c, SQLIO_INTERRUPT, SQLIO_INTERRUPT);
+  EXPECT_EQ(sqlio_finalize(s), SQLIO_INTERRUPT);
+  EXPECT_EQ(c.exec("SELECT a FROM t"), SQLIO_OK) << "cleared when a statement starts";
 }
 
 TEST(CApiCodeTableTest, ASelectWhoseTransactionRollsBackIsAbortRollback) {
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)"), SQLITE_MT_OK);
-  ASSERT_EQ(c.exec("BEGIN"), SQLITE_MT_OK);
-  sqlite_mt_stmt* s = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
-  ASSERT_EQ(c.exec("ROLLBACK"), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_step(s), SQLITE_MT_ABORT);
-  EXPECT_CODES(c, SQLITE_MT_ABORT, SQLITE_MT_ABORT_ROLLBACK);
-  EXPECT_STREQ(sqlite_mt_errstr(sqlite_mt_extended_errcode(c.db())), "abort due to ROLLBACK");
-  sqlite_mt_finalize(s);
+  ASSERT_EQ(c.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)"), SQLIO_OK);
+  ASSERT_EQ(c.exec("BEGIN"), SQLIO_OK);
+  sqlio_stmt* s = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  ASSERT_EQ(c.exec("ROLLBACK"), SQLIO_OK);
+  EXPECT_EQ(sqlio_step(s), SQLIO_ABORT);
+  EXPECT_CODES(c, SQLIO_ABORT, SQLIO_ABORT_ROLLBACK);
+  EXPECT_STREQ(sqlio_errstr(sqlio_extended_errcode(c.db())), "abort due to ROLLBACK");
+  sqlio_finalize(s);
 }
 
 // I/O through a MemoryVfs with fault injection: a commit whose WAL write
@@ -638,26 +638,26 @@ TEST(CApiCodeTableTest, IoErrorsAndUnknownOutcomes) {
   StorageOptions create;
   create.create = true;
   std::unique_ptr<Database> engine = std::move(Database::open(vfs, "a.db", create)).value();
-  sqlite_mt_db* raw = nullptr;
-  ASSERT_EQ(capi::open_over(*engine, SQLITE_MT_OPEN_READWRITE, &raw), SQLITE_MT_OK);
+  sqlio_db* raw = nullptr;
+  ASSERT_EQ(capi::open_over(*engine, SQLIO_OPEN_READWRITE, &raw), SQLIO_OK);
   struct Closer {
-    sqlite_mt_db* db;
-    ~Closer() { sqlite_mt_close(db); }
+    sqlio_db* db;
+    ~Closer() { sqlio_close(db); }
   } closer{raw};
-  sqlite_mt_stmt* s = nullptr;
+  sqlio_stmt* s = nullptr;
   const auto run = [&](const char* sql) {
-    if (sqlite_mt_prepare_v2(raw, sql, -1, &s, nullptr) != SQLITE_MT_OK) return -1;
-    const int rc = sqlite_mt_step(s);
-    sqlite_mt_finalize(s);
+    if (sqlio_prepare_v2(raw, sql, -1, &s, nullptr) != SQLIO_OK) return -1;
+    const int rc = sqlio_step(s);
+    sqlio_finalize(s);
     return rc;
   };
-  ASSERT_EQ(run("CREATE TABLE t(a)"), SQLITE_MT_DONE);
+  ASSERT_EQ(run("CREATE TABLE t(a)"), SQLIO_DONE);
   vfs.fail_operation(VfsOp::kWrite, 1, Status(StatusCode::kIoError, "injected"));
-  EXPECT_EQ(run("INSERT INTO t VALUES (1)"), SQLITE_MT_IOERR);
-  EXPECT_EQ(sqlite_mt_errcode(raw), SQLITE_MT_IOERR);
-  EXPECT_EQ(sqlite_mt_extended_errcode(raw), SQLITE_MT_IOERR_FSYNC);
-  EXPECT_EQ(run("INSERT INTO t VALUES (2)"), SQLITE_MT_IOERR);
-  EXPECT_EQ(sqlite_mt_extended_errcode(raw), SQLITE_MT_IOERR);
+  EXPECT_EQ(run("INSERT INTO t VALUES (1)"), SQLIO_IOERR);
+  EXPECT_EQ(sqlio_errcode(raw), SQLIO_IOERR);
+  EXPECT_EQ(sqlio_extended_errcode(raw), SQLIO_IOERR_FSYNC);
+  EXPECT_EQ(run("INSERT INTO t VALUES (2)"), SQLIO_IOERR);
+  EXPECT_EQ(sqlio_extended_errcode(raw), SQLIO_IOERR);
 }
 
 TEST(CApiCodeTableTest, CorruptAndNotADatabase) {
@@ -674,9 +674,9 @@ TEST(CApiCodeTableTest, CorruptAndNotADatabase) {
     file << std::string(4096, '\x7f');
   }
   Connection c(corrupt);
-  ASSERT_EQ(c.open_rc(), SQLITE_MT_OK);
-  EXPECT_EQ(c.exec("SELECT * FROM t"), SQLITE_MT_CORRUPT);
-  EXPECT_CODES(c, SQLITE_MT_CORRUPT, SQLITE_MT_CORRUPT);
+  ASSERT_EQ(c.open_rc(), SQLIO_OK);
+  EXPECT_EQ(c.exec("SELECT * FROM t"), SQLIO_CORRUPT);
+  EXPECT_CODES(c, SQLIO_CORRUPT, SQLIO_CORRUPT);
 
   const std::string junk = dir.file("junk.db");
   {
@@ -684,8 +684,8 @@ TEST(CApiCodeTableTest, CorruptAndNotADatabase) {
     out << std::string(4096, 'x');
   }
   Connection j(junk);
-  EXPECT_EQ(j.open_rc(), SQLITE_MT_NOTADB);
-  EXPECT_CODES(j, SQLITE_MT_NOTADB, SQLITE_MT_NOTADB);
+  EXPECT_EQ(j.open_rc(), SQLIO_NOTADB);
+  EXPECT_CODES(j, SQLIO_NOTADB, SQLIO_NOTADB);
 }
 
 TEST(CApiCodeTableTest, ReadOnlyConnection) {
@@ -693,65 +693,65 @@ TEST(CApiCodeTableTest, ReadOnlyConnection) {
   const std::string path = dir.file("a.db");
   {
     Connection w(path);
-    ASSERT_EQ(w.exec("CREATE TABLE t(a)"), SQLITE_MT_OK);
+    ASSERT_EQ(w.exec("CREATE TABLE t(a)"), SQLIO_OK);
   }
-  Connection c(path, SQLITE_MT_OPEN_READONLY);
-  ASSERT_EQ(c.open_rc(), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_db_readonly(c.db(), "main"), 1);
-  EXPECT_EQ(c.exec("INSERT INTO t VALUES (1)"), SQLITE_MT_READONLY);
-  EXPECT_CODES(c, SQLITE_MT_READONLY, SQLITE_MT_READONLY);
-  EXPECT_EQ(c.exec("BEGIN IMMEDIATE"), SQLITE_MT_READONLY);
-  EXPECT_EQ(c.exec("SELECT * FROM t"), SQLITE_MT_OK);
+  Connection c(path, SQLIO_OPEN_READONLY);
+  ASSERT_EQ(c.open_rc(), SQLIO_OK);
+  EXPECT_EQ(sqlio_db_readonly(c.db(), "main"), 1);
+  EXPECT_EQ(c.exec("INSERT INTO t VALUES (1)"), SQLIO_READONLY);
+  EXPECT_CODES(c, SQLIO_READONLY, SQLIO_READONLY);
+  EXPECT_EQ(c.exec("BEGIN IMMEDIATE"), SQLIO_READONLY);
+  EXPECT_EQ(c.exec("SELECT * FROM t"), SQLIO_OK);
 
-  // A file sqlite-mt can read but not write (ADR-0007: auto-vacuum).
+  // A file sqlio can read but not write (ADR-0007: auto-vacuum).
   const std::string vacuum = dir.file("vacuum.db");
   {
     test_support::OracleDb oracle(vacuum);
     oracle.exec("PRAGMA auto_vacuum = FULL; CREATE TABLE t(a)");
   }
   Connection v(vacuum);
-  ASSERT_EQ(v.open_rc(), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_db_readonly(v.db(), "main"), 1);
-  EXPECT_EQ(v.exec("INSERT INTO t VALUES (1)"), SQLITE_MT_READONLY);
-  EXPECT_CODES(v, SQLITE_MT_READONLY, SQLITE_MT_READONLY);
-  EXPECT_EQ(v.exec("BEGIN IMMEDIATE"), SQLITE_MT_READONLY);
+  ASSERT_EQ(v.open_rc(), SQLIO_OK);
+  EXPECT_EQ(sqlio_db_readonly(v.db(), "main"), 1);
+  EXPECT_EQ(v.exec("INSERT INTO t VALUES (1)"), SQLIO_READONLY);
+  EXPECT_CODES(v, SQLIO_READONLY, SQLIO_READONLY);
+  EXPECT_EQ(v.exec("BEGIN IMMEDIATE"), SQLIO_READONLY);
 }
 
 TEST(CApiCodeTableTest, LimitsAreTooBigRangeOrError) {
   Connection c(":memory:");
-  sqlite_mt_limit(c.db(), SQLITE_MT_LIMIT_SQL_LENGTH, 8);
-  EXPECT_EQ(c.exec("SELECT 1 + 1"), SQLITE_MT_TOOBIG);
-  EXPECT_CODES(c, SQLITE_MT_TOOBIG, SQLITE_MT_TOOBIG);
-  sqlite_mt_limit(c.db(), SQLITE_MT_LIMIT_SQL_LENGTH, 1000);
-  sqlite_mt_stmt* s = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(c.db(), "SELECT ?", -1, &s, nullptr), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_bind_int64(s, 2, 1), SQLITE_MT_RANGE);
-  EXPECT_CODES(c, SQLITE_MT_RANGE, SQLITE_MT_RANGE);
-  sqlite_mt_limit(c.db(), SQLITE_MT_LIMIT_LENGTH, 30);
+  sqlio_limit(c.db(), SQLIO_LIMIT_SQL_LENGTH, 8);
+  EXPECT_EQ(c.exec("SELECT 1 + 1"), SQLIO_TOOBIG);
+  EXPECT_CODES(c, SQLIO_TOOBIG, SQLIO_TOOBIG);
+  sqlio_limit(c.db(), SQLIO_LIMIT_SQL_LENGTH, 1000);
+  sqlio_stmt* s = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT ?", -1, &s, nullptr), SQLIO_OK);
+  EXPECT_EQ(sqlio_bind_int64(s, 2, 1), SQLIO_RANGE);
+  EXPECT_CODES(c, SQLIO_RANGE, SQLIO_RANGE);
+  sqlio_limit(c.db(), SQLIO_LIMIT_LENGTH, 30);
   const std::string big(31, 'x');
-  EXPECT_EQ(sqlite_mt_bind_text(s, 1, big.c_str(), 31, SQLITE_MT_STATIC), SQLITE_MT_TOOBIG);
-  EXPECT_CODES(c, SQLITE_MT_TOOBIG, SQLITE_MT_TOOBIG);
-  EXPECT_EQ(sqlite_mt_bind_blob(s, 1, big.c_str(), 30, SQLITE_MT_STATIC), SQLITE_MT_OK);
-  sqlite_mt_finalize(s);
-  sqlite_mt_limit(c.db(), SQLITE_MT_LIMIT_EXPR_DEPTH, 2);
-  EXPECT_EQ(c.exec("SELECT 1 + 1 + 1 + 1"), SQLITE_MT_ERROR);
-  EXPECT_CODES(c, SQLITE_MT_ERROR, SQLITE_MT_ERROR);
+  EXPECT_EQ(sqlio_bind_text(s, 1, big.c_str(), 31, SQLIO_STATIC), SQLIO_TOOBIG);
+  EXPECT_CODES(c, SQLIO_TOOBIG, SQLIO_TOOBIG);
+  EXPECT_EQ(sqlio_bind_blob(s, 1, big.c_str(), 30, SQLIO_STATIC), SQLIO_OK);
+  sqlio_finalize(s);
+  sqlio_limit(c.db(), SQLIO_LIMIT_EXPR_DEPTH, 2);
+  EXPECT_EQ(c.exec("SELECT 1 + 1 + 1 + 1"), SQLIO_ERROR);
+  EXPECT_CODES(c, SQLIO_ERROR, SQLIO_ERROR);
 }
 
 TEST(CApiCodeTableTest, MisuseAndCantOpen) {
   Connection c(":memory:");
-  sqlite_mt_stmt* s = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(c.db(), "SELECT ?", -1, &s, nullptr), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
-  EXPECT_EQ(sqlite_mt_bind_int64(s, 1, 1), SQLITE_MT_MISUSE) << "running";
-  EXPECT_CODES(c, SQLITE_MT_MISUSE, SQLITE_MT_MISUSE);
-  EXPECT_EQ(sqlite_mt_bind_blob(s, 1, "x", -1, SQLITE_MT_STATIC), SQLITE_MT_MISUSE) << "a negative length";
-  sqlite_mt_finalize(s);
+  sqlio_stmt* s = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT ?", -1, &s, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  EXPECT_EQ(sqlio_bind_int64(s, 1, 1), SQLIO_MISUSE) << "running";
+  EXPECT_CODES(c, SQLIO_MISUSE, SQLIO_MISUSE);
+  EXPECT_EQ(sqlio_bind_blob(s, 1, "x", -1, SQLIO_STATIC), SQLIO_MISUSE) << "a negative length";
+  sqlio_finalize(s);
   TempDir dir;
-  Connection missing(dir.file("missing.db"), SQLITE_MT_OPEN_READWRITE);
-  EXPECT_EQ(missing.open_rc(), SQLITE_MT_CANTOPEN);
-  EXPECT_CODES(missing, SQLITE_MT_CANTOPEN, SQLITE_MT_CANTOPEN);
-  EXPECT_EQ(std::string(sqlite_mt_errmsg(missing.db())).find("missing"), std::string::npos) << "no path in the message";
+  Connection missing(dir.file("missing.db"), SQLIO_OPEN_READWRITE);
+  EXPECT_EQ(missing.open_rc(), SQLIO_CANTOPEN);
+  EXPECT_CODES(missing, SQLIO_CANTOPEN, SQLIO_CANTOPEN);
+  EXPECT_EQ(std::string(sqlio_errmsg(missing.db())).find("missing"), std::string::npos) << "no path in the message";
 }
 
 // --- Connections ------------------------------------------------------------------------
@@ -761,15 +761,15 @@ TEST(CApiTest, ConnectionsToOneFileShareItsEngine) {
   const std::string path = dir.file("a.db");
   Connection a(path);
   Connection b(path);
-  ASSERT_EQ(a.open_rc(), SQLITE_MT_OK);
-  ASSERT_EQ(b.open_rc(), SQLITE_MT_OK) << "not locked out by the first";
-  ASSERT_EQ(a.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1)"), SQLITE_MT_OK);
+  ASSERT_EQ(a.open_rc(), SQLIO_OK);
+  ASSERT_EQ(b.open_rc(), SQLIO_OK) << "not locked out by the first";
+  ASSERT_EQ(a.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1)"), SQLIO_OK);
   EXPECT_EQ(b.integer("SELECT a FROM t"), 1);
   // A URI to the same file shares it too.
   const std::string uri = "file:" + path + "?mode=ro";
-  Connection c(uri, SQLITE_MT_OPEN_READWRITE | SQLITE_MT_OPEN_URI);
-  ASSERT_EQ(c.open_rc(), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_db_readonly(c.db(), nullptr), 1);
+  Connection c(uri, SQLIO_OPEN_READWRITE | SQLIO_OPEN_URI);
+  ASSERT_EQ(c.open_rc(), SQLIO_OK);
+  EXPECT_EQ(sqlio_db_readonly(c.db(), nullptr), 1);
   EXPECT_EQ(c.integer("SELECT a FROM t"), 1);
 }
 
@@ -778,64 +778,64 @@ TEST(CApiTest, AnEngineOpenReadOnlyIsNotSharedForWriting) {
   const std::string path = dir.file("a.db");
   {
     Connection w(path);
-    ASSERT_EQ(w.exec("CREATE TABLE t(a)"), SQLITE_MT_OK);
+    ASSERT_EQ(w.exec("CREATE TABLE t(a)"), SQLIO_OK);
   }
-  auto ro = std::make_unique<Connection>(path, SQLITE_MT_OPEN_READONLY);
-  ASSERT_EQ(ro->open_rc(), SQLITE_MT_OK);
+  auto ro = std::make_unique<Connection>(path, SQLIO_OPEN_READONLY);
+  ASSERT_EQ(ro->open_rc(), SQLIO_OK);
   Connection refused(path);
-  EXPECT_EQ(refused.open_rc(), SQLITE_MT_BUSY);
+  EXPECT_EQ(refused.open_rc(), SQLIO_BUSY);
   ro.reset();
   Connection now(path);
-  EXPECT_EQ(now.open_rc(), SQLITE_MT_OK);
+  EXPECT_EQ(now.open_rc(), SQLIO_OK);
 }
 
 TEST(CApiTest, MemoryDatabasesArePrivate) {
   Connection a(":memory:");
   Connection b(":memory:");
-  ASSERT_EQ(a.exec("CREATE TABLE t(a)"), SQLITE_MT_OK);
-  EXPECT_EQ(b.exec("SELECT * FROM t"), SQLITE_MT_ERROR) << "no such table";
-  Connection ro(":memory:", SQLITE_MT_OPEN_READONLY);
-  ASSERT_EQ(ro.open_rc(), SQLITE_MT_OK);
-  EXPECT_EQ(ro.exec("CREATE TABLE t(a)"), SQLITE_MT_READONLY);
+  ASSERT_EQ(a.exec("CREATE TABLE t(a)"), SQLIO_OK);
+  EXPECT_EQ(b.exec("SELECT * FROM t"), SQLIO_ERROR) << "no such table";
+  Connection ro(":memory:", SQLIO_OPEN_READONLY);
+  ASSERT_EQ(ro.open_rc(), SQLIO_OK);
+  EXPECT_EQ(ro.exec("CREATE TABLE t(a)"), SQLIO_READONLY);
 }
 
 TEST(CApiTest, CloseV2WaitsForTheLastStatement) {
-  sqlite_mt_db* db = nullptr;
-  ASSERT_EQ(sqlite_mt_open_v2(":memory:", &db, kRwc, nullptr), SQLITE_MT_OK);
-  sqlite_mt_stmt* first = nullptr;
-  sqlite_mt_stmt* second = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(db, "SELECT 1", -1, &first, nullptr), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_prepare_v2(db, "SELECT 2", -1, &second, nullptr), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_close(db), SQLITE_MT_BUSY);
-  EXPECT_STREQ(sqlite_mt_errmsg(db), "unable to close due to unfinalized statements or unfinished backups");
-  EXPECT_EQ(sqlite_mt_close_v2(db), SQLITE_MT_OK);
-  sqlite_mt_stmt* refused = nullptr;
-  EXPECT_EQ(sqlite_mt_prepare_v2(db, "SELECT 3", -1, &refused, nullptr), SQLITE_MT_MISUSE) << "closed";
-  EXPECT_EQ(sqlite_mt_step(first), SQLITE_MT_ROW) << "its statements still run";
-  EXPECT_EQ(sqlite_mt_finalize(first), SQLITE_MT_OK);
-  EXPECT_EQ(sqlite_mt_finalize(second), SQLITE_MT_OK);  // closes it (ASan checks)
+  sqlio_db* db = nullptr;
+  ASSERT_EQ(sqlio_open_v2(":memory:", &db, kRwc, nullptr), SQLIO_OK);
+  sqlio_stmt* first = nullptr;
+  sqlio_stmt* second = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(db, "SELECT 1", -1, &first, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlio_prepare_v2(db, "SELECT 2", -1, &second, nullptr), SQLIO_OK);
+  EXPECT_EQ(sqlio_close(db), SQLIO_BUSY);
+  EXPECT_STREQ(sqlio_errmsg(db), "unable to close due to unfinalized statements or unfinished backups");
+  EXPECT_EQ(sqlio_close_v2(db), SQLIO_OK);
+  sqlio_stmt* refused = nullptr;
+  EXPECT_EQ(sqlio_prepare_v2(db, "SELECT 3", -1, &refused, nullptr), SQLIO_MISUSE) << "closed";
+  EXPECT_EQ(sqlio_step(first), SQLIO_ROW) << "its statements still run";
+  EXPECT_EQ(sqlio_finalize(first), SQLIO_OK);
+  EXPECT_EQ(sqlio_finalize(second), SQLIO_OK);  // closes it (ASan checks)
 }
 
 TEST(CApiTest, TextOfNumbersStaysValidUntilTheRowChanges) {
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE t(a, b, c); INSERT INTO t VALUES (12, 0.5, -3), (7, 8, 9)"), SQLITE_MT_OK);
-  sqlite_mt_stmt* s = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(c.db(), "SELECT a, b, c FROM t ORDER BY rowid", -1, &s, nullptr), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
-  const unsigned char* twelve = sqlite_mt_column_text(s, 0);
-  const unsigned char* half = sqlite_mt_column_text(s, 1);
-  EXPECT_EQ(sqlite_mt_column_text(s, 0), twelve) << "the same column again";
-  EXPECT_EQ(sqlite_mt_column_bytes(s, 2), 2);
+  ASSERT_EQ(c.exec("CREATE TABLE t(a, b, c); INSERT INTO t VALUES (12, 0.5, -3), (7, 8, 9)"), SQLIO_OK);
+  sqlio_stmt* s = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT a, b, c FROM t ORDER BY rowid", -1, &s, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  const unsigned char* twelve = sqlio_column_text(s, 0);
+  const unsigned char* half = sqlio_column_text(s, 1);
+  EXPECT_EQ(sqlio_column_text(s, 0), twelve) << "the same column again";
+  EXPECT_EQ(sqlio_column_bytes(s, 2), 2);
   EXPECT_STREQ(reinterpret_cast<const char*>(twelve), "12");
   EXPECT_STREQ(reinterpret_cast<const char*>(half), "0.5");
-  EXPECT_EQ(std::memcmp(sqlite_mt_column_blob(s, 2), "-3", 2), 0);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
-  EXPECT_STREQ(reinterpret_cast<const char*>(sqlite_mt_column_text(s, 0)), "7") << "the next row's text";
-  EXPECT_EQ(sqlite_mt_column_bytes(s, 1), 1);
-  ASSERT_EQ(sqlite_mt_reset(s), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
-  EXPECT_STREQ(reinterpret_cast<const char*>(sqlite_mt_column_text(s, 0)), "12") << "after reset";
-  sqlite_mt_finalize(s);
+  EXPECT_EQ(std::memcmp(sqlio_column_blob(s, 2), "-3", 2), 0);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  EXPECT_STREQ(reinterpret_cast<const char*>(sqlio_column_text(s, 0)), "7") << "the next row's text";
+  EXPECT_EQ(sqlio_column_bytes(s, 1), 1);
+  ASSERT_EQ(sqlio_reset(s), SQLIO_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  EXPECT_STREQ(reinterpret_cast<const char*>(sqlio_column_text(s, 0)), "12") << "after reset";
+  sqlio_finalize(s);
 }
 
 // The row and the names a caller holds stay until the statement's own next
@@ -843,24 +843,24 @@ TEST(CApiTest, TextOfNumbersStaysValidUntilTheRowChanges) {
 // nor does the re-bind of each run free the column names.
 TEST(CApiTest, RowsAndNamesOutliveOtherStatementsAndRuns) {
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE t(name TEXT); INSERT INTO t VALUES ('first'), ('second')"), SQLITE_MT_OK);
-  sqlite_mt_stmt* s = nullptr;
-  ASSERT_EQ(sqlite_mt_prepare_v2(c.db(), "SELECT name FROM t ORDER BY rowid", -1, &s, nullptr), SQLITE_MT_OK);
-  const char* name = sqlite_mt_column_name(s, 0);
+  ASSERT_EQ(c.exec("CREATE TABLE t(name TEXT); INSERT INTO t VALUES ('first'), ('second')"), SQLIO_OK);
+  sqlio_stmt* s = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT name FROM t ORDER BY rowid", -1, &s, nullptr), SQLIO_OK);
+  const char* name = sqlio_column_name(s, 0);
   ASSERT_STREQ(name, "name");
-  ASSERT_EQ(c.exec("BEGIN"), SQLITE_MT_OK);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
+  ASSERT_EQ(c.exec("BEGIN"), SQLIO_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
   EXPECT_STREQ(name, "name") << "the name survives the run's re-bind";
-  EXPECT_EQ(sqlite_mt_column_name(s, 0), name);
-  const unsigned char* text = sqlite_mt_column_text(s, 0);
-  ASSERT_EQ(c.exec("ROLLBACK"), SQLITE_MT_OK);
+  EXPECT_EQ(sqlio_column_name(s, 0), name);
+  const unsigned char* text = sqlio_column_text(s, 0);
+  ASSERT_EQ(c.exec("ROLLBACK"), SQLIO_OK);
   EXPECT_STREQ(reinterpret_cast<const char*>(text), "first") << "the row survives the rollback";
-  EXPECT_EQ(sqlite_mt_column_type(s, 0), SQLITE_MT_TEXT);
-  EXPECT_EQ(sqlite_mt_step(s), SQLITE_MT_ABORT);
-  EXPECT_EQ(sqlite_mt_reset(s), SQLITE_MT_ABORT);
-  ASSERT_EQ(sqlite_mt_step(s), SQLITE_MT_ROW);
+  EXPECT_EQ(sqlio_column_type(s, 0), SQLIO_TEXT);
+  EXPECT_EQ(sqlio_step(s), SQLIO_ABORT);
+  EXPECT_EQ(sqlio_reset(s), SQLIO_ABORT);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
   EXPECT_STREQ(name, "name");
-  sqlite_mt_finalize(s);
+  sqlio_finalize(s);
 }
 
 // DDL on a read-only engine fails when it runs, as on a read-only
@@ -870,14 +870,14 @@ TEST(CApiTest, ReadOnlyDdlFailsAtStepNotAtPrepare) {
   const std::string path = dir.file("a.db");
   {
     Connection w(path);
-    ASSERT_EQ(w.exec("CREATE TABLE t(a)"), SQLITE_MT_OK);
+    ASSERT_EQ(w.exec("CREATE TABLE t(a)"), SQLIO_OK);
   }
-  Connection ro(path, SQLITE_MT_OPEN_READONLY);  // opens the engine read-only
+  Connection ro(path, SQLIO_OPEN_READONLY);  // opens the engine read-only
   for (const char* sql : {"CREATE TABLE z(a)", "DROP TABLE t"}) {
-    sqlite_mt_stmt* s = nullptr;
-    ASSERT_EQ(sqlite_mt_prepare_v2(ro.db(), sql, -1, &s, nullptr), SQLITE_MT_OK) << sql;
-    EXPECT_EQ(sqlite_mt_step(s), SQLITE_MT_READONLY) << sql;
-    sqlite_mt_finalize(s);
+    sqlio_stmt* s = nullptr;
+    ASSERT_EQ(sqlio_prepare_v2(ro.db(), sql, -1, &s, nullptr), SQLIO_OK) << sql;
+    EXPECT_EQ(sqlio_step(s), SQLIO_READONLY) << sql;
+    sqlio_finalize(s);
   }
 }
 
@@ -885,24 +885,24 @@ TEST(CApiTest, ReadOnlyDdlFailsAtStepNotAtPrepare) {
 TEST(CApiTest, ADirectoryCannotBeOpened) {
   TempDir dir;
   Connection c(dir.path().string());
-  EXPECT_EQ(c.open_rc(), SQLITE_MT_CANTOPEN);
-  EXPECT_CODES(c, SQLITE_MT_CANTOPEN, SQLITE_MT_CANTOPEN);
+  EXPECT_EQ(c.open_rc(), SQLIO_CANTOPEN);
+  EXPECT_CODES(c, SQLIO_CANTOPEN, SQLIO_CANTOPEN);
 }
 
 TEST(CApiTest, VersionsAndExtendedCodesAtOpen) {
-  EXPECT_STREQ(sqlite_mt_libversion(), version_string());
+  EXPECT_STREQ(sqlio_libversion(), version_string());
   const Version v = version();
-  EXPECT_EQ(sqlite_mt_libversion_number(), v.major * 1000000 + v.minor * 1000 + v.patch);
-  EXPECT_EQ(std::string(sqlite_mt_sourceid()).rfind("sqlite-mt " + std::string(version_string()), 0), 0u);
-  Connection c(":memory:", kRwc | SQLITE_MT_OPEN_EXRESCODE);
-  ASSERT_EQ(c.exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)"), SQLITE_MT_OK);
-  EXPECT_EQ(c.exec("INSERT INTO t VALUES (1)"), SQLITE_MT_CONSTRAINT_PRIMARYKEY);
-  EXPECT_EQ(c.errcode(), SQLITE_MT_CONSTRAINT_PRIMARYKEY);
-  EXPECT_NE(sqlite_mt_open_v2(":memory:", nullptr, kRwc, nullptr), SQLITE_MT_OK);
-  sqlite_mt_db* db = nullptr;
-  EXPECT_EQ(sqlite_mt_open_v2(":memory:", &db, kRwc, "unix"), SQLITE_MT_ERROR);
-  EXPECT_STREQ(sqlite_mt_errmsg(db), "no such vfs");
-  EXPECT_EQ(sqlite_mt_close(db), SQLITE_MT_OK);
+  EXPECT_EQ(sqlio_libversion_number(), v.major * 1000000 + v.minor * 1000 + v.patch);
+  EXPECT_EQ(std::string(sqlio_sourceid()).rfind("sqlio " + std::string(version_string()), 0), 0u);
+  Connection c(":memory:", kRwc | SQLIO_OPEN_EXRESCODE);
+  ASSERT_EQ(c.exec("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)"), SQLIO_OK);
+  EXPECT_EQ(c.exec("INSERT INTO t VALUES (1)"), SQLIO_CONSTRAINT_PRIMARYKEY);
+  EXPECT_EQ(c.errcode(), SQLIO_CONSTRAINT_PRIMARYKEY);
+  EXPECT_NE(sqlio_open_v2(":memory:", nullptr, kRwc, nullptr), SQLIO_OK);
+  sqlio_db* db = nullptr;
+  EXPECT_EQ(sqlio_open_v2(":memory:", &db, kRwc, "unix"), SQLIO_ERROR);
+  EXPECT_STREQ(sqlio_errmsg(db), "no such vfs");
+  EXPECT_EQ(sqlio_close(db), SQLIO_OK);
 }
 
 // --- Threads ----------------------------------------------------------------------------
@@ -916,7 +916,7 @@ TEST(CApiThreadTest, TwoConnectionsInTwoThreads) {
   const std::string path = dir.file("a.db");
   {
     Connection setup(path);
-    ASSERT_EQ(setup.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, n); INSERT INTO t VALUES (1, 0)"), SQLITE_MT_OK);
+    ASSERT_EQ(setup.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, n); INSERT INTO t VALUES (1, 0)"), SQLIO_OK);
   }
   constexpr int kIncrements = 50;
   std::atomic<int> failures{0};
@@ -925,12 +925,12 @@ TEST(CApiThreadTest, TwoConnectionsInTwoThreads) {
     threads.emplace_back([&] {
       Connection c(path);
       for (int k = 0; k < kIncrements; ++k) {
-        int rc = SQLITE_MT_BUSY;
-        for (int attempt = 0; attempt < 1000 && rc == SQLITE_MT_BUSY; ++attempt) {
+        int rc = SQLIO_BUSY;
+        for (int attempt = 0; attempt < 1000 && rc == SQLIO_BUSY; ++attempt) {
           rc = c.exec("UPDATE t SET n = n + 1 WHERE id = 1");
-          if (rc == SQLITE_MT_BUSY && c.extended() != SQLITE_MT_BUSY_SNAPSHOT) failures.fetch_add(1);
+          if (rc == SQLIO_BUSY && c.extended() != SQLIO_BUSY_SNAPSHOT) failures.fetch_add(1);
         }
-        if (rc != SQLITE_MT_OK || sqlite_mt_changes64(c.db()) != 1) failures.fetch_add(1);
+        if (rc != SQLIO_OK || sqlio_changes64(c.db()) != 1) failures.fetch_add(1);
       }
     });
   }
@@ -948,7 +948,7 @@ TEST(CApiThreadTest, ASecondThreadOnAConnectionIsMisuse) {
   const std::string path = dir.file("a.db");
   Connection holder(path);
   Connection shared(path);
-  ASSERT_EQ(holder.exec("BEGIN IMMEDIATE"), SQLITE_MT_OK);
+  ASSERT_EQ(holder.exec("BEGIN IMMEDIATE"), SQLIO_OK);
   std::mutex mutex;
   std::condition_variable changed;
   bool queued = false;
@@ -971,18 +971,18 @@ TEST(CApiThreadTest, ASecondThreadOnAConnectionIsMisuse) {
     std::unique_lock<std::mutex> lock(mutex);
     ASSERT_TRUE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return queued; }));
   }
-  sqlite_mt_stmt* s = nullptr;
-  EXPECT_EQ(sqlite_mt_prepare_v2(shared.db(), "SELECT 1", -1, &s, nullptr), SQLITE_MT_MISUSE);
-  EXPECT_EQ(sqlite_mt_busy_timeout(shared.db(), 10), SQLITE_MT_MISUSE);
-  EXPECT_EQ(sqlite_mt_txn_state(shared.db(), nullptr), -1);
-  EXPECT_EQ(sqlite_mt_close(shared.db()), SQLITE_MT_MISUSE);
-  sqlite_mt_interrupt(shared.db());  // any thread may
-  ASSERT_EQ(holder.exec("COMMIT"), SQLITE_MT_OK);
+  sqlio_stmt* s = nullptr;
+  EXPECT_EQ(sqlio_prepare_v2(shared.db(), "SELECT 1", -1, &s, nullptr), SQLIO_MISUSE);
+  EXPECT_EQ(sqlio_busy_timeout(shared.db(), 10), SQLIO_MISUSE);
+  EXPECT_EQ(sqlio_txn_state(shared.db(), nullptr), -1);
+  EXPECT_EQ(sqlio_close(shared.db()), SQLIO_MISUSE);
+  sqlio_interrupt(shared.db());  // any thread may
+  ASSERT_EQ(holder.exec("COMMIT"), SQLIO_OK);
   waiter.join();
-  EXPECT_EQ(sqlite_mt_column_count(nullptr), 0);
-  EXPECT_TRUE(waiter_rc == SQLITE_MT_OK || waiter_rc == SQLITE_MT_INTERRUPT) << waiter_rc;
-  EXPECT_EQ(shared.exec(sqlite_mt_get_autocommit(shared.db()) ? "SELECT 1" : "COMMIT"), SQLITE_MT_OK);
+  EXPECT_EQ(sqlio_column_count(nullptr), 0);
+  EXPECT_TRUE(waiter_rc == SQLIO_OK || waiter_rc == SQLIO_INTERRUPT) << waiter_rc;
+  EXPECT_EQ(shared.exec(sqlio_get_autocommit(shared.db()) ? "SELECT 1" : "COMMIT"), SQLIO_OK);
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

@@ -2,7 +2,7 @@
 
 #include <array>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr std::uint32_t kReflectedPolynomial = 0x82F63B78u;
@@ -36,4 +36,4 @@ std::uint32_t crc32c(const std::uint8_t* data, std::size_t size) noexcept {
   return crc32c_extend(0, data, size);
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

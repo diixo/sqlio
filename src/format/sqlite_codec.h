@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_FORMAT_SQLITE_CODEC_H
-#define SQLITE_MT_FORMAT_SQLITE_CODEC_H
+#ifndef SQLIO_FORMAT_SQLITE_CODEC_H
+#define SQLIO_FORMAT_SQLITE_CODEC_H
 
 // Encodings of SQLite format 3 (roadmap M3-4; docs/file_format/spec.md
 // sections 2-4): big-endian integers, SQLite varints, serial types and
@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 
 // --- Big-endian integers ---------------------------------------------------------
@@ -108,6 +108,6 @@ Status decode_record_into(const std::uint8_t* data, std::size_t size, std::vecto
 std::string utf16_to_utf8(std::string_view utf16, bool big_endian);
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_FORMAT_SQLITE_CODEC_H
+#endif  // SQLIO_FORMAT_SQLITE_CODEC_H

@@ -1,11 +1,11 @@
 # Checks a shared library's exported symbols (ADR-0010): exactly the
-# functions declared SQLITE_MT_API in HEADER, nothing else. Run with
+# functions declared SQLIO_API in HEADER, nothing else. Run with
 # cmake -DLIBRARY=... -DHEADER=... (-DNM=... | -DDUMPBIN=...) -P.
 
-file(STRINGS "${HEADER}" declarations REGEX "^SQLITE_MT_API ")
+file(STRINGS "${HEADER}" declarations REGEX "^SQLIO_API ")
 set(expected "")
 foreach(line IN LISTS declarations)
-  if(line MATCHES "(sqlite_mt_[a-z0-9_]+)\\(")
+  if(line MATCHES "(sqlio_[a-z0-9_]+)\\(")
     list(APPEND expected "${CMAKE_MATCH_1}")
   endif()
 endforeach()
@@ -51,7 +51,7 @@ endif()
 list(SORT exported)
 
 if(NOT expected)
-  message(FATAL_ERROR "no SQLITE_MT_API declarations found in ${HEADER}")
+  message(FATAL_ERROR "no SQLIO_API declarations found in ${HEADER}")
 endif()
 if(NOT exported STREQUAL expected)
   set(extra ${exported})

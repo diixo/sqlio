@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace std::chrono_literals;
@@ -746,4 +746,4 @@ TEST(GarbageCollectionTest, ReadersKeepTheirSnapshotsWhileWritersChurnAndGcRuns)
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

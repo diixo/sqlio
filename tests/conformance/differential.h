@@ -1,8 +1,8 @@
-#ifndef SQLITE_MT_TESTS_CONFORMANCE_DIFFERENTIAL_H
-#define SQLITE_MT_TESTS_CONFORMANCE_DIFFERENTIAL_H
+#ifndef SQLIO_TESTS_CONFORMANCE_DIFFERENTIAL_H
+#define SQLIO_TESTS_CONFORMANCE_DIFFERENTIAL_H
 
 // The differential harness (ADR-0009, layer 1): one database image read by
-// sqlite-mt and by the pinned SQLite, and the two readings compared.
+// sqlio and by the pinned SQLite, and the two readings compared.
 //
 // What is compared, per image:
 // - whether each engine opens it, and SQLite's PRAGMA integrity_check;
@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 
 struct TableReading {
@@ -40,14 +40,14 @@ struct TableReading {
 
 struct Reading {
   std::string open_error;      // empty: opened
-  std::string integrity;       // SQLite: integrity_check's first line ("ok"); sqlite-mt: empty
-  std::string read_only;       // sqlite-mt: why it would not write the file (empty: writable)
+  std::string integrity;       // SQLite: integrity_check's first line ("ok"); sqlio: empty
+  std::string read_only;       // sqlio: why it would not write the file (empty: writable)
   bool utf8 = true;
   std::map<std::string, TableReading> tables;  // rowid tables, by name
 };
 
 Reading read_with_sqlite(const std::vector<std::uint8_t>& image);
-Reading read_with_sqlite_mt(const std::vector<std::uint8_t>& image);
+Reading read_with_sqlio(const std::vector<std::uint8_t>& image);
 
 // The outcome of comparing the two readings of one image. `category` is one
 // of the names below; `detail` says what differed.
@@ -79,6 +79,6 @@ Comparison compare(const Reading& sqlite, const Reading& ours);
 bool is_failure(const std::string& category);
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_TESTS_CONFORMANCE_DIFFERENTIAL_H
+#endif  // SQLIO_TESTS_CONFORMANCE_DIFFERENTIAL_H

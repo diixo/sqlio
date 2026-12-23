@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace catalog {
 namespace {
 
@@ -191,4 +191,4 @@ Result<std::unique_ptr<Catalog>> Catalog::load(const std::vector<SchemaEntry>& s
 }
 
 }  // namespace catalog
-}  // namespace sqlite_mt
+}  // namespace sqlio

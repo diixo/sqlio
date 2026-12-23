@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_FORMAT_WAL_FORMAT_H
-#define SQLITE_MT_FORMAT_WAL_FORMAT_H
+#ifndef SQLIO_FORMAT_WAL_FORMAT_H
+#define SQLIO_FORMAT_WAL_FORMAT_H
 
 // SQLite's WAL file format (roadmap M3-9; docs/file_format/spec.md §10.1):
 // the 32-byte WAL header, 24-byte frame headers and SQLite's cumulative
@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sqlite_format {
 
 inline constexpr std::size_t kWalHeaderSize = 32;
@@ -33,7 +33,7 @@ struct WalChecksum {
 WalChecksum wal_checksum(bool big_endian, const std::uint8_t* data, std::size_t size,
                          WalChecksum in = WalChecksum()) noexcept;
 
-// Whether this machine is big-endian. sqlite-mt writes the magic whose low
+// Whether this machine is big-endian. sqlio writes the magic whose low
 // bit matches it, as SQLite does, so checksums use the native byte order.
 bool host_is_big_endian() noexcept;
 
@@ -64,6 +64,6 @@ std::array<std::uint8_t, kWalFrameHeaderSize> encode_frame_header(
     const std::uint8_t* page, std::size_t page_size, WalChecksum previous, WalChecksum* next) noexcept;
 
 }  // namespace sqlite_format
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_FORMAT_WAL_FORMAT_H
+#endif  // SQLIO_FORMAT_WAL_FORMAT_H

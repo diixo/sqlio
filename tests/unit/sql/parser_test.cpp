@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -731,4 +731,4 @@ TEST(SqlParserTest, ColumnKeysKeepTheirOrder) {
 
 }  // namespace
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

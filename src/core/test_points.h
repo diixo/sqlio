@@ -1,15 +1,15 @@
-#ifndef SQLITE_MT_CORE_TEST_POINTS_H
-#define SQLITE_MT_CORE_TEST_POINTS_H
+#ifndef SQLIO_CORE_TEST_POINTS_H
+#define SQLIO_CORE_TEST_POINTS_H
 
-#include "sqlite_mt/config.h"
+#include "sqlio/config.h"
 
 #include <functional>
 #include <string>
 
-// Test sync points (roadmap M2-2). SQLITE_MT_TEST_POINT("name") marks a
+// Test sync points (roadmap M2-2). SQLIO_TEST_POINT("name") marks a
 // place inside the engine where a test can run code, for example to park a
 // thread between two internal operations and release it from another
-// thread. Builds with tests define SQLITE_MT_TEST_POINTS=1; in other
+// thread. Builds with tests define SQLIO_TEST_POINTS=1; in other
 // builds the macro compiles to nothing.
 //
 // Names follow "module.class.function.where", e.g.
@@ -17,7 +17,7 @@
 // placed while a latch or mutex is held unless the handler is known not to
 // need it; handlers run on the thread that reaches the point.
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace test_points {
 
 using Handler = std::function<void()>;
@@ -44,14 +44,14 @@ class ScopedHandler {
 };
 
 }  // namespace test_points
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#if defined(SQLITE_MT_TEST_POINTS) && SQLITE_MT_TEST_POINTS
-#define SQLITE_MT_TEST_POINT(name) ::sqlite_mt::test_points::hit(name)
+#if defined(SQLIO_TEST_POINTS) && SQLIO_TEST_POINTS
+#define SQLIO_TEST_POINT(name) ::sqlio::test_points::hit(name)
 #else
-#define SQLITE_MT_TEST_POINT(name) \
+#define SQLIO_TEST_POINT(name) \
   do {                               \
   } while (false)
 #endif
 
-#endif  // SQLITE_MT_CORE_TEST_POINTS_H
+#endif  // SQLIO_CORE_TEST_POINTS_H

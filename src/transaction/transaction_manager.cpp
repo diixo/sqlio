@@ -13,7 +13,7 @@
 #include <thread>
 #include <utility>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 constexpr Status kConflict(StatusCode::kConflict,
@@ -138,7 +138,7 @@ Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
   frozen.clear();
   frozen.reserve(cursors_.size());
   for (Cursor* cursor : cursors_) {
-    SQLITE_MT_TEST_POINT("transaction.transaction.extend_open_cursors");
+    SQLIO_TEST_POINT("transaction.transaction.extend_open_cursors");
     // Read the unread range at the snapshot; scan() records each batch.
     KeyRange range = cursor->remaining_;
     bool expired = false;
@@ -183,7 +183,7 @@ Status Transaction::too_old() const {
 }
 
 void Transaction::check_active() const {
-  SQLITE_MT_CHECK(state_ == State::kActive, "transaction is not active");
+  SQLIO_CHECK(state_ == State::kActive, "transaction is not active");
 }
 
 bool Transaction::has_writes() const {
@@ -211,14 +211,14 @@ Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
 const StagedWrites* Transaction::own_writes(const VersionedTable* table) const {
   const auto it = writes_.find(const_cast<VersionedTable*>(table));
   if (it == writes_.end()) return nullptr;
-  SQLITE_MT_CHECK(it->first == table, "two tables with the same id in one transaction");
+  SQLIO_CHECK(it->first == table, "two tables with the same id in one transaction");
   return &it->second;
 }
 
 void Transaction::use_table(const VersionedTable& table) {
   kept_tables_.reserve(kept_tables_.size() + 1);  // may throw: no change
   const auto inserted = tables_.emplace(table.id(), &table);  // may throw: no change
-  SQLITE_MT_CHECK(inserted.first->second == &table, "two tables with the same id in one transaction");
+  SQLIO_CHECK(inserted.first->second == &table, "two tables with the same id in one transaction");
   if (inserted.second) {
     std::shared_ptr<const VersionedTable> owner = table.weak_from_this().lock();
     if (owner) kept_tables_.push_back(std::move(owner));  // within the reserved capacity
@@ -234,7 +234,7 @@ void Transaction::discard_writes(VersionedTable& table) { writes_.erase(&table);
 
 void Transaction::begin_statement() {
   check_active();
-  SQLITE_MT_CHECK(!in_statement_, "statements do not nest");
+  SQLIO_CHECK(!in_statement_, "statements do not nest");
   undo_.clear();
   in_statement_ = true;
 }
@@ -278,7 +278,7 @@ void Transaction::remember(VersionedTable& table, const std::string& key) {
 }
 
 void Transaction::rollback_statement() {
-  SQLITE_MT_CHECK(in_statement_, "no statement to roll back");
+  SQLIO_CHECK(in_statement_, "no statement to roll back");
   statement_inserted_rowids_.clear();
   try {
     undo_statement();
@@ -319,14 +319,14 @@ void Transaction::undo_statement() {
 StagedWrites& Transaction::writes_for(VersionedTable& table) {
   auto it = writes_.find(&table);
   if (it == writes_.end()) it = writes_.emplace(&table, StagedWrites()).first;
-  SQLITE_MT_CHECK(it->first == &table, "two tables with the same id in one transaction");
+  SQLIO_CHECK(it->first == &table, "two tables with the same id in one transaction");
   return it->second;
 }
 
 std::set<std::string, std::less<>>& Transaction::inserts_for(VersionedTable& table) {
   auto it = inserts_.find(&table);
   if (it == inserts_.end()) it = inserts_.emplace(&table, std::set<std::string, std::less<>>()).first;
-  SQLITE_MT_CHECK(it->first == &table, "two tables with the same id in one transaction");
+  SQLIO_CHECK(it->first == &table, "two tables with the same id in one transaction");
   return it->second;
 }
 
@@ -374,7 +374,7 @@ void Transaction::put(VersionedTable& table, std::string key, std::string value)
   remember(table, key);
   writes_for(table).put(std::move(key), std::move(value));
   // No lock is held here: concurrent writers may all stand at this point.
-  SQLITE_MT_TEST_POINT("transaction.transaction.put.staged");
+  SQLIO_TEST_POINT("transaction.transaction.put.staged");
 }
 
 void Transaction::erase(VersionedTable& table, std::string key) {
@@ -527,7 +527,7 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) noex
 
 void TransactionManager::rollback(Transaction& txn) {
   if (txn.state_ == Transaction::State::kAborted) return;  // e.g. after a failed commit
-  SQLITE_MT_CHECK(txn.state_ == Transaction::State::kActive, "rollback after commit");
+  SQLIO_CHECK(txn.state_ == Transaction::State::kActive, "rollback after commit");
   finish(txn, Transaction::State::kAborted);
   metrics_.add(Counter::kRollbacks);
   if (txn.exclusive_) release_token(txn);
@@ -556,7 +556,7 @@ Result<std::unique_ptr<Transaction>> TransactionManager::begin_exclusive(std::ch
     std::unique_lock<std::mutex> lock(commit_mutex_);
     const std::uint64_t ticket = next_ticket_++;
     exclusive_queue_.push_back(ticket);
-    SQLITE_MT_TEST_POINT("transaction.transaction_manager.begin_exclusive.queued");  // under the mutex
+    SQLIO_TEST_POINT("transaction.transaction_manager.begin_exclusive.queued");  // under the mutex
     const bool turn = wait_until(token_changed_, lock, deadline,
                                  [&] { return !token_taken_ && exclusive_queue_.front() == ticket; });
     if (!turn) {
@@ -632,7 +632,7 @@ Status TransactionManager::commit_impl(Transaction& txn) {
     txn.serialized_at_ = txn.snapshot();
     finish(txn, Transaction::State::kCommitted);  // serialized at its snapshot
     metrics_.add(Counter::kReadOnlyCommits);
-    SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");
+    SQLIO_TEST_POINT("transaction.transaction_manager.commit.finished");
     return Status::Ok();
   }
 
@@ -730,7 +730,7 @@ Status TransactionManager::commit_impl(Transaction& txn) {
     case StatusCode::kNoMemory: metrics_.add(Counter::kCommitsOutOfMemory); break;
     default: metrics_.add(Counter::kCommitsFailed); break;
   }
-  SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.finished");  // published if ok
+  SQLIO_TEST_POINT("transaction.transaction_manager.commit.finished");  // published if ok
   return outcome;
 }
 
@@ -858,7 +858,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
       table_writes.first->inserted_up_to(txn.largest_inserted_rowid(table_writes.first));
       const Status prepared = table_writes.first->prepare_install(table_writes.second, &held.back());
       if (!prepared.ok()) {
-        SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.prepare_failed");
+        SQLIO_TEST_POINT("transaction.transaction_manager.commit.prepare_failed");
         abandon_all();
         return prepared;
       }
@@ -870,7 +870,7 @@ Status TransactionManager::validate_and_install(Transaction& txn, Timestamp snap
   held.clear();  // prepared: the pending changes stay, readers may go on
 
   // Inside the commit mutex: a handler must not begin a commit itself.
-  SQLITE_MT_TEST_POINT("transaction.transaction_manager.commit.validated");
+  SQLIO_TEST_POINT("transaction.transaction_manager.commit.validated");
 
   install_and_publish(txn);
   if (log_ != nullptr) {
@@ -901,7 +901,7 @@ Status TransactionManager::make_durable_and_publish(Transaction& txn) {
     // take back.
     return txn.wait_durable(txn.serialized_at_);
   }
-  SQLITE_MT_TEST_POINT("transaction.transaction_manager.make_durable.before_sync");
+  SQLIO_TEST_POINT("transaction.transaction_manager.make_durable.before_sync");
   Status synced = Status::Ok();
   try {
     synced = log_->sync();
@@ -961,7 +961,7 @@ void TransactionManager::close_log() {
 // concurrent changes to them are caught by step 3.
 Result<bool> TransactionManager::scan_still_current(const Transaction& txn,
                                                     const Transaction::ScanEntry& scan) {
-  SQLITE_MT_TEST_POINT("transaction.transaction_manager.scan_still_current");
+  SQLIO_TEST_POINT("transaction.transaction_manager.scan_still_current");
   const StagedWrites* own = txn.own_writes(scan.table);
   auto not_own = [own](const std::string& key) { return own == nullptr || own->find(key) == nullptr; };
 
@@ -1053,7 +1053,7 @@ void TransactionManager::collect_pass(const std::vector<VersionedTable*>& tables
   // and every snapshot taken later is at visible_ts >= horizon (INV-05).
   const Timestamp horizon = snapshots_.horizon();
   stats.horizon = horizon;
-  SQLITE_MT_TEST_POINT("transaction.transaction_manager.collect_garbage.horizon");
+  SQLIO_TEST_POINT("transaction.transaction_manager.collect_garbage.horizon");
   stats.old_version_bytes = 0;
   for (VersionedTable* table : tables) {
     std::optional<std::string> resume;
@@ -1070,7 +1070,7 @@ void TransactionManager::collect_pass(const std::vector<VersionedTable*>& tables
       if (!batch.more) break;
       resume = std::move(batch.resume_key);
       std::this_thread::yield();  // let waiting commits take the mutex
-      SQLITE_MT_TEST_POINT("transaction.transaction_manager.collect_garbage.between_batches");
+      SQLIO_TEST_POINT("transaction.transaction_manager.collect_garbage.between_batches");
     }
     stats.old_version_bytes += table->old_version_bytes();
   }
@@ -1134,4 +1134,4 @@ Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
   return batch;
 }
 
-}  // namespace sqlite_mt
+}  // namespace sqlio

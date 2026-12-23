@@ -1,6 +1,6 @@
 #include "conformance/sql_generator.h"
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace conformance {
 namespace {
 
@@ -177,7 +177,7 @@ std::string SqlGenerator::expression(const Table* t, int depth) {
     case 10: {
       // Under COLLATE a column, a literal or a function of a column, never
       // a constant holding a function: SQLite computes such a constant at
-      // the statement's start in some places (spec §9), which sqlite-mt
+      // the statement's start in some places (spec §9), which sqlio
       // does not model.
       std::string s = "(";
       if (t != nullptr && chance(40)) {
@@ -402,4 +402,4 @@ std::string SqlGenerator::statement() {
 }
 
 }  // namespace conformance
-}  // namespace sqlite_mt
+}  // namespace sqlio

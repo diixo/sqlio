@@ -1,7 +1,7 @@
 // FR-SQL-04 (docs/sql/spec.md §1, §2): every construct outside the M4
 // subset fails with UNSUPPORTED, never runs as something else. Each
 // statement below is one the pinned SQLite prepares (so it is real SQL);
-// sqlite-mt must refuse it with kUnsupported, at prepare or when it runs.
+// sqlio must refuse it with kUnsupported, at prepare or when it runs.
 
 #include "api/session.h"
 #include "transaction/database.h"
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace api {
 namespace {
 
@@ -114,7 +114,7 @@ TEST(SubsetTest, EverythingOutsideTheSubsetIsUnsupported) {
   sqlite3_close(oracle);
 
   // Threat model T9: no extension loading (the oracle is built without it,
-  // so it is checked on sqlite-mt alone).
+  // so it is checked on sqlio alone).
   Result<std::unique_ptr<Statement>> load = session.prepare("SELECT load_extension('x')");
   Status loaded = load.ok() ? load.value()->step().status() : load.status();
   EXPECT_EQ(loaded.code(), StatusCode::kUnsupported) << loaded.to_string();
@@ -122,4 +122,4 @@ TEST(SubsetTest, EverythingOutsideTheSubsetIsUnsupported) {
 
 }  // namespace
 }  // namespace api
-}  // namespace sqlite_mt
+}  // namespace sqlio

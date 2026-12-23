@@ -1,13 +1,13 @@
-// sqlite_mt_bench (roadmap M4.5-1): the same workloads through sqlite-mt's C
-// ABI and SQLite 3.55.0's C API, with the same durability (sqlite-mt makes
+// sqlio_bench (roadmap M4.5-1): the same workloads through sqlio's C
+// ABI and SQLite 3.55.0's C API, with the same durability (sqlio makes
 // every commit durable; SQLite runs with journal_mode=WAL and
 // synchronous=FULL), the same page size (4096), page caches of the same
-// size (8 MiB: sqlite-mt's pager, SQLite's cache_size=-8192) and the same
+// size (8 MiB: sqlio's pager, SQLite's cache_size=-8192) and the same
 // data. SQLite runs without its memory statistics (SQLITE_CONFIG_MEMSTATUS
 // off: a global mutex on every allocation otherwise).
 //
 // Only the work is timed: connections are opened and statements prepared
-// before the clock starts, and closed (sqlite-mt checkpoints then) after it
+// before the clock starts, and closed (sqlio checkpoints then) after it
 // stops; threads of a concurrent workload start together on a barrier.
 // Each workload runs on a fresh database, once to warm up, then
 // `--repetitions` times with the two engines in alternating order. Results
@@ -16,14 +16,14 @@
 // cannot also be a wrong one.
 //
 // Concurrent writers use each engine's way: SQLite's BEGIN IMMEDIATE (one
-// writer at a time, the others wait in busy_timeout), sqlite-mt's plain
+// writer at a time, the others wait in busy_timeout), sqlio's plain
 // BEGIN with a retry after a conflict (SQLITE_BUSY_SNAPSHOT); retries are
 // reported.
 //
-// Usage: sqlite_mt_bench [--scale S] [--repetitions N] [--only NAME]
+// Usage: sqlio_bench [--scale S] [--repetitions N] [--only NAME]
 //                        [--json FILE] [--dir DIR]
 
-#include "sqlite_mt/sqlite_mt.h"
+#include "sqlio/sqlio.h"
 
 #include <sqlite3.h>
 
@@ -76,40 +76,40 @@ struct Theirs {
   static int busy_timeout(Db* db, int ms) { return sqlite3_busy_timeout(db, ms); }
   static const char* errmsg(Db* db) { return sqlite3_errmsg(db); }
   // WAL (kept in the file), and per connection full durability and a page
-  // cache of 8 MiB, as sqlite-mt's.
+  // cache of 8 MiB, as sqlio's.
   static const char* setup_sql() { return "PRAGMA page_size=4096; PRAGMA journal_mode=WAL"; }
   static const char* connection_sql() { return "PRAGMA synchronous=FULL; PRAGMA cache_size=-8192"; }
   static const char* write_begin() { return "BEGIN IMMEDIATE"; }
 };
 
 struct Ours {
-  using Db = sqlite_mt_db;
-  using Stmt = sqlite_mt_stmt;
-  static constexpr const char* kName = "sqlite-mt";
+  using Db = sqlio_db;
+  using Stmt = sqlio_stmt;
+  static constexpr const char* kName = "sqlio";
   static int open(const char* path, Db** db) {
-    return sqlite_mt_open_v2(path, db, SQLITE_MT_OPEN_READWRITE | SQLITE_MT_OPEN_CREATE, nullptr);
+    return sqlio_open_v2(path, db, SQLIO_OPEN_READWRITE | SQLIO_OPEN_CREATE, nullptr);
   }
-  static int close(Db* db) { return sqlite_mt_close_v2(db); }
+  static int close(Db* db) { return sqlio_close_v2(db); }
   static int prepare(Db* db, const char* sql, Stmt** st, const char** tail) {
-    return sqlite_mt_prepare_v2(db, sql, -1, st, tail);
+    return sqlio_prepare_v2(db, sql, -1, st, tail);
   }
-  static int step(Stmt* st) { return sqlite_mt_step(st); }
-  static int reset(Stmt* st) { return sqlite_mt_reset(st); }
-  static int finalize(Stmt* st) { return sqlite_mt_finalize(st); }
-  static int bind_int64(Stmt* st, int i, std::int64_t v) { return sqlite_mt_bind_int64(st, i, v); }
+  static int step(Stmt* st) { return sqlio_step(st); }
+  static int reset(Stmt* st) { return sqlio_reset(st); }
+  static int finalize(Stmt* st) { return sqlio_finalize(st); }
+  static int bind_int64(Stmt* st, int i, std::int64_t v) { return sqlio_bind_int64(st, i, v); }
   static int bind_text(Stmt* st, int i, const std::string& v) {
-    return sqlite_mt_bind_text(st, i, v.data(), static_cast<int>(v.size()), SQLITE_MT_TRANSIENT);
+    return sqlio_bind_text(st, i, v.data(), static_cast<int>(v.size()), SQLIO_TRANSIENT);
   }
-  static std::int64_t column_int64(Stmt* st, int c) { return sqlite_mt_column_int64(st, c); }
+  static std::int64_t column_int64(Stmt* st, int c) { return sqlio_column_int64(st, c); }
   static std::string column_text(Stmt* st, int c) {
-    const auto* t = reinterpret_cast<const char*>(sqlite_mt_column_text(st, c));
-    return t == nullptr ? std::string() : std::string(t, static_cast<std::size_t>(sqlite_mt_column_bytes(st, c)));
+    const auto* t = reinterpret_cast<const char*>(sqlio_column_text(st, c));
+    return t == nullptr ? std::string() : std::string(t, static_cast<std::size_t>(sqlio_column_bytes(st, c)));
   }
-  static std::int64_t changes(Db* db) { return sqlite_mt_changes64(db); }
-  static int busy_timeout(Db* db, int ms) { return sqlite_mt_busy_timeout(db, ms); }
-  static const char* errmsg(Db* db) { return sqlite_mt_errmsg(db); }
+  static std::int64_t changes(Db* db) { return sqlio_changes64(db); }
+  static int busy_timeout(Db* db, int ms) { return sqlio_busy_timeout(db, ms); }
+  static const char* errmsg(Db* db) { return sqlio_errmsg(db); }
   // A WAL in SQLite's format, every commit durable, 4096-byte pages and an
-  // 8 MiB page cache (storage/pager.h) are sqlite-mt's defaults.
+  // 8 MiB page cache (storage/pager.h) are sqlio's defaults.
   static const char* setup_sql() { return ""; }
   static const char* connection_sql() { return ""; }
   static const char* write_begin() { return "BEGIN"; }
@@ -121,7 +121,7 @@ constexpr int kRow = 100;
 constexpr int kDone = 101;
 
 [[noreturn]] void die(const std::string& what) {
-  std::fprintf(stderr, "sqlite_mt_bench: %s\n", what.c_str());
+  std::fprintf(stderr, "sqlio_bench: %s\n", what.c_str());
   std::exit(2);
 }
 
@@ -803,7 +803,7 @@ int main(int argc, char** argv) {
   double scale = 1.0;
   int repetitions = 5;
   std::string only, json_path;
-  std::filesystem::path dir = std::filesystem::temp_directory_path() / "sqlite_mt_bench";
+  std::filesystem::path dir = std::filesystem::temp_directory_path() / "sqlio_bench";
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     const auto value = [&]() -> std::string {
@@ -827,12 +827,12 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(dir);
   const Sizes s = sizes_for(scale);
   const std::string build = build_description();
-  std::printf("sqlite_mt_bench: sqlite-mt %s against SQLite %s; %s; scale %g (%d rows), %d repetitions in "
+  std::printf("sqlio_bench: sqlio %s against SQLite %s; %s; scale %g (%d rows), %d repetitions in "
               "alternating order (median rate, max time); 4096-byte pages, 8 MiB page caches, every commit durable "
               "(SQLite: WAL, synchronous=FULL, no memory statistics)\n\n",
-              sqlite_mt_libversion(), sqlite3_libversion(), build.c_str(), scale, s.rows, repetitions);
-  std::printf("| Workload | sqlite-mt | SQLite | sqlite-mt / SQLite | notes |\n|---|---|---|---|---|\n");
-  std::string json = "{\"sqlite_mt\":\"" + std::string(sqlite_mt_libversion()) + "\",\"sqlite\":\"" + sqlite3_libversion() +
+              sqlio_libversion(), sqlite3_libversion(), build.c_str(), scale, s.rows, repetitions);
+  std::printf("| Workload | sqlio | SQLite | sqlio / SQLite | notes |\n|---|---|---|---|---|\n");
+  std::string json = "{\"sqlio\":\"" + std::string(sqlio_libversion()) + "\",\"sqlite\":\"" + sqlite3_libversion() +
                      "\",\"build\":\"" + build + "\",\"scale\":" + number(scale) + ",\"rows\":" + std::to_string(s.rows) +
                      ",\"repetitions\":" + std::to_string(repetitions) + ",\"workloads\":[";
   bool first = true;
@@ -861,9 +861,9 @@ int main(int argc, char** argv) {
     if (!same) ++mismatches;
     std::string notes;
     if (w.name.find("writers") != std::string::npos) {
-      notes = "retries: sqlite-mt " + std::to_string(ours.median_retries()) + ", SQLite " + std::to_string(theirs.median_retries());
+      notes = "retries: sqlio " + std::to_string(ours.median_retries()) + ", SQLite " + std::to_string(theirs.median_retries());
     } else if (timed) {
-      notes = "writer commits/s: sqlite-mt " + std::to_string(static_cast<std::int64_t>(ours.median_side_rate())) +
+      notes = "writer commits/s: sqlio " + std::to_string(static_cast<std::int64_t>(ours.median_side_rate())) +
               ", SQLite " + std::to_string(static_cast<std::int64_t>(theirs.median_side_rate()));
     }
     if (!same) notes += " RESULTS DIFFER";
@@ -872,7 +872,7 @@ int main(int argc, char** argv) {
                 ours.median_rate() / theirs.median_rate(), notes.c_str());
     std::fflush(stdout);
     json += std::string(first ? "" : ",") + "{\"name\":\"" + w.name + "\",\"unit\":\"" + w.unit + "\"";
-    for (const auto& [engine, m] : {std::make_pair("sqlite_mt", &ours), std::make_pair("sqlite", &theirs)}) {
+    for (const auto& [engine, m] : {std::make_pair("sqlio", &ours), std::make_pair("sqlite", &theirs)}) {
       json += std::string(",\"") + engine + "\":{\"median_ops_per_second\":" + number(m->median_rate()) +
               ",\"median_seconds\":" + number(m->median_seconds()) + ",\"max_seconds\":" + number(m->max_seconds()) +
               ",\"median_retries\":" + std::to_string(m->median_retries()) +
@@ -892,7 +892,7 @@ int main(int argc, char** argv) {
     out << json;
   }
   if (mismatches != 0) {
-    std::fprintf(stderr, "sqlite_mt_bench: %d workload(s) gave different results on the two engines\n", mismatches);
+    std::fprintf(stderr, "sqlio_bench: %d workload(s) gave different results on the two engines\n", mismatches);
     return 1;
   }
   return 0;

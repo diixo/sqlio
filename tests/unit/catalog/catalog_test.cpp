@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace catalog {
 namespace {
 
@@ -289,4 +289,4 @@ TEST(CatalogDatabaseTest, ATableCreatedOutsideTransactionsIsInTheCatalog) {
 
 }  // namespace
 }  // namespace catalog
-}  // namespace sqlite_mt
+}  // namespace sqlio

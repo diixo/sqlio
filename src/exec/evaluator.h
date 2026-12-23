@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_EXEC_EVALUATOR_H
-#define SQLITE_MT_EXEC_EVALUATOR_H
+#ifndef SQLIO_EXEC_EVALUATOR_H
+#define SQLIO_EXEC_EVALUATOR_H
 
 // Evaluation of bound expressions (roadmap M4-7; docs/sql/spec.md §3, §4;
 // ADR-0003): a node's value as SQLite's VDBE computes it, with the
@@ -33,7 +33,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace exec {
 
 using sqlite_format::Value;
@@ -133,6 +133,6 @@ class Evaluator {
 Value literal_value(const sql::Expr& e, bool negate);
 
 }  // namespace exec
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_EXEC_EVALUATOR_H
+#endif  // SQLIO_EXEC_EVALUATOR_H

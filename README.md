@@ -1,23 +1,23 @@
 
 <p align="center">
-  <img src="docs/assets/sqlio-logo.svg" alt="sqlite-mt logo" width="480">
+  <img src="docs/assets/sqlio-logo.svg" alt="sqlio logo" width="480">
 </p>
 
-# sqlite-mt
+# sqlio
 
-An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned. The name stands for SQLite-like, multithreaded ("mt").
+An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned.
 
-Databases are stored in SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written, and sqlite-mt's files open in SQLite ([ADR-0007](docs/adr/0007-sqlite-format-3-compatibility.md)); content outside the supported subset opens read-only.
+Databases are stored in SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written, and sqlio's files open in SQLite ([ADR-0007](docs/adr/0007-sqlite-format-3-compatibility.md)); content outside the supported subset opens read-only.
 
-sqlite-mt is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
+sqlio is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
 
-**Status: milestones M0–M4.5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23); the current milestone is M5, the Python driver.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlite_mt_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
+**Status: milestones M0–M4.5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23); the current milestone is M5, the Python driver.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlio_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
 
 ## Performance
 
-Gate M4.5 (2026-12-23): sqlite-mt against SQLite 3.55.0 on 100,000 rows, every commit durable, Release builds without test points on one development machine, against the M4.5 baseline taken before the optimisations ([method, full results, profile and per-task gains](docs/benchmarks/README.md)). WSL Ubuntu 22.04 with Clang:
+Gate M4.5 (2026-12-23): sqlio against SQLite 3.55.0 on 100,000 rows, every commit durable, Release builds without test points on one development machine, against the M4.5 baseline taken before the optimisations ([method, full results, profile and per-task gains](docs/benchmarks/README.md)). WSL Ubuntu 22.04 with Clang:
 
-![sqlite-mt against SQLite, the baseline and now, WSL](docs/benchmarks/gate-linux-clang-compare.svg)
+![sqlio against SQLite, the baseline and now, WSL](docs/benchmarks/gate-linux-clang-compare.svg)
 
 ![Concurrent writers against SQLite, WSL](docs/benchmarks/gate-linux-clang-writers.svg)
 
@@ -36,7 +36,7 @@ Concurrent writers on disjoint rows scale where SQLite's single writer does not:
 | [Testing strategy](docs/testing/strategy.md) | Test families and rules |
 | [Roadmap](docs/roadmap.md) | Milestones, backlog with acceptance criteria, risks, traceability |
 | [Progress](docs/progress.md) | Actual status, owner decisions, waivers |
-| [Benchmarks](docs/benchmarks/README.md) | sqlite-mt against SQLite: method, results, profile |
+| [Benchmarks](docs/benchmarks/README.md) | sqlio against SQLite: method, results, profile |
 | [Threat model](docs/threat-model.md) | Untrusted inputs, threats and mitigations |
 | [M0 review](docs/m0-review.md) | Owner decisions taken at the end of M0 |
 

@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_VFS_OS_VFS_STATE_H
-#define SQLITE_MT_VFS_OS_VFS_STATE_H
+#ifndef SQLIO_VFS_OS_VFS_STATE_H
+#define SQLIO_VFS_OS_VFS_STATE_H
 
 // Platform-independent part of OsVfs, internal to the vfs module: per file
 // identity, the open handles, which handle holds the lock, and (on
@@ -13,7 +13,7 @@
 #include <mutex>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 
 struct OsVfs::State {
   // One table for the whole process, shared by every OsVfs: locks belong to
@@ -49,6 +49,6 @@ struct OsVfs::State {
   }
 };
 
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_VFS_OS_VFS_STATE_H
+#endif  // SQLIO_VFS_OS_VFS_STATE_H

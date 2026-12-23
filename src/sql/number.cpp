@@ -3,7 +3,7 @@
 #include <cstring>
 #include <limits>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 namespace {
 
@@ -597,4 +597,4 @@ std::string int64_to_text(std::int64_t v) { return std::to_string(v); }
 PowerOfTenTables power_of_ten_tables() noexcept { return PowerOfTenTables{kBase, kScale, kScaleLo}; }
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio

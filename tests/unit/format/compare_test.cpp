@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace sqlite_format;
@@ -120,4 +120,4 @@ TEST(CompareTest, KeysCompareColumnByColumnWithDescAndTheRowidLast) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

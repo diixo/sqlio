@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 Result<int> parse_digit(char c) {
@@ -120,7 +120,7 @@ TEST(ResultTest, CopyAndAssignBetweenValueAndError) {
 // --- Propagation macros -----------------------------------------------------
 
 Status check_digit(char c) {
-  SQLITE_MT_RETURN_IF_ERROR(parse_digit(c).status());
+  SQLIO_RETURN_IF_ERROR(parse_digit(c).status());
   return Status::Ok();
 }
 
@@ -130,7 +130,7 @@ TEST(PropagationTest, ReturnIfErrorPassesErrorsThrough) {
 }
 
 Result<int> digit_plus_one(char c) {
-  SQLITE_MT_RETURN_IF_ERROR(check_digit(c));
+  SQLIO_RETURN_IF_ERROR(check_digit(c));
   return parse_digit(c).value() + 1;
 }
 
@@ -140,8 +140,8 @@ TEST(PropagationTest, ReturnIfErrorWorksInResultFunctions) {
 }
 
 Result<int> add_digits(char a, char b) {
-  SQLITE_MT_ASSIGN_OR_RETURN(const int x, parse_digit(a));
-  SQLITE_MT_ASSIGN_OR_RETURN(const int y, parse_digit(b));
+  SQLIO_ASSIGN_OR_RETURN(const int x, parse_digit(a));
+  SQLIO_ASSIGN_OR_RETURN(const int y, parse_digit(b));
   return x + y;
 }
 
@@ -152,12 +152,12 @@ TEST(PropagationTest, AssignOrReturnUnwrapsOrReturnsFirstError) {
 }
 
 Status take_ownership(std::unique_ptr<int>* out) {
-  SQLITE_MT_ASSIGN_OR_RETURN(*out, Result<std::unique_ptr<int>>(std::make_unique<int>(9)));
+  SQLIO_ASSIGN_OR_RETURN(*out, Result<std::unique_ptr<int>>(std::make_unique<int>(9)));
   return Status::Ok();
 }
 
 Status store_digit(char c, int* out) {
-  SQLITE_MT_ASSIGN_OR_RETURN(*out, parse_digit(c));
+  SQLIO_ASSIGN_OR_RETURN(*out, parse_digit(c));
   return Status::Ok();
 }
 
@@ -184,7 +184,7 @@ Result<int> counted() {
 }
 
 Status use_counted() {
-  SQLITE_MT_ASSIGN_OR_RETURN(const int v, counted());
+  SQLIO_ASSIGN_OR_RETURN(const int v, counted());
   return v == 1 ? Status::Ok() : Status(StatusCode::kMisuse, "wrong value");
 }
 
@@ -231,4 +231,4 @@ TEST_F(ResultDeathTest, ConstructingFromOkStatusAborts) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

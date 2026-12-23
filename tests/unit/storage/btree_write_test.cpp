@@ -1,5 +1,5 @@
 // Writing table b-trees (roadmap M3-8; docs/file_format/spec.md §3, §4, §7;
-// FR-FMT-02, FR-FMT-06): every file sqlite-mt writes is opened by the pinned
+// FR-FMT-02, FR-FMT-06): every file sqlio writes is opened by the pinned
 // SQLite, which must find it intact (PRAGMA integrity_check) and read the
 // same rows; a property test compares with a reference map.
 
@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using sqlite_format::Value;
@@ -89,7 +89,7 @@ SqliteView sqlite_view(const std::string& path) {
 
 const char* kCreateT = "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)";
 
-// A new database written only by sqlite-mt, with rows of every size from a
+// A new database written only by sqlio, with rows of every size from a
 // few bytes to several overflow pages: SQLite finds it intact and reads the
 // same rows.
 TEST(BtreeWriteTest, ANewDatabaseIsValidForSqlite) {
@@ -115,7 +115,7 @@ TEST(BtreeWriteTest, ANewDatabaseIsValidForSqlite) {
   EXPECT_EQ(db.query("SELECT sql FROM sqlite_schema WHERE name='t'").at(0).at(0), kCreateT);
 }
 
-// A database SQLite created, then changed by sqlite-mt: inserts, updates
+// A database SQLite created, then changed by sqlio: inserts, updates
 // (some growing into overflow) and deletes. Shrinking out of overflow is
 // covered by the random test.
 TEST(BtreeWriteTest, ChangesToASqliteDatabaseKeepItValid) {
@@ -355,7 +355,7 @@ TEST(BtreeWriteTest, ADamagedOverflowChainFreesNothing) {
 
 // Random inserts, updates and deletes against a reference map, on small
 // and default pages, flushed and checked by SQLite along the way.
-// SQLITE_MT_SEED replays one seed.
+// SQLIO_SEED replays one seed.
 TEST(BtreeWriteTest, RandomChangesMatchTheReferenceModel) {
   TempDir dir;
   std::uint64_t first = 1;
@@ -645,7 +645,7 @@ TEST(BtreeWriteTest, AllocationSkipsTheLockBytePage) {
   pager->discard();
 }
 
-// Tables with indexes are written (M3-8b); a file with an index sqlite-mt
+// Tables with indexes are written (M3-8b); a file with an index sqlio
 // cannot maintain (here an expression index) is read-only, as are files in
 // other encodings; unknown tables are not written.
 TEST(BtreeWriteTest, WhatMayNotBeWrittenIsRefused) {
@@ -716,7 +716,7 @@ TEST(BtreeWriteTest, CellsShorterThanFourBytesKeepTheirPadding) {
     EXPECT_EQ(db.query("SELECT a IS NULL FROM t WHERE rowid = 1").at(0).at(0), "1");  // the empty record
     EXPECT_EQ(db.query("SELECT count(*) FROM t").at(0).at(0), "4");
   }
-  // sqlite-mt also reads the row (no columns, so a is NULL): an index over
+  // sqlio also reads the row (no columns, so a is NULL): an index over
   // it is built, and the row can be deleted.
   Writer w(path);
   require_ok(btree::create_index_in_schema(*w.pager, "t_a", "t", "CREATE INDEX t_a ON t(a)").status(), "index");
@@ -1141,7 +1141,7 @@ TEST(BtreeWriteTest, PayloadsThatAreNotRecordsAreRefused) {
 }
 
 // Rows are limited to SQLite's SQLITE_MAX_LENGTH, so SQLite can read every
-// row sqlite-mt writes (it reports SQLITE_TOOBIG above it).
+// row sqlio writes (it reports SQLITE_TOOBIG above it).
 TEST(BtreeWriteTest, RowsAreLimitedToSqlitesMaximumLength) {
   EXPECT_EQ(btree::kMaxRecordSize, 1000000000u);
   TempDir dir;
@@ -1157,4 +1157,4 @@ TEST(BtreeWriteTest, RowsAreLimitedToSqlitesMaximumLength) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio

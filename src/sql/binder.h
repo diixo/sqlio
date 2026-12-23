@@ -1,5 +1,5 @@
-#ifndef SQLITE_MT_SQL_BINDER_H
-#define SQLITE_MT_SQL_BINDER_H
+#ifndef SQLIO_SQL_BINDER_H
+#define SQLIO_SQL_BINDER_H
 
 // The binder of the M4 SQL subset (docs/sql/spec.md §2, §5, §6; ADR-0003;
 // roadmap M4-6): resolves the names of a parsed statement as SQLite
@@ -45,7 +45,7 @@
 #include <string_view>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace sql {
 
 // A column of a table as the binder needs it.
@@ -191,6 +191,6 @@ Result<BoundStatement> bind_statement(const Statement& statement, std::string_vi
                                       const BindLimits& limits = BindLimits{});
 
 }  // namespace sql
-}  // namespace sqlite_mt
+}  // namespace sqlio
 
-#endif  // SQLITE_MT_SQL_BINDER_H
+#endif  // SQLIO_SQL_BINDER_H

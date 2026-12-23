@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-namespace sqlite_mt {
+namespace sqlio {
 namespace {
 
 using namespace sqlite_format;
@@ -447,4 +447,4 @@ TEST(SqliteRecordTest, MatchesTheRecordsSqliteWrites) {
 }
 
 }  // namespace
-}  // namespace sqlite_mt
+}  // namespace sqlio
