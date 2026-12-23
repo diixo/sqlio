@@ -672,10 +672,29 @@ TEST(BtreeWriteTest, ChangesInALeafMoveNoOtherCell) {
   EXPECT_EQ(now.content, content + size);
   EXPECT_EQ(now.freeblocks.size(), 1u);
 
-  put(7, 80);  // a replacement: the old cell freed, the new one in the gap
+  // A replacement of the same size, other bytes: written over the old cell.
+  // (Removed and placed again, row 9's cell, at the start of the content
+  // area, would widen the gap and come back from the end of rows 2 to 4's
+  // freeblock instead.)
+  model[9] = std::string(40, 'z');
+  require_ok(btree::insert_row(*w.pager, root, 9, view(row_record(model[9]))), "replace");
   now = leaf_layout(*w.pager, root);
-  EXPECT_EQ(now.freeblocks.size(), 2u);
-  EXPECT_LT(now.cells.at(7), content);
+  EXPECT_EQ(now.cells.at(9), before.cells.at(9));
+  EXPECT_EQ(now.content, content + size);
+  ASSERT_EQ(now.freeblocks.size(), 1u);
+  EXPECT_EQ(now.freeblocks[0], std::make_pair(before.cells.at(4), 3 * size));
+
+  // A larger replacement: the old cell becomes a freeblock (too small for the
+  // new one), and the new cell comes from the end of the first freeblock that
+  // fits, rows 2 to 4's (as SQLite's pageFindSlot), not from the gap.
+  put(7, 80);
+  now = leaf_layout(*w.pager, root);
+  ASSERT_EQ(now.freeblocks.size(), 2u);
+  EXPECT_EQ(now.freeblocks[0], std::make_pair(before.cells.at(7), size));
+  const std::size_t grown = now.freeblocks[1].second;  // what rows 2 to 4's block kept
+  EXPECT_EQ(now.freeblocks[1].first, before.cells.at(4));
+  EXPECT_EQ(now.cells.at(7), before.cells.at(4) + grown);
+  EXPECT_EQ(now.content, content + size);  // the gap untouched
   for (const std::int64_t rowid : {1, 6, 8, 9}) EXPECT_EQ(now.cells.at(rowid), before.cells.at(rowid)) << rowid;
 
   require_ok(w.pager->flush(), "flush");
@@ -739,31 +758,153 @@ TEST(BtreeWriteTest, FreeingNextToAFragmentTakesItBack) {
   }
 }
 
-// A page with a freeblock SQLite left: a new row goes to the gap, the
-// freeblock stays as it was.
-TEST(BtreeWriteTest, AnInsertBesideASqliteFreeblockUsesTheGap) {
-  TempDir dir;
-  const std::string path = dir.file("freeblock.db");
-  {
-    OracleDb db(path);
-    db.exec(std::string(kCreateT) + ";");
-    for (int rowid = 1; rowid <= 6; ++rowid) {
-      db.exec("INSERT INTO t VALUES (" + std::to_string(rowid) + ", '" + std::string(40, 'x') + "')");
-    }
-    db.exec("DELETE FROM t WHERE a = 3");
+// A page SQLite wrote: rows 1 to 6 of 40 characters, then `deleted` gone
+// (SQLite leaves their cells as freeblocks, merged where they touch).
+std::string database_with_freeblocks(const TempDir& dir, const std::string& name, const std::string& deleted) {
+  const std::string path = dir.file(name);
+  OracleDb db(path);
+  db.exec(std::string(kCreateT) + ";");
+  for (int rowid = 1; rowid <= 6; ++rowid) {
+    db.exec("INSERT INTO t VALUES (" + std::to_string(rowid) + ", '" + std::string(40, 'x') + "')");
   }
+  db.exec("DELETE FROM t WHERE a IN (" + deleted + ")");
+  return path;
+}
+
+// A new row takes its space from a freeblock before the gap (SQLite's
+// allocateSpace and pageFindSlot): from the end of the block; a block left
+// with 3 bytes or less leaves the list and the rest counts as fragment
+// bytes, unless the page already counts more than 57 (it may hold at most
+// 60), when the row goes to the gap and the block stays.
+TEST(BtreeWriteTest, AnInsertTakesAFreeblockBeforeTheGap) {
+  struct Case {
+    std::size_t length;     // of the new row's text (40 fills the block exactly)
+    unsigned fragments;     // the page's count before, written into its header
+    bool takes_block;       // the cell goes to the block (else to the gap)
+  };
+  const Case cases[] = {{30, 0, true}, {36, 0, true}, {37, 0, true}, {38, 0, true}, {38, 57, true}, {38, 58, false}};
+  TempDir dir;
+  int n = 0;
+  for (const Case& c : cases) {
+    SCOPED_TRACE("text " + std::to_string(c.length) + ", fragments " + std::to_string(c.fragments));
+    const std::string path = database_with_freeblocks(dir, "freeblock" + std::to_string(n++) + ".db", "3");
+    PageNumber root = 0;
+    {
+      Writer w(path);
+      root = btree_table(*w.pager, "t").root;
+    }
+    if (c.fragments != 0) {
+      test_support::overwrite_file(path, std::size_t{root - 1} * 4096 + 7, {static_cast<unsigned char>(c.fragments)});
+    }
+    Writer w(path);
+    const LeafLayout before = leaf_layout(*w.pager, root);
+    ASSERT_EQ(before.freeblocks.size(), 1u);
+    const std::size_t block = before.freeblocks[0].first;
+    const std::size_t block_size = before.freeblocks[0].second;
+    const std::size_t left = 40 - c.length;  // the cell is that much shorter than the block
+    require_ok(btree::insert_row(*w.pager, root, 10, view(row_record(std::string(c.length, 'y')))), "insert");
+    const LeafLayout now = leaf_layout(*w.pager, root);
+    if (!c.takes_block) {
+      EXPECT_EQ(now.freeblocks, before.freeblocks);
+      EXPECT_LT(now.cells.at(10), before.content);
+      EXPECT_EQ(now.fragments, c.fragments);
+    } else if (left >= 4) {  // the block stays, smaller; the cell at its end
+      ASSERT_EQ(now.freeblocks.size(), 1u);
+      EXPECT_EQ(now.freeblocks[0], std::make_pair(block, left));
+      EXPECT_EQ(now.cells.at(10), block + left);
+      EXPECT_EQ(now.fragments, c.fragments);
+      EXPECT_EQ(now.content, before.content);
+    } else {  // the whole block: the cell, then `left` fragment bytes
+      EXPECT_TRUE(now.freeblocks.empty());
+      EXPECT_EQ(now.cells.at(10), block);
+      EXPECT_EQ(now.cells.at(2) - block, block_size);
+      EXPECT_EQ(now.fragments, c.fragments + left);
+      EXPECT_EQ(now.content, before.content);
+    }
+    if (c.fragments == 0) {  // the others count fragment bytes the page does not have
+      require_ok(w.pager->flush(), "flush");
+      const SqliteView seen = sqlite_view(path);
+      EXPECT_EQ(seen.integrity, "ok");
+      EXPECT_EQ(seen.rows.size(), 6u);
+    }
+  }
+}
+
+// The first freeblock that fits is used, not the best fitting one: rows 4
+// and 5 leave a block of two cells, first in the list (lower offset); row 2
+// one of a cell, closer in size to the new row.
+TEST(BtreeWriteTest, AnInsertTakesTheFirstFreeblockThatFits) {
+  TempDir dir;
+  const std::string path = database_with_freeblocks(dir, "firstfit.db", "2, 4, 5");
   Writer w(path);
   const PageNumber root = btree_table(*w.pager, "t").root;
   const LeafLayout before = leaf_layout(*w.pager, root);
-  ASSERT_EQ(before.freeblocks.size(), 1u);
+  ASSERT_EQ(before.freeblocks.size(), 2u);
+  ASSERT_GT(before.freeblocks[0].second, before.freeblocks[1].second);
   require_ok(btree::insert_row(*w.pager, root, 10, view(row_record(std::string(30, 'y')))), "insert");
   const LeafLayout now = leaf_layout(*w.pager, root);
-  EXPECT_EQ(now.freeblocks, before.freeblocks);
-  EXPECT_LT(now.cells.at(10), before.content);
+  ASSERT_EQ(now.freeblocks.size(), 2u);
+  EXPECT_EQ(now.freeblocks[1], before.freeblocks[1]);
+  EXPECT_EQ(now.freeblocks[0].first, before.freeblocks[0].first);
+  EXPECT_EQ(now.cells.at(10), before.freeblocks[0].first + now.freeblocks[0].second);
+  require_ok(w.pager->flush(), "flush");
+  EXPECT_EQ(sqlite_view(path).integrity, "ok");
+}
+
+// A replacement that no longer fits its full leaf: the old cell is removed
+// in place, and the general path inserts the new one into the page without
+// it (here splitting the root). The row is there once, with its new value.
+TEST(BtreeWriteTest, AGrownRowOnAFullLeafGoesThroughTheGeneralPath) {
+  TempDir dir;
+  const std::string path = dir.file("full.db");
+  Writer w(path);
+  require_ok(w.pager->initialize(4096), "initialize");
+  const PageNumber root = btree::create_table_in_schema(*w.pager, "t", kCreateT).value();
+  std::map<std::int64_t, std::string> model;
+  for (std::int64_t rowid = 1;; ++rowid) {
+    model[rowid] = value_for(rowid, 100);
+    require_ok(btree::insert_row(*w.pager, root, rowid, view(row_record(model[rowid]))), "insert");
+    const btree::Page page = btree::read_page(*w.pager, root).value();
+    ASSERT_TRUE(page.is_leaf());
+    const LeafLayout layout = leaf_layout(*w.pager, root);
+    if (layout.content - (8 + 2 * layout.cells.size()) < 150) break;  // nearly full
+  }
+  const LeafLayout full = leaf_layout(*w.pager, root);
+  ASSERT_TRUE(full.freeblocks.empty());
+  model[1] = value_for(1, 400);  // more than the freed cell and the gap together
+  require_ok(btree::insert_row(*w.pager, root, 1, view(row_record(model[1]))), "replace");
+  EXPECT_FALSE(btree::read_page(*w.pager, root).value().is_leaf());  // split
   require_ok(w.pager->flush(), "flush");
   const SqliteView seen = sqlite_view(path);
   EXPECT_EQ(seen.integrity, "ok");
-  EXPECT_EQ(seen.rows.size(), 6u);
+  EXPECT_EQ(seen.rows, model);
+}
+
+// A row with an overflow chain replaced by one without: the chain's pages go
+// to the freelist once.
+TEST(BtreeWriteTest, ReplacingAnOverflowRowFreesItsChainOnce) {
+  TempDir dir;
+  const std::string path = dir.file("chain.db");
+  Writer w(path);
+  require_ok(w.pager->initialize(4096), "initialize");
+  const PageNumber root = btree::create_table_in_schema(*w.pager, "t", kCreateT).value();
+  for (std::int64_t rowid = 1; rowid <= 5; ++rowid) {
+    require_ok(btree::insert_row(*w.pager, root, rowid, view(row_record(value_for(rowid, 50)))), "insert");
+  }
+  require_ok(btree::insert_row(*w.pager, root, 3, view(row_record(value_for(3, 20000)))), "overflow");
+  require_ok(w.pager->flush(), "flush");
+  const std::uint64_t free_before = sqlite_format::get_be(w.pager->page(1).value()->data() + 36, 4);
+  require_ok(btree::insert_row(*w.pager, root, 3, view(row_record(value_for(3, 60)))), "replace");
+  require_ok(w.pager->flush(), "flush");
+  const std::uint64_t free_after = sqlite_format::get_be(w.pager->page(1).value()->data() + 36, 4);
+  const std::size_t payload = row_record(value_for(3, 20000)).size();
+  const std::size_t local = btree::local_payload_size(payload, 4096, true);
+  const std::size_t chain = (payload - local + 4091) / 4092;  // 4,092 bytes an overflow page
+  ASSERT_GT(chain, 1u);
+  EXPECT_EQ(free_after - free_before, chain);
+  const SqliteView seen = sqlite_view(path);
+  EXPECT_EQ(seen.integrity, "ok");
+  EXPECT_EQ(seen.rows.at(3), value_for(3, 60));
 }
 
 // A page whose header counts fewer fragment bytes than freeing finds is
@@ -797,8 +938,8 @@ TEST(BtreeWriteTest, ADeletedRowLeavesNoBytesBehind) {
     require_ok(btree::insert_row(*w.pager, root, 3, view(row_record("keep-this-row"))), "insert");
     require_ok(w.pager->flush(), "flush");
     ASSERT_TRUE(btree::delete_row(*w.pager, root, 2).value());
-    // Row 1's cell is not at the start of the content area: it becomes a
-    // freeblock, and the shorter new cell goes to the gap.
+    // Row 1's cell is not at the start of the content area: freed, it joins
+    // row 2's freeblock, and the shorter new cell comes from that block's end.
     require_ok(btree::insert_row(*w.pager, root, 1, view(row_record("new-one"))), "replace");
     require_ok(w.pager->flush(), "flush");
   }

@@ -735,11 +735,11 @@ namespace {
 // Most writes change one cell of one leaf. Rebuilding that leaf from all its
 // cells (load, write_back) costs a pass over every cell and a copy of each;
 // these change only the cell and its pointer, as SQLite's insertCell and
-// dropCell do. They report that they cannot, before changing anything, when
-// the general path is needed: a cell with an overflow chain, a cell that does
-// not fit the gap between the pointer array and the content area (the general
-// path then rebuilds the page, which also gathers its free blocks), or a leaf
-// that would be left empty.
+// dropCell do (M4.5-10), taking space from freeblocks as its allocateSpace
+// does (M4.5-10b). The general path still runs for a new cell with an
+// overflow chain, a cell that fits neither a freeblock nor the gap between
+// the pointer array and the content area (it rebuilds the page, which
+// gathers the free space, or splits it), and a leaf that would be left empty.
 
 constexpr Status kBadFreeblocks(StatusCode::kCorrupt, "freeblock list damaged");
 
@@ -871,20 +871,102 @@ Status free_space(Bytes& data, std::size_t header, std::size_t start, std::size_
   return Status::Ok();
 }
 
-// Puts `cell` at the low end of the content area, which must have room for it
-// (its stored size); returns its offset.
-std::size_t place_in_gap(Bytes& data, std::size_t header, const Bytes& cell) {
+// SQLite's pageFindSlot: the first freeblock of at least `size` bytes gives
+// them from its end; a block left with less than 4 bytes leaves the list and
+// the rest counts as fragment bytes (not if the page already has more than
+// 57, since a page may hold at most 60). Returns the offset, or 0 if none.
+Result<std::size_t> take_from_freeblocks(Bytes& data, std::size_t header, std::size_t size, std::uint32_t usable) {
+  std::size_t pointer = header + 1;
+  std::size_t block = get_be(data.data() + pointer, 2);
+  while (block != 0 && block + size <= usable) {
+    const std::size_t block_size = get_be(data.data() + block + 2, 2);
+    if (block_size >= size) {
+      const std::size_t left = block_size - size;
+      if (left < 4) {
+        if (data[header + 7] > 57) return std::size_t{0};
+        std::copy(data.begin() + static_cast<std::ptrdiff_t>(block),
+                  data.begin() + static_cast<std::ptrdiff_t>(block + 2),
+                  data.begin() + static_cast<std::ptrdiff_t>(pointer));  // unlinked
+        data[header + 7] = static_cast<std::uint8_t>(data[header + 7] + left);
+        return block;
+      }
+      if (block + block_size > usable) return kBadFreeblocks;
+      put_be(left, 2, data.data() + block + 2);
+      return block + left;
+    }
+    pointer = block;
+    block = get_be(data.data() + pointer, 2);
+    if (block != 0 && block <= pointer) return kBadFreeblocks;
+  }
+  if (block != 0 && block > usable - 4) return kBadFreeblocks;
+  return std::size_t{0};
+}
+
+// Puts `cell` on the page as cell `index`, as SQLite's insertCell: from a
+// freeblock if one fits, else from the gap between the pointer array and the
+// content area. False, with nothing changed, if neither has room: the general
+// path then rebuilds the page, which gathers the free space, or splits it.
+Result<bool> place_cell(Bytes& data, std::size_t header, std::uint16_t index, const Bytes& cell,
+                        std::uint32_t usable) {
+  const std::size_t count = get_be(data.data() + header + 3, 2);
+  const std::size_t pointers = header + 8;
+  const std::size_t pointers_end = pointers + 2 * count;
+  const std::size_t top = content_start(data.data() + header);
+  if (pointers_end > top) return kBadFreeblocks;
+  const std::size_t gap = top - pointers_end;
+  if (gap < 2) return false;  // no room for the pointer
   const std::size_t stored = stored_size(cell);
-  const std::size_t at = content_start(data.data() + header) - stored;
+  std::size_t at = 0;
+  if (get_be(data.data() + header + 1, 2) != 0) {
+    const Result<std::size_t> slot = take_from_freeblocks(data, header, stored, usable);
+    if (!slot.ok()) return slot.status();
+    at = slot.value();
+  }
+  if (at == 0) {
+    if (gap < stored + 2) return false;
+    at = top - stored;
+    put_be(at, 2, data.data() + header + 5);
+  }
   std::copy(cell.begin(), cell.end(), data.begin() + static_cast<std::ptrdiff_t>(at));
   std::fill(data.begin() + static_cast<std::ptrdiff_t>(at + cell.size()),
             data.begin() + static_cast<std::ptrdiff_t>(at + stored), std::uint8_t{0});  // padding
-  put_be(at, 2, data.data() + header + 5);
-  return at;
+  const std::size_t slot_at = pointers + 2 * std::size_t{index};
+  std::copy_backward(data.begin() + static_cast<std::ptrdiff_t>(slot_at),
+                     data.begin() + static_cast<std::ptrdiff_t>(pointers_end),
+                     data.begin() + static_cast<std::ptrdiff_t>(pointers_end + 2));
+  put_be(at, 2, data.data() + slot_at);
+  put_be(count + 1, 2, data.data() + header + 3);
+  return true;
+}
+
+// Removes the found cell `slot` from the page, as SQLite's dropCell: its
+// space freed, its pointer gone; a page left without cells is reset as the
+// general path stores an empty one.
+Status remove_cell(Bytes& data, std::size_t header, const LeafSlot& slot, std::uint32_t usable) {
+  const std::size_t count = get_be(data.data() + header + 3, 2);
+  const std::size_t pointers = header + 8;
+  if (count == 1) {
+    std::fill(data.begin() + static_cast<std::ptrdiff_t>(header + 1), data.end(), std::uint8_t{0});
+    put_be(usable == 65536 ? 0 : usable, 2, data.data() + header + 5);
+    return Status::Ok();
+  }
+  const Status freed = free_space(data, header, slot.start, slot.size, usable);
+  if (!freed.ok()) return freed;
+  const std::size_t at = pointers + 2 * std::size_t{slot.index};
+  const std::size_t end = pointers + 2 * count;
+  std::copy(data.begin() + static_cast<std::ptrdiff_t>(at + 2), data.begin() + static_cast<std::ptrdiff_t>(end),
+            data.begin() + static_cast<std::ptrdiff_t>(at));
+  data[end - 2] = 0;
+  data[end - 1] = 0;
+  put_be(count - 1, 2, data.data() + header + 3);
+  return Status::Ok();
 }
 
 // Inserts or replaces the row in its leaf in place; false if the general path
-// must (nothing changed then).
+// must insert it. A replacement of the same size overwrites the old cell (as
+// SQLite's sqlite3BtreeInsert); another one removes the old cell first, so
+// that when the new one does not fit the general path finds a consistent
+// page without the row and inserts it.
 Result<bool> insert_in_place(Pager& pager, PageNumber root, std::int64_t rowid, ByteView payload) {
   const std::uint32_t usable = pager.usable_size();
   if (local_payload_size(payload.size(), usable, true) < payload.size()) return false;  // an overflow chain
@@ -894,15 +976,13 @@ Result<bool> insert_in_place(Pager& pager, PageNumber root, std::int64_t rowid, 
   const Result<LeafSlot> found = find_slot(page, rowid, usable);
   if (!found.ok()) return found.status();
   const LeafSlot& slot = found.value();
-  const std::size_t header = page.header_offset;
-  const std::uint8_t* old = page.bytes->data();
-  const std::size_t gap = content_start(old + header) - (header + 8 + 2 * std::size_t{page.cell_count});
+  if (slot.found && page.cell_count == 1 && page.number != root) return false;  // keep the leaf as it is
   Bytes cell(sqlite_format::kMaxVarintSize * 2);
   std::size_t used = put_varint(payload.size(), cell.data());
   used += put_varint(static_cast<std::uint64_t>(rowid), cell.data() + used);
   cell.resize(used);
   cell.insert(cell.end(), payload.data(), payload.data() + payload.size());
-  if (gap < stored_size(cell) + (slot.found ? 0 : 2)) return false;
+  const std::uint8_t* old = page.bytes->data();
   if (slot.found && slot.overflows) {
     const Status freed = free_overflow(pager, Bytes(old + slot.start, old + slot.start + slot.size));
     if (!freed.ok()) return freed;
@@ -910,19 +990,18 @@ Result<bool> insert_in_place(Pager& pager, PageNumber root, std::int64_t rowid, 
   const Result<Bytes*> modified = pager.modify(page.number);
   if (!modified.ok()) return modified.status();
   Bytes& data = *modified.value();
-  const std::size_t pointers = header + 8;
-  if (slot.found) {
-    const Status freed = free_space(data, header, slot.start, slot.size, usable);
-    if (!freed.ok()) return freed;
-  } else {
-    const std::size_t at = pointers + 2 * std::size_t{slot.index};
-    const std::size_t end = pointers + 2 * std::size_t{page.cell_count};
-    std::copy_backward(data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(end),
-                       data.begin() + static_cast<std::ptrdiff_t>(end + 2));
-    put_be(std::size_t{page.cell_count} + 1, 2, data.data() + header + 3);
+  const std::size_t header = page.header_offset;
+  if (slot.found && !slot.overflows && stored_size(cell) == slot.size) {
+    std::copy(cell.begin(), cell.end(), data.begin() + static_cast<std::ptrdiff_t>(slot.start));
+    std::fill(data.begin() + static_cast<std::ptrdiff_t>(slot.start + cell.size()),
+              data.begin() + static_cast<std::ptrdiff_t>(slot.start + slot.size), std::uint8_t{0});
+    return true;
   }
-  put_be(place_in_gap(data, header, cell), 2, data.data() + pointers + 2 * std::size_t{slot.index});
-  return true;
+  if (slot.found) {
+    const Status removed = remove_cell(data, header, slot, usable);
+    if (!removed.ok()) return removed;
+  }
+  return place_cell(data, header, slot.index, cell, usable);
 }
 
 // Deletes the row from its leaf in place: true or false as delete_row, or no
@@ -944,23 +1023,8 @@ Result<std::optional<bool>> delete_in_place(Pager& pager, PageNumber root, std::
   }
   const Result<Bytes*> modified = pager.modify(page.number);
   if (!modified.ok()) return modified.status();
-  Bytes& data = *modified.value();
-  const std::size_t header = page.header_offset;
-  const std::size_t pointers = header + 8;
-  if (page.cell_count == 1) {  // the root, now empty: as the general path stores it
-    std::fill(data.begin() + static_cast<std::ptrdiff_t>(header + 1), data.end(), std::uint8_t{0});
-    put_be(usable == 65536 ? 0 : usable, 2, data.data() + header + 5);
-    return std::optional<bool>(true);
-  }
-  const Status freed = free_space(data, header, slot.start, slot.size, usable);
-  if (!freed.ok()) return freed;
-  const std::size_t at = pointers + 2 * std::size_t{slot.index};
-  const std::size_t end = pointers + 2 * std::size_t{page.cell_count};
-  std::copy(data.begin() + static_cast<std::ptrdiff_t>(at + 2), data.begin() + static_cast<std::ptrdiff_t>(end),
-            data.begin() + static_cast<std::ptrdiff_t>(at));
-  data[end - 2] = 0;
-  data[end - 1] = 0;
-  put_be(std::size_t{page.cell_count} - 1, 2, data.data() + header + 3);
+  const Status removed = remove_cell(*modified.value(), page.header_offset, slot, usable);
+  if (!removed.ok()) return removed;
   return std::optional<bool>(true);
 }
 
