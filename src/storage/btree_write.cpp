@@ -729,11 +729,251 @@ Result<PageNumber> create_table(Pager& pager) {
   return page.value();
 }
 
+namespace {
+
+// --- One cell of a table leaf changed in place (M4.5-10) ----------------------
+// Most writes change one cell of one leaf. Rebuilding that leaf from all its
+// cells (load, write_back) costs a pass over every cell and a copy of each;
+// these change only the cell and its pointer, as SQLite's insertCell and
+// dropCell do. They report that they cannot, before changing anything, when
+// the general path is needed: a cell with an overflow chain, a cell that does
+// not fit the gap between the pointer array and the content area (the general
+// path then rebuilds the page, which also gathers its free blocks), or a leaf
+// that would be left empty.
+
+constexpr Status kBadFreeblocks(StatusCode::kCorrupt, "freeblock list damaged");
+
+std::size_t content_start(const std::uint8_t* header) {
+  const std::size_t start = get_be(header + 5, 2);
+  return start == 0 ? 65536 : start;
+}
+
+// The leaf for `rowid` (as descend finds it), read without taking the cells
+// of the pages on the way apart.
+Result<Page> find_leaf(Pager& pager, PageNumber root, std::int64_t rowid) {
+  const std::uint32_t usable = pager.usable_size();
+  PageNumber number = root;
+  for (int depth = 0;; ++depth) {
+    if (depth >= kMaxDepth) return kTooDeep;
+    Result<Page> page = read_page(pager, number);
+    if (!page.ok()) return page.status();
+    if (!page.value().is_table()) return kNotATable;
+    if (page.value().is_leaf()) return page;
+    // The first cell whose key is not below `rowid`; the right child if none.
+    std::uint16_t low = 0;
+    std::uint16_t high = page.value().cell_count;
+    while (low < high) {
+      const std::uint16_t middle = static_cast<std::uint16_t>(low + (high - low) / 2);
+      const Result<Cell> cell = read_cell(page.value(), middle, usable);
+      if (!cell.ok()) return cell.status();
+      if (cell.value().rowid < rowid) {
+        low = static_cast<std::uint16_t>(middle + 1);
+      } else {
+        high = middle;
+      }
+    }
+    if (low < page.value().cell_count) {
+      const Result<Cell> cell = read_cell(page.value(), low, usable);
+      if (!cell.ok()) return cell.status();
+      number = cell.value().left_child;
+    } else {
+      number = page.value().right_child;
+    }
+  }
+}
+
+// Where `rowid` is or would go in a leaf: the first cell not below it.
+struct LeafSlot {
+  std::uint16_t index = 0;
+  bool found = false;
+  std::size_t start = 0;  // the found cell: its offset and the bytes it takes
+  std::size_t size = 0;
+  bool overflows = false;
+};
+
+Result<LeafSlot> find_slot(const Page& leaf, std::int64_t rowid, std::uint32_t usable) {
+  LeafSlot slot;
+  std::uint16_t high = leaf.cell_count;
+  while (slot.index < high) {
+    const std::uint16_t middle = static_cast<std::uint16_t>(slot.index + (high - slot.index) / 2);
+    const Result<Cell> cell = read_cell(leaf, middle, usable);
+    if (!cell.ok()) return cell.status();
+    if (cell.value().rowid < rowid) {
+      slot.index = static_cast<std::uint16_t>(middle + 1);
+    } else {
+      high = middle;
+    }
+  }
+  if (slot.index == leaf.cell_count) return slot;
+  const Result<Cell> cell = read_cell(leaf, slot.index, usable);
+  if (!cell.ok()) return cell.status();
+  if (cell.value().rowid != rowid) return slot;
+  const std::uint8_t* base = leaf.bytes->data();
+  slot.found = true;
+  slot.start = get_be(base + leaf.header_offset + 8 + 2 * std::size_t{slot.index}, 2);
+  slot.overflows = cell.value().local_size < cell.value().payload_size;
+  const std::size_t end = static_cast<std::size_t>(cell.value().local - base) + cell.value().local_size +
+                          (slot.overflows ? 4 : 0);
+  slot.size = std::max<std::size_t>(end - slot.start, 4);
+  return slot;
+}
+
+// SQLite's freeSpace: gives the bytes [start, start + size) of a page back to
+// its free space. The freeblock list stays in ascending order with at least 4
+// bytes between blocks: a block that would end 3 bytes or less before the
+// next one (or begin as close after the previous one) takes it over, and the
+// fragment bytes between them leave the header's count. A block that starts
+// the content area extends the gap instead. The freed bytes are zeroed, as
+// the general path's rebuilt pages are, so no deleted row stays readable.
+Status free_space(Bytes& data, std::size_t header, std::size_t start, std::size_t size, std::uint32_t usable) {
+  std::size_t end = start + size;
+  std::size_t pointer = header + 1;  // the field that holds the next block's offset
+  std::size_t next = get_be(data.data() + pointer, 2);
+  std::size_t fragments = 0;
+  if (next != 0) {
+    while (next < start) {
+      if (next <= pointer) return kBadFreeblocks;
+      pointer = next;
+      next = get_be(data.data() + pointer, 2);
+      if (next == 0) break;
+    }
+    if (next > usable - 4) return kBadFreeblocks;
+    if (next != 0 && end + 3 >= next) {  // the next block follows closely: take it in
+      if (end > next) return kBadFreeblocks;
+      fragments = next - end;
+      end = next + get_be(data.data() + next + 2, 2);
+      if (end > usable) return kBadFreeblocks;
+      next = get_be(data.data() + next, 2);
+    }
+    if (pointer > header + 1) {  // a previous block that ends closely: join it
+      const std::size_t previous_end = pointer + get_be(data.data() + pointer + 2, 2);
+      if (previous_end + 3 >= start) {
+        if (previous_end > start) return kBadFreeblocks;
+        fragments += start - previous_end;
+        start = pointer;
+      }
+    }
+    if (fragments > data[header + 7]) return kBadFreeblocks;
+    data[header + 7] = static_cast<std::uint8_t>(data[header + 7] - fragments);
+  }
+  std::fill(data.begin() + static_cast<std::ptrdiff_t>(start), data.begin() + static_cast<std::ptrdiff_t>(end),
+            std::uint8_t{0});
+  const std::size_t content = content_start(data.data() + header);
+  if (start <= content) {
+    if (start < content || pointer != header + 1) return kBadFreeblocks;
+    put_be(next, 2, data.data() + header + 1);
+    put_be(end == 65536 ? 0 : end, 2, data.data() + header + 5);
+  } else {
+    put_be(start, 2, data.data() + pointer);
+    put_be(next, 2, data.data() + start);
+    put_be(end - start, 2, data.data() + start + 2);
+  }
+  return Status::Ok();
+}
+
+// Puts `cell` at the low end of the content area, which must have room for it
+// (its stored size); returns its offset.
+std::size_t place_in_gap(Bytes& data, std::size_t header, const Bytes& cell) {
+  const std::size_t stored = stored_size(cell);
+  const std::size_t at = content_start(data.data() + header) - stored;
+  std::copy(cell.begin(), cell.end(), data.begin() + static_cast<std::ptrdiff_t>(at));
+  std::fill(data.begin() + static_cast<std::ptrdiff_t>(at + cell.size()),
+            data.begin() + static_cast<std::ptrdiff_t>(at + stored), std::uint8_t{0});  // padding
+  put_be(at, 2, data.data() + header + 5);
+  return at;
+}
+
+// Inserts or replaces the row in its leaf in place; false if the general path
+// must (nothing changed then).
+Result<bool> insert_in_place(Pager& pager, PageNumber root, std::int64_t rowid, ByteView payload) {
+  const std::uint32_t usable = pager.usable_size();
+  if (local_payload_size(payload.size(), usable, true) < payload.size()) return false;  // an overflow chain
+  const Result<Page> leaf = find_leaf(pager, root, rowid);
+  if (!leaf.ok()) return leaf.status();
+  const Page& page = leaf.value();
+  const Result<LeafSlot> found = find_slot(page, rowid, usable);
+  if (!found.ok()) return found.status();
+  const LeafSlot& slot = found.value();
+  const std::size_t header = page.header_offset;
+  const std::uint8_t* old = page.bytes->data();
+  const std::size_t gap = content_start(old + header) - (header + 8 + 2 * std::size_t{page.cell_count});
+  Bytes cell(sqlite_format::kMaxVarintSize * 2);
+  std::size_t used = put_varint(payload.size(), cell.data());
+  used += put_varint(static_cast<std::uint64_t>(rowid), cell.data() + used);
+  cell.resize(used);
+  cell.insert(cell.end(), payload.data(), payload.data() + payload.size());
+  if (gap < stored_size(cell) + (slot.found ? 0 : 2)) return false;
+  if (slot.found && slot.overflows) {
+    const Status freed = free_overflow(pager, Bytes(old + slot.start, old + slot.start + slot.size));
+    if (!freed.ok()) return freed;
+  }
+  const Result<Bytes*> modified = pager.modify(page.number);
+  if (!modified.ok()) return modified.status();
+  Bytes& data = *modified.value();
+  const std::size_t pointers = header + 8;
+  if (slot.found) {
+    const Status freed = free_space(data, header, slot.start, slot.size, usable);
+    if (!freed.ok()) return freed;
+  } else {
+    const std::size_t at = pointers + 2 * std::size_t{slot.index};
+    const std::size_t end = pointers + 2 * std::size_t{page.cell_count};
+    std::copy_backward(data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(end),
+                       data.begin() + static_cast<std::ptrdiff_t>(end + 2));
+    put_be(std::size_t{page.cell_count} + 1, 2, data.data() + header + 3);
+  }
+  put_be(place_in_gap(data, header, cell), 2, data.data() + pointers + 2 * std::size_t{slot.index});
+  return true;
+}
+
+// Deletes the row from its leaf in place: true or false as delete_row, or no
+// value if the general path must (nothing changed then).
+Result<std::optional<bool>> delete_in_place(Pager& pager, PageNumber root, std::int64_t rowid) {
+  const std::uint32_t usable = pager.usable_size();
+  const Result<Page> leaf = find_leaf(pager, root, rowid);
+  if (!leaf.ok()) return leaf.status();
+  const Page& page = leaf.value();
+  const Result<LeafSlot> found = find_slot(page, rowid, usable);
+  if (!found.ok()) return found.status();
+  const LeafSlot& slot = found.value();
+  if (!slot.found) return std::optional<bool>(false);
+  if (page.cell_count == 1 && page.number != root) return std::optional<bool>();  // the leaf goes
+  const std::uint8_t* old = page.bytes->data();
+  if (slot.overflows) {
+    const Status freed = free_overflow(pager, Bytes(old + slot.start, old + slot.start + slot.size));
+    if (!freed.ok()) return freed;
+  }
+  const Result<Bytes*> modified = pager.modify(page.number);
+  if (!modified.ok()) return modified.status();
+  Bytes& data = *modified.value();
+  const std::size_t header = page.header_offset;
+  const std::size_t pointers = header + 8;
+  if (page.cell_count == 1) {  // the root, now empty: as the general path stores it
+    std::fill(data.begin() + static_cast<std::ptrdiff_t>(header + 1), data.end(), std::uint8_t{0});
+    put_be(usable == 65536 ? 0 : usable, 2, data.data() + header + 5);
+    return std::optional<bool>(true);
+  }
+  const Status freed = free_space(data, header, slot.start, slot.size, usable);
+  if (!freed.ok()) return freed;
+  const std::size_t at = pointers + 2 * std::size_t{slot.index};
+  const std::size_t end = pointers + 2 * std::size_t{page.cell_count};
+  std::copy(data.begin() + static_cast<std::ptrdiff_t>(at + 2), data.begin() + static_cast<std::ptrdiff_t>(end),
+            data.begin() + static_cast<std::ptrdiff_t>(at));
+  data[end - 2] = 0;
+  data[end - 1] = 0;
+  put_be(std::size_t{page.cell_count} - 1, 2, data.data() + header + 3);
+  return std::optional<bool>(true);
+}
+
+}  // namespace
+
 Status insert_row(Pager& pager, PageNumber root, std::int64_t rowid, ByteView payload) {
   // A record with at least one column: a header size of at least 2 that
   // fits in the payload.
   const Result<sqlite_format::Varint> header = get_varint(payload.data(), payload.size());
   if (!header.ok() || header.value().value < 2 || header.value().value > payload.size()) return kNotARecord;
+  const Result<bool> in_place = insert_in_place(pager, root, rowid, payload);
+  if (!in_place.ok()) return in_place.status();
+  if (in_place.value()) return Status::Ok();
   Node leaf;
   PageNumber leaf_page = 0;
   Result<std::vector<Step>> path = descend(pager, root, rowid, leaf, leaf_page);
@@ -753,6 +993,9 @@ Status insert_row(Pager& pager, PageNumber root, std::int64_t rowid, ByteView pa
 }
 
 Result<bool> delete_row(Pager& pager, PageNumber root, std::int64_t rowid) {
+  const Result<std::optional<bool>> in_place = delete_in_place(pager, root, rowid);
+  if (!in_place.ok()) return in_place.status();
+  if (in_place.value().has_value()) return *in_place.value();
   Node leaf;
   PageNumber leaf_page = 0;
   Result<std::vector<Step>> path = descend(pager, root, rowid, leaf, leaf_page);
