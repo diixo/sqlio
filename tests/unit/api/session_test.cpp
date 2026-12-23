@@ -1098,6 +1098,76 @@ TEST(SessionTest, BufferedRowsAndBoundValuesAreLimited) {
   EXPECT_EQ(run(v, "SELECT * FROM t WHERE id = 1").detail(), StatusDetail::kTooBig) << "through *";
 }
 
+// The parsed table definitions are kept within a bound (M4.5-7): by count
+// and by bytes of CREATE TABLE text, the least recently used dropped
+// first. A table whose definition was dropped is read as before (parsed
+// again); a statement whose binding held the dropped definition is bound
+// anew, one that kept using its table keeps both.
+TEST(SessionTest, TheParsedDefinitionsKeptAreBounded) {
+  MemoryVfs vfs;
+  StorageOptions create;
+  create.create = true;
+  std::unique_ptr<Database> db = std::move(Database::open(vfs, "schemas.db", create)).value();
+  Session session(*db);
+  const auto run = [&](const std::string& sql) {
+    Result<std::unique_ptr<Statement>> st = session.prepare(sql);
+    if (!st.ok()) return st.status();
+    for (;;) {
+      const Result<bool> row = st.value()->step();
+      if (!row.ok()) return row.status();
+      if (!row.value()) return Status::Ok();
+    }
+  };
+  const int tables = static_cast<int>(Database::kMaxCachedSchemas) + 44;
+  ASSERT_TRUE(run("CREATE TABLE hot(id INTEGER PRIMARY KEY, v)").ok());
+  ASSERT_TRUE(run("INSERT INTO hot VALUES (1, 'hot')").ok());
+  ASSERT_TRUE(run("CREATE TABLE cold(id INTEGER PRIMARY KEY, v)").ok());
+  std::unique_ptr<Statement> from_hot = std::move(session.prepare("SELECT v FROM hot")).value();
+  std::unique_ptr<Statement> from_cold = std::move(session.prepare("SELECT v FROM cold")).value();
+  ASSERT_TRUE(from_cold->step().ok());
+  const std::uint64_t cold_bound = from_cold->bindings();
+  std::uint64_t hot_bound = 0;
+  for (int i = 0; i < tables; ++i) {
+    const std::string name = "t" + std::to_string(i);
+    ASSERT_TRUE(run("CREATE TABLE " + name + "(id INTEGER PRIMARY KEY, c" + std::to_string(i) + ")").ok());
+    ASSERT_TRUE(run("INSERT INTO " + name + " VALUES (1, " + std::to_string(i) + ")").ok());
+    ASSERT_TRUE(run("SELECT * FROM " + name).ok());
+    const Result<bool> hot_row = from_hot->step();  // the hot table's definition used throughout
+    ASSERT_TRUE(hot_row.ok()) << hot_row.status().to_string();
+    ASSERT_TRUE(hot_row.value());
+    from_hot->reset();
+    if (i == 0) hot_bound = from_hot->bindings();
+    ASSERT_LE(db->cached_schemas(), Database::kMaxCachedSchemas);
+  }
+  EXPECT_EQ(db->cached_schemas(), Database::kMaxCachedSchemas);
+  EXPECT_EQ(from_hot->bindings(), hot_bound) << "the most recently used stays";
+  ASSERT_TRUE(from_cold->step().ok());
+  EXPECT_EQ(from_cold->bindings(), cold_bound + 1) << "its definition was dropped: bound anew";
+  std::unique_ptr<Statement> first = std::move(session.prepare("SELECT c0 FROM t0")).value();
+  const Result<bool> first_row = first->step();
+  ASSERT_TRUE(first_row.ok()) << first_row.status().to_string();
+  ASSERT_TRUE(first_row.value());
+  EXPECT_EQ(first->column(0).integer, 0) << "parsed again";
+
+  // The text bound: definitions of 300 KB each (a long comment kept in the text).
+  const std::string comment = "/*" + std::string(300 * 1024, 'x') + "*/";
+  for (int i = 0; i < 20; ++i) {
+    const std::string name = "w" + std::to_string(i);
+    ASSERT_TRUE(run("CREATE TABLE " + name + "(id INTEGER PRIMARY KEY " + comment + ", v)").ok());
+    ASSERT_TRUE(run("SELECT * FROM " + name).ok());
+    ASSERT_LE(db->cached_schema_text(), Database::kMaxCachedSchemaText);
+  }
+  EXPECT_LT(db->cached_schemas(), Database::kMaxCachedSchemas);
+  EXPECT_GT(db->cached_schema_text(), Database::kMaxCachedSchemaText - 400 * 1024);
+
+  // One definition over the byte bound is kept, alone.
+  const std::string huge = "/*" + std::string(Database::kMaxCachedSchemaText + 1024, 'y') + "*/";
+  ASSERT_TRUE(run("CREATE TABLE huge(id INTEGER PRIMARY KEY " + huge + ", v)").ok());
+  ASSERT_TRUE(run("SELECT * FROM huge").ok());
+  EXPECT_EQ(db->cached_schemas(), 1u);
+  EXPECT_GT(db->cached_schema_text(), Database::kMaxCachedSchemaText);
+}
+
 // A prepared statement keeps its binding while its tables are the same
 // (M4.5-13): each run still looks the table up in its transaction, so a
 // table dropped and created again (another object, other columns) is bound

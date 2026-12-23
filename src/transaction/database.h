@@ -20,6 +20,7 @@
 #include "vfs/vfs.h"
 
 #include <atomic>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -138,6 +139,15 @@ class Database final : private catalog::CatalogFiles {
   std::uint32_t text_encoding() const noexcept { return text_encoding_; }
   std::uint32_t schema_format() const noexcept { return schema_format_; }
 
+  // The parsed table definitions kept (M4.5-7): at most kMaxCachedSchemas
+  // of them and kMaxCachedSchemaText bytes of CREATE TABLE text, the least
+  // recently used dropped first; a definition still in use lives on with
+  // its holders, and is parsed again when next looked up. For tests.
+  static constexpr std::size_t kMaxCachedSchemas = 256;
+  static constexpr std::size_t kMaxCachedSchemaText = 4 * 1024 * 1024;
+  std::size_t cached_schemas() const;
+  std::size_t cached_schema_text() const;
+
   // A checkpoint, between commits.
   Result<CheckpointResult> checkpoint(CheckpointMode mode);
 
@@ -217,8 +227,14 @@ class Database final : private catalog::CatalogFiles {
   std::uint32_t schema_format_ = 4;
   std::unique_ptr<catalog::Catalog> catalog_;
   Status catalog_status_;  // why catalog_ is null
-  std::mutex schemas_mutex_;
-  std::map<std::string, std::shared_ptr<const schemadef::TableSchema>> schemas_;  // by CREATE TABLE text
+  mutable std::mutex schemas_mutex_;
+  struct CachedSchema {
+    std::shared_ptr<const schemadef::TableSchema> schema;
+    std::list<const std::string*>::iterator position;  // in schemas_lru_
+  };
+  std::map<std::string, CachedSchema> schemas_;  // by CREATE TABLE text
+  std::list<const std::string*> schemas_lru_;    // keys of schemas_, most recently used first
+  std::size_t schemas_text_ = 0;                 // bytes of the keys
   std::atomic<bool> closed_{false};
   std::atomic<std::uint64_t> commits_since_gc_{0};
   std::atomic<bool> gc_running_{false};

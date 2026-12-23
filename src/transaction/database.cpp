@@ -99,15 +99,9 @@ Result<std::optional<ResolvedTable>> Database::resolve_table(Transaction& txn, c
   if (schemadef::same_name(name, "sqlite_master") || schemadef::same_name(name, "sqlite_schema")) {
     ResolvedTable schema_table;
     schema_table.entry = {"table", "sqlite_master", "sqlite_master", 1, kSchemaTableSql};
-    std::lock_guard<std::mutex> guard(schemas_mutex_);
-    auto it = schemas_.find(kSchemaTableSql);
-    if (it == schemas_.end()) {
-      Result<schemadef::TableSchema> parsed = schemadef::table_schema(kSchemaTableSql);
-      if (!parsed.ok()) return parsed.status();
-      it = schemas_.emplace(kSchemaTableSql, std::make_shared<const schemadef::TableSchema>(std::move(parsed).value()))
-               .first;
-    }
-    schema_table.schema = it->second;
+    Result<std::shared_ptr<const schemadef::TableSchema>> schema = schema_of(kSchemaTableSql);
+    if (!schema.ok()) return schema.status();
+    schema_table.schema = std::move(schema).value();
     schema_table.table_status = Status(StatusCode::kUnsupported, "reading sqlite_schema comes with the executor");
     return std::optional<ResolvedTable>(std::move(schema_table));
   }
@@ -208,14 +202,55 @@ Result<std::shared_ptr<VersionedTable>> Database::object_table(const catalog::Ca
 }
 
 Result<std::shared_ptr<const schemadef::TableSchema>> Database::schema_of(const std::string& sql) {
-  std::lock_guard<std::mutex> guard(schemas_mutex_);
-  const auto it = schemas_.find(sql);
-  if (it != schemas_.end()) return it->second;
+  {
+    std::lock_guard<std::mutex> guard(schemas_mutex_);
+    const auto it = schemas_.find(sql);
+    if (it != schemas_.end()) {
+      schemas_lru_.splice(schemas_lru_.begin(), schemas_lru_, it->second.position);
+      return it->second.schema;
+    }
+  }
+  // Parsed outside the lock, which every statement run takes; another
+  // thread may parse the same text meanwhile, and the first kept wins.
   Result<schemadef::TableSchema> parsed = schemadef::table_schema(sql);
   if (!parsed.ok()) return parsed.status();
   auto schema = std::make_shared<const schemadef::TableSchema>(std::move(parsed).value());
-  schemas_.emplace(sql, schema);
+  std::lock_guard<std::mutex> guard(schemas_mutex_);
+  const auto it = schemas_.find(sql);
+  if (it != schemas_.end()) {
+    schemas_lru_.splice(schemas_lru_.begin(), schemas_lru_, it->second.position);
+    return it->second.schema;
+  }
+  // The list node first, so that a failed insert into the map (bad_alloc)
+  // leaves both as they were.
+  schemas_lru_.push_front(nullptr);
+  try {
+    const auto added = schemas_.emplace(sql, CachedSchema{schema, schemas_lru_.begin()}).first;
+    schemas_lru_.front() = &added->first;
+  } catch (...) {
+    schemas_lru_.pop_front();
+    throw;
+  }
+  schemas_text_ += sql.size();
+  // The bound (M4.5-7): the least recently used go first, never the one
+  // just parsed (a single text over the byte bound is kept alone).
+  while (schemas_.size() > 1 && (schemas_.size() > kMaxCachedSchemas || schemas_text_ > kMaxCachedSchemaText)) {
+    const auto oldest = schemas_.find(*schemas_lru_.back());
+    schemas_text_ -= oldest->first.size();
+    schemas_lru_.pop_back();
+    schemas_.erase(oldest);
+  }
   return std::shared_ptr<const schemadef::TableSchema>(std::move(schema));
+}
+
+std::size_t Database::cached_schemas() const {
+  std::lock_guard<std::mutex> guard(schemas_mutex_);
+  return schemas_.size();
+}
+
+std::size_t Database::cached_schema_text() const {
+  std::lock_guard<std::mutex> guard(schemas_mutex_);
+  return schemas_text_;
 }
 
 Status Database::check_writable() const {
