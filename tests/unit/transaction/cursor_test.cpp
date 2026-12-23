@@ -96,6 +96,32 @@ TEST(CursorTest, ReverseCursorBatchesPrivateInserts) {
   EXPECT_TRUE(cursor->exhausted());
 }
 
+// A batch cut short by the transaction's own inserts (more of them than the
+// batch holds) covers the suffix down to the last own key it took: a
+// concurrent commit inside it conflicts; one below it only while the
+// cursor stays open (its remainder is validated then).
+TEST(CursorTest, AReverseBatchCutByOwnInsertsCoversItsSuffix) {
+  for (const bool close : {false, true}) {
+    for (const char* changed : {"ea", "cb"}) {
+      SCOPED_TRACE(changed);
+      SCOPED_TRACE(close);
+      TransactionManager manager;
+      VersionedTable table;
+      seed(manager, table, "a", "1");
+      auto txn = manager.begin();
+      for (const char* key : {"c", "d", "e"}) txn->put(table, key, key);
+      KeyRange range = KeyRange::between("b", "f");
+      range.reverse = true;
+      auto cursor = open(*txn, table, range);
+      EXPECT_EQ(rows_of(cursor->next(1)), (Rows{"e=e"}));
+      if (close) cursor->close();
+      seed(manager, table, changed, "changed");
+      const bool conflict = std::string(changed) == "ea" || !close;
+      EXPECT_EQ(manager.commit(*txn).code(), conflict ? StatusCode::kConflict : StatusCode::kOk);
+    }
+  }
+}
+
 TEST(CursorTest, ReverseScanValidatesTheCoveredSuffixAndAnyOpenRemainder) {
   for (const bool close : {false, true}) {
     for (const char* changed : {"a", "b", "c", "d", "e", "f"}) {

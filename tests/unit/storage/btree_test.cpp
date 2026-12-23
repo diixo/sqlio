@@ -21,6 +21,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -669,6 +670,38 @@ TEST(BtreeReadTest, RowidsOutOfOrderAreCorrupt) {
               return Status::Ok();
             }).code(),
             StatusCode::kCorrupt);
+}
+
+// Two cells of a leaf with the same rowid are corrupt, read in either
+// direction (M4.5-6b reads descending as well).
+TEST(BtreeReadTest, EqualRowidsAreCorruptInEitherDirection) {
+  TempDir dir;
+  const auto db = standard_database(dir, "equal.db");
+  PageNumber leaf = 0;
+  std::size_t second = 0;
+  std::int64_t first_rowid = 0;
+  {
+    Opened opened(db.first);
+    const btree::Page root = btree::read_page(*opened.pager, db.second).value();
+    leaf = btree::read_cell(root, 0, opened.pager->usable_size()).value().left_child;
+    const btree::Page page = btree::read_page(*opened.pager, leaf).value();
+    const btree::Cell c0 = btree::read_cell(page, 0, opened.pager->usable_size()).value();
+    const btree::Cell c1 = btree::read_cell(page, 1, opened.pager->usable_size()).value();
+    ASSERT_LT(c0.rowid, 128);  // one-byte rowid varints, after a one-byte payload size
+    ASSERT_LT(c1.rowid, 128);
+    ASSERT_LT(c1.payload_size, 128u);
+    first_rowid = c0.rowid;
+    second = sqlite_format::get_be(page.bytes->data() + 8 + 2, 2);
+  }
+  test_support::overwrite_file(db.first, std::size_t{leaf - 1} * 1024 + second + 1,
+                               {static_cast<unsigned char>(first_rowid)});  // cell 1's rowid := cell 0's
+  Opened opened(db.first);
+  const auto visit = [](std::int64_t, std::string&) { return Status::Ok(); };
+  for (const bool reverse : {false, true}) {
+    SCOPED_TRACE(reverse ? "descending" : "ascending");
+    const std::int64_t from = reverse ? std::numeric_limits<std::int64_t>::max() : std::numeric_limits<std::int64_t>::min();
+    EXPECT_EQ(btree::scan_table_from(*opened.pager, db.second, from, visit, nullptr, reverse).code(), StatusCode::kCorrupt);
+  }
 }
 
 // A table read as an index, or an index as a table, is corrupt, also for a

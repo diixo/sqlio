@@ -327,7 +327,55 @@ TEST(SessionTest, ReverseLimitClosesTheCursorAtTheLastResult) {
     ASSERT_TRUE(std::move(b.prepare(update)).value()->step().ok());
     const auto commit = std::move(a.prepare("COMMIT")).value()->step();
     EXPECT_EQ(commit.status().code(), change_top ? StatusCode::kConflict : StatusCode::kOk);
-    if (!change_top && commit.ok()) EXPECT_FALSE(select->step().value());
+    if (!change_top && commit.ok()) {
+      EXPECT_FALSE(select->step().value());
+    }
+  }
+}
+
+// A row inserted by another session above the first row a DESC LIMIT read
+// lies in the range it covered: COMMIT conflicts (a phantom, ADR-0001).
+TEST(SessionTest, AnInsertAboveADescendingReadConflicts) {
+  Pair p(kSetup);
+  Session a(p.db());
+  Session b(p.db());
+  ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+  auto select = std::move(a.prepare("SELECT id FROM t ORDER BY id DESC LIMIT 1")).value();
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(a.prepare("INSERT INTO t VALUES (0, 'own', 0)")).value()->step().ok());
+  ASSERT_TRUE(std::move(b.prepare("INSERT INTO t VALUES (100, 'above', 0)")).value()->step().ok());
+  EXPECT_EQ(std::move(a.prepare("COMMIT")).value()->step().status().code(), StatusCode::kConflict);
+}
+
+// A descending read over a table on disk in batches (its base merged with
+// version chains): a concurrent change conflicts exactly when it is in the
+// rows the read examined. LIMIT 100 reads batches of 64 (a batch is the
+// LIMIT only below 64): 300 to 237, then 236 to 173, and the cursor closes
+// at the last LIMIT row (201) without reading on; rows 200 to 173 were
+// examined though not returned, so a change there conflicts too.
+TEST(SessionTest, ADescendingReadInBatchesConflictsOnWhatItRead) {
+  for (const int changed : {300, 237, 236, 201, 200, 173, 172, 150}) {
+    SCOPED_TRACE(changed);
+    Pair p("CREATE TABLE t(id INTEGER PRIMARY KEY, v);"
+           "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) INSERT INTO t SELECT x, x FROM c;"
+           "CREATE TABLE u(x);");
+    Session a(p.db());
+    Session b(p.db());
+    ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+    auto select = std::move(a.prepare("SELECT id FROM t ORDER BY id DESC LIMIT 100")).value();
+    std::int64_t last = 0;
+    int rows = 0;
+    while (select->step().value()) {
+      last = select->column(0).integer;
+      ++rows;
+    }
+    ASSERT_EQ(rows, 100);
+    ASSERT_EQ(last, 201);
+    ASSERT_TRUE(std::move(a.prepare("INSERT INTO u VALUES (1)")).value()->step().ok());  // a write elsewhere
+    const std::string update = "UPDATE t SET v = 'x' WHERE id = " + std::to_string(changed);
+    ASSERT_TRUE(std::move(b.prepare(update)).value()->step().ok());
+    EXPECT_EQ(std::move(a.prepare("COMMIT")).value()->step().status().code(),
+              changed >= 173 ? StatusCode::kConflict : StatusCode::kOk);
   }
 }
 

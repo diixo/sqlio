@@ -138,7 +138,10 @@ class VersionedTable : public std::enable_shared_from_this<VersionedTable> {
     // false: the range has no further visible rows. true: continue with
     // range.resume_after(resume_key).
     bool more = false;
-    std::string resume_key;  // the last key examined, when `more` is true
+    // When `more` is true: the last key the batch covers (the last examined,
+    // or for a descending batch cut by the transaction's own inserts, the
+    // last of those it took; the next batch starts past it).
+    std::string resume_key;
     std::size_t visited = 0;  // entries examined; for tests and diagnostics
     bool expired = false;     // the snapshot had expired; nothing else is set
     Status error;             // reading the durable base failed; nothing else is set

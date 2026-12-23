@@ -157,9 +157,10 @@ class Transaction {
   //
   // Each batch records its covered range and the committed (key, CTS) pairs
   // visible in it (tombstones and invisible versions are not recorded: a key
-  // that becomes live later shows up as added). The covered range ends at the last key examined (inclusive)
-  // if rows remain, or at the range's end, so a scan stopped early (LIMIT)
-  // covers only what it looked at. kSnapshotTooOld once the snapshot has
+  // that becomes live later shows up as added). If rows remain, the covered
+  // range ends (a descending range: starts) at the batch's resume key,
+  // inclusive, else at the range's own bound, so a scan stopped early
+  // (LIMIT) covers only what it looked at. kSnapshotTooOld once the snapshot has
   // expired (checked for every batch).
   Result<VersionedTable::ScanBatch> scan(VersionedTable& table, const KeyRange& range,
                                          std::size_t max_rows);
