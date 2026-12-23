@@ -70,9 +70,7 @@ def compact(value):
         return f"{value / 1_000_000:.1f}M"
     if value >= 10_000:
         return f"{value / 1000:.0f}k"
-    if value >= 1000:
-        return f"{value / 1000:.1f}k"
-    return f"{value:.0f}"
+    return f"{value:,.0f}"
 
 
 def writers_chart(data, title):
@@ -82,11 +80,13 @@ def writers_chart(data, title):
             threads = int(w["name"].split(",")[2].split()[0])  # "writers, disjoint rows, N thread(s)"
             groups.append((threads, w["sqlite_mt"]["median_ops_per_second"], w["sqlite"]["median_ops_per_second"]))
     groups.sort()
-    width, height = 640, 360
+    width, height = 720, 360
     left, right, top, bottom = 64, 24, 72, 48
     plot_w, plot_h = width - left - right, height - top - bottom
-    step = nice_ceiling(max(max(o, t) for _, o, t in groups) * 1.1 / 4)  # round ticks: 4 steps of a nice size
-    top_value = step * 4
+    # Round ticks: 4 to 6 steps of a nice size, the lowest top above the tallest bar.
+    peak = max(max(o, t) for _, o, t in groups) * 1.08
+    steps, step = min(((n, nice_ceiling(peak / n)) for n in (4, 5, 6)), key=lambda c: (c[0] * c[1], c[0]))
+    top_value = step * steps
     body = text(left, 28, title, size=15, weight="600")
     body += text(left, 48, "Transactions per second, every commit durable; higher is better", size=12, color=TEXT_SECONDARY)
     # Legend, above the plot.
@@ -96,9 +96,9 @@ def writers_chart(data, title):
         body += f'<rect x="{x}" y="38" width="12" height="12" rx="2" fill="{color}"/>\n'
         body += text(x + 18, 48, name, size=12)
     # Grid and y axis.
-    for i in range(5):
-        value = top_value * i / 4
-        y = top + plot_h - plot_h * i / 4
+    for i in range(steps + 1):
+        value = step * i
+        y = top + plot_h - plot_h * i / steps
         body += f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="{GRID}" stroke-width="1"/>\n'
         body += text(left - 8, y + 4, compact(value), size=11, color=TEXT_SECONDARY, anchor="end")
     group_w = plot_w / len(groups)

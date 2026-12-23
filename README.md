@@ -13,6 +13,14 @@ sqlite-mt is an independent project. It is not affiliated with, sponsored by or 
 
 **Status: milestones M0–M4 are done (Gate M4, SQL MVP, passed on 2026-12-23); the current milestone is M4.5, C++ performance, before the Python driver (M5).** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlite_mt_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
 
+## Performance
+
+Baseline of M4.5 (2026-12-23): sqlite-mt against SQLite 3.55.0 on 100,000 rows, every commit durable, Release builds on one development machine ([method, full results and profile](docs/benchmarks/README.md)). Concurrent writers on disjoint rows, WSL Ubuntu 22.04 with Clang:
+
+![Concurrent writers against SQLite, WSL](docs/benchmarks/baseline-linux-clang-writers.svg)
+
+Concurrent writers scale where SQLite's single writer does not (1.81x SQLite with 4 threads, 2.78x with 8 in WSL; on Windows not yet, 0.89x with 4). Single-threaded work is still several times slower than SQLite (0.02x to 0.25x); the profile points at per-page and per-row costs that M4.5 is to remove. These are pre-optimisation figures.
+
 ## Documents
 
 | Document | Contents |
@@ -26,6 +34,7 @@ sqlite-mt is an independent project. It is not affiliated with, sponsored by or 
 | [Testing strategy](docs/testing/strategy.md) | Test families and rules |
 | [Roadmap](docs/roadmap.md) | Milestones, backlog with acceptance criteria, risks, traceability |
 | [Progress](docs/progress.md) | Actual status, owner decisions, waivers |
+| [Benchmarks](docs/benchmarks/README.md) | sqlite-mt against SQLite: method, results, profile |
 | [Threat model](docs/threat-model.md) | Untrusted inputs, threats and mitigations |
 | [M0 review](docs/m0-review.md) | Owner decisions taken at the end of M0 |
 

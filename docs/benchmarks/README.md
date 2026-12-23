@@ -27,4 +27,63 @@ At scale 1 the tables have 100,000 rows. The tool prints a Markdown table and, w
 
 ## Results
 
-The baseline and its profile are M4.5-2's (to come in this directory).
+### Baseline (M4.5-2, 2026-12-23)
+
+sqlite-mt as of M4.5-1 (the code of bffd6d3) against SQLite 3.55.0, scale 1 (100,000 rows), 5 repetitions. One machine: Intel Core i7-12700H (14 cores, 20 threads), 32 GiB, NVMe SSD; Windows 11 Pro on NTFS, Balanced power plan, Defender real-time protection on; WSL 2 Ubuntu 22.04 (kernel 6.6.87.2) on ext4 inside its virtual disk. JSON: [Windows, MSVC 19.44](baseline-windows-msvc.json), [WSL, Clang 14](baseline-linux-clang.json).
+
+| Workload | Windows: sqlite-mt / SQLite | WSL: sqlite-mt / SQLite |
+|---|---|---|
+| insert, one commit each | 1.09 | 0.96 |
+| insert, one transaction | 0.02 | 0.02 |
+| point reads | 0.25 | 0.18 |
+| range reads (100 rows) | 0.11 | 0.12 |
+| updates (100 per transaction) | 0.20 | 0.22 |
+| deletes (100 per transaction) | 0.04 | 0.22 |
+| sort, ORDER BY b LIMIT 10 | 0.03 | 0.04 |
+| writers, disjoint rows, 1 thread | 0.54 | 0.77 |
+| writers, disjoint rows, 2 threads | 0.75 | 0.95 |
+| writers, disjoint rows, 4 threads | 0.89 | 1.81 |
+| writers, disjoint rows, 8 threads | 0.85 | 2.78 |
+| writers, a shared hot set, 4 threads | 0.91 | 1.40 |
+| point reads under a writer, 4 readers | 0.75 | 0.13 |
+
+![Concurrent writers, WSL](baseline-linux-clang-writers.svg)
+
+![Concurrent writers, Windows](baseline-windows-msvc-writers.svg)
+
+![Every workload, WSL](baseline-linux-clang-ratios.svg)
+
+![Every workload, Windows](baseline-windows-msvc-ratios.svg)
+
+Smaller tables gave sqlite-mt more: a Release run of the writers on Windows at scale 0.2 (20,000 rows) measured 1.38x SQLite with 2 threads, 2.10x with 4 and 3.03x with 8. With 100,000 rows SQLite's rate fell by about a third and sqlite-mt's by about two thirds: the commit costs more CPU as the tree grows (below).
+
+### Profile (M4.5-2)
+
+perf in WSL (Clang Release with frame pointers), counting only the samples inside each workload's sqlite-mt calls; strace for system calls and their times.
+
+- **Every page access re-checks the whole page.** `btree::read_page` verifies a page's layout (every cell's extent, sorted, no overlap) each time a page is read, at each level of every descent: 65% of point reads, 57% of an UPDATE workload (its commit included), 18% of a full scan. SQLite checks a page once, when it enters its cache, and checks overlaps only with `SQLITE_CELLSIZE_CHECK`. Pages are immutable shared copies here (`PageRef`), so a check can be kept with the page.
+- **A leaf is decoded and rebuilt for each row written.** `btree::insert_row` loads every cell of the leaf into a vector and writes the page back: 47% of the batched INSERT, 30% of the UPDATE workload's commit. It runs at apply, under the commit mutex, so it also caps concurrent writers.
+- **The commit reads each written row again.** Validation looks up the newest committed version of every written key, reaching the B-tree for rows that have no in-memory version (`VersionedTable::newest_accepted` → `btree::find_row`): 28% of the UPDATE workload.
+- **Scans copy every row.** A table scan hands rows over as pairs of strings, built and grown per row, then decodes every column: about 30% of the sort, beside `read_page`. The sort then orders all rows for `LIMIT 10`.
+- **A statement binds its table on every execution** (`Statement::bind_in`, a catalog lookup): 5-9% of short statements.
+- **I/O is not where single writers lose.** Per commit both engines write the same bytes and make one `fsync` of the WAL of about the same duration; sqlite-mt makes one `pwrite` per commit where SQLite makes about 15. The writer thread of SQLite is almost never on the CPU outside the sync; sqlite-mt's spends about 0.5 ms per transaction on it (the items above).
+- **Windows does not overlap commits** (0.89x with 4 writers, against 1.81x in WSL on the same machine). A hypothesis to test first: on NTFS a write that extends the file waits for a running `FlushFileBuffers` on it, so the next commit's WAL append, made under the commit mutex, waits for the previous sync, and group commit has nothing to group. SQLite's answer is to grow a file in chunks (`SQLITE_FCNTL_CHUNK_SIZE`).
+- **Retries on a hot set** were 33,857 in WSL for 4 writers (3,394 on Windows): conflicts are found late and retried at once.
+- Not the cause, checked: the periodic garbage collection (no change with it off) and WAL truncation (only at close).
+
+### Ranked optimisations (proposal, for the owner's approval)
+
+| Rank | Change | Workloads it should move | Roadmap task |
+|---|---|---|---|
+| 1 | Check and parse a page once, when the pager caches it, not on every read | all reads, UPDATE, DELETE, every commit | new |
+| 2 | Change a leaf in place (insert, replace or remove one cell as SQLite's `insertCell`/`dropCell`), rebuilding only to split or defragment | batched INSERT, UPDATE, DELETE, commit time under the mutex (concurrent writers) | new |
+| 3 | Windows: test the hypothesis above, then grow the WAL in chunks | Windows writers | new |
+| 4 | Validate without re-reading the B-tree: keep, per written key, what the transaction saw | UPDATE, DELETE, writers | M4.5-3, M4.5-4 |
+| 5 | The adaptive single-writer path, measured after 1, 2 and 4 | one writer | M4.5-8 |
+| 6 | Scans without a copy per row, decoding only the columns used | range reads, sort | M4.5-6 |
+| 7 | ORDER BY ... LIMIT k with a k-element heap (from M10) | sort | M10 item, moved if approved |
+| 8 | Keep a statement's binding while the schema does not change | short statements | new |
+| 9 | The WAL frame index by hash; then readers under a writer profiled again | reads under a writer | M4.5-5 |
+| 10 | The bounded schema cache (memory, not speed) | DDL | M4.5-7 |
+
+Also seen, minor: closing a database syncs twice even when its WAL is empty. Every change is measured before and after with the workloads it targets; the baseline above stays as published, and the full suite is run again at Gate M4.5.
