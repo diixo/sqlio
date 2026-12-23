@@ -85,7 +85,8 @@ std::size_t cell_extent(const std::uint8_t* base, std::size_t at, std::size_t en
 }  // namespace
 
 Result<Page> read_page(Pager& pager, PageNumber number) {
-  const Result<PageRef> bytes = pager.page(number);
+  bool checked = false;  // the pager's cached bytes, already found sound below
+  const Result<PageRef> bytes = pager.page(number, &checked);
   if (!bytes.ok()) return bytes.status();
   Page page;
   page.number = number;
@@ -104,6 +105,9 @@ Result<Page> read_page(Pager& pager, PageNumber number) {
   if (pointers_end > usable || pointers_end > content_start || content_start > usable) {
     return kBadPageHeader;
   }
+  // The rest of the check walks every cell; a cached page needs it once
+  // (M4.5-9): its bytes do not change while the pager holds them.
+  if (checked) return page;
   const std::uint8_t* base = page.bytes->data();
   const std::uint8_t* pointers = base + header_end;
   // Freeblocks, as SQLite's btreeComputeFreeSpace checks them: each at
@@ -148,6 +152,7 @@ Result<Page> read_page(Pager& pager, PageNumber number) {
   for (std::size_t i = 1; i < used.size(); ++i) {
     if (used[i].first < used[i - 1].second) return kOverlap;
   }
+  pager.mark_checked(number, page.bytes);
   return page;
 }
 

@@ -46,7 +46,9 @@ struct Page {
 };
 
 // Reads and checks a b-tree page: its type, its header, and that every cell
-// pointer lies within the page's cell content area.
+// pointer lies within the page's cell content area. The cell and freeblock
+// layout is checked once per page the pager caches, then trusted for as
+// long as the cache keeps those bytes (Pager::mark_checked).
 Result<Page> read_page(Pager& pager, PageNumber number);
 
 // One cell. `local` points into the page; `payload_size` counts the local

@@ -431,6 +431,101 @@ std::pair<std::string, PageNumber> standard_database(const TempDir& dir, const s
   return {path, static_cast<PageNumber>(root_of(*opened.pager, "t"))};
 }
 
+// A page's layout is checked once while the pager caches it: the cached
+// bytes never change, so later reads skip the check (M4.5-9).
+TEST(BtreeReadTest, ACachedPageIsCheckedOnce) {
+  TempDir dir;
+  const auto db = standard_database(dir, "once.db");
+  Opened opened(db.first);
+  EXPECT_EQ(opened.pager->cache_stats().checked_hits, 0u);
+  ASSERT_TRUE(btree::read_page(*opened.pager, db.second).ok());
+  EXPECT_EQ(opened.pager->cache_stats().checked_hits, 0u);  // the first read checks
+  ASSERT_TRUE(btree::read_page(*opened.pager, db.second).ok());
+  ASSERT_TRUE(btree::read_page(*opened.pager, db.second).ok());
+  EXPECT_EQ(opened.pager->cache_stats().checked_hits, 2u);
+  // The skipped check gives the same page.
+  const btree::Page page = btree::read_page(*opened.pager, db.second).value();
+  EXPECT_EQ(page.number, db.second);
+  EXPECT_FALSE(page.is_leaf());
+  EXPECT_GT(page.cell_count, 0u);
+}
+
+// A page that fails its check is never marked: every read reports it.
+TEST(BtreeReadTest, ACorruptPageIsCorruptOnEveryRead) {
+  TempDir dir;
+  const auto db = standard_database(dir, "again.db");
+  PageNumber leaf = 0;
+  {
+    Opened opened(db.first);
+    const btree::Page root = btree::read_page(*opened.pager, db.second).value();
+    leaf = btree::read_cell(root, 0, opened.pager->usable_size()).value().left_child;
+  }
+  std::vector<unsigned char> pointer(2);
+  sqlite_format::put_be(8, 2, pointer.data());  // a cell pointer inside the page header
+  test_support::overwrite_file(db.first, std::size_t{leaf - 1} * 1024 + 8, pointer);
+  Opened opened(db.first);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(btree::read_page(*opened.pager, leaf).status().code(), StatusCode::kCorrupt);
+  }
+  EXPECT_EQ(opened.pager->cache_stats().checked_hits, 0u);
+}
+
+// A page being written (dirty) is checked on every read, since its bytes
+// change; once written, the new bytes are checked again before being trusted.
+TEST(BtreeReadTest, AChangedPageIsCheckedAgain) {
+  TempDir dir;
+  const auto db = standard_database(dir, "changed.db");
+  OsVfs vfs;
+  const std::unique_ptr<File> file = std::move(vfs.open(db.first, {false, false})).value();  // writable
+  const std::unique_ptr<Pager> pager = std::move(Pager::open(*file)).value();
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  ASSERT_EQ(pager->cache_stats().checked_hits, 1u);
+  std::vector<std::uint8_t>* bytes = pager->modify(db.second).value();
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  EXPECT_EQ(pager->cache_stats().checked_hits, 1u);  // dirty: no skipped check
+  const std::vector<std::uint8_t> saved = *bytes;
+  sqlite_format::put_be(8, 2, bytes->data() + 12);  // its first cell pointer into the header
+  EXPECT_EQ(btree::read_page(*pager, db.second).status().code(), StatusCode::kCorrupt);
+  *bytes = saved;
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  const Status flushed = pager->flush();
+  ASSERT_TRUE(flushed.ok()) << flushed.to_string();
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());  // written: read and checked anew
+  EXPECT_EQ(pager->cache_stats().checked_hits, 1u);
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  EXPECT_EQ(pager->cache_stats().checked_hits, 2u);
+}
+
+// A check of a page's dirty copy says nothing of the committed bytes the
+// cache holds: after a discard a damaged committed page is still damaged.
+TEST(BtreeReadTest, ACheckOfADirtyCopyDoesNotMarkTheCachedPage) {
+  TempDir dir;
+  const auto db = standard_database(dir, "dirty.db");
+  PageNumber leaf = 0;
+  PageNumber other = 0;
+  {
+    Opened opened(db.first);
+    const btree::Page root = btree::read_page(*opened.pager, db.second).value();
+    leaf = btree::read_cell(root, 0, opened.pager->usable_size()).value().left_child;
+    other = btree::read_cell(root, 1, opened.pager->usable_size()).value().left_child;
+  }
+  std::vector<unsigned char> pointer(2);
+  sqlite_format::put_be(8, 2, pointer.data());  // a cell pointer inside the page header
+  test_support::overwrite_file(db.first, std::size_t{leaf - 1} * 1024 + 8, pointer);
+  OsVfs vfs;
+  const std::unique_ptr<File> file = std::move(vfs.open(db.first, {false, false})).value();  // writable
+  const std::unique_ptr<Pager> pager = std::move(Pager::open(*file)).value();
+  EXPECT_EQ(btree::read_page(*pager, leaf).status().code(), StatusCode::kCorrupt);  // now cached
+  const std::vector<std::uint8_t> sound = *pager->page(other).value();
+  *pager->modify(leaf).value() = sound;  // a sound dirty copy
+  ASSERT_TRUE(btree::read_page(*pager, leaf).ok());
+  pager->discard();
+  EXPECT_EQ(btree::read_page(*pager, leaf).status().code(), StatusCode::kCorrupt);
+  EXPECT_EQ(pager->cache_stats().checked_hits, 0u);
+}
+
 // A cell pointer into the free gap between the pointer array and the cell
 // content area is corrupt, even where the bytes there might parse.
 TEST(BtreeReadTest, ACellPointerOutsideTheContentAreaIsCorrupt) {

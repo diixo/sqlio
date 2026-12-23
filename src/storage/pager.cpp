@@ -81,7 +81,16 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   return pager;
 }
 
-Result<PageRef> Pager::page(PageNumber number) {
+Result<PageRef> Pager::page(PageNumber number) { return page(number, nullptr); }
+
+void Pager::mark_checked(PageNumber number, const PageRef& bytes) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  const auto it = cache_.find(number);
+  if (it != cache_.end() && it->second.bytes == bytes) it->second.checked = true;
+}
+
+Result<PageRef> Pager::page(PageNumber number, bool* checked) {
+  if (checked != nullptr) *checked = false;
   Wal* wal = nullptr;
   {
     std::lock_guard<std::mutex> guard(mutex_);
@@ -102,6 +111,10 @@ Result<PageRef> Pager::page(PageNumber number) {
     if (it != cache_.end()) {
       ++stats_.hits;
       lru_.splice(lru_.begin(), lru_, it->second.position);
+      if (checked != nullptr && it->second.checked) {
+        *checked = true;
+        ++stats_.checked_hits;
+      }
       return it->second.bytes;
     }
     ++stats_.misses;
@@ -199,6 +212,9 @@ Pager::CacheStats Pager::cache_stats() const {
 }
 
 void Pager::set_header(const sqlite_format::DatabaseHeader& header) noexcept {
+  // The usable size does not change while pages stay cached: a cached page
+  // marked checked (mark_checked) was checked against it. Reserved bytes
+  // make a file read-only, and use_wal() clears the cache.
   header_ = header;
   page_size_.store(header.page_size, std::memory_order_release);
   usable_size_.store(header.usable_size(), std::memory_order_release);

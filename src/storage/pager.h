@@ -86,6 +86,18 @@ class Pager {
   // SQLite.
   Result<PageRef> page(PageNumber number);
 
+  // As page(), and sets *checked to whether the bytes returned are the
+  // cache's and were marked by mark_checked() since they entered it. Cached
+  // bytes never change (nothing edits an entry; a commit drops it), so a
+  // check of them holds while the entry lives; dirty and uncached
+  // pages are never marked. Used by btree::read_page to check a page's
+  // layout once (M4.5-9).
+  Result<PageRef> page(PageNumber number, bool* checked);
+
+  // Marks page `number` as checked if the cache holds exactly `bytes` (not
+  // a dirty copy, nor bytes read before a commit that the cache did not take).
+  void mark_checked(PageNumber number, const PageRef& bytes);
+
   // Every page on the freelist (trunks and leaves), in chain order. CORRUPT
   // if the chain leaves the database, repeats a page, has a trunk with too
   // many leaves, or disagrees with the header's count.
@@ -172,6 +184,7 @@ class Pager {
     std::size_t hits = 0;
     std::size_t misses = 0;
     std::size_t cached_pages = 0;
+    std::size_t checked_hits = 0;  // page(number, &checked) found the page marked
   };
   CacheStats cache_stats() const;
 
@@ -197,6 +210,7 @@ class Pager {
   struct Entry {
     PageRef bytes;
     std::list<PageNumber>::iterator position;
+    bool checked = false;  // mark_checked() found these bytes
   };
   std::map<PageNumber, Entry> cache_;
   CacheStats stats_;
