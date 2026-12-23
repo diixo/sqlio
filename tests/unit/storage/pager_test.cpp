@@ -475,6 +475,51 @@ TEST(PagerTest, ConcurrentReadersGetCorrectPages) {
   EXPECT_LE(pager->cache_stats().cached_pages, 3u);
 }
 
+// A cache of at least 64 pages of the largest size is split into shards,
+// each with its own lock and LRU list (M4.5-5): readers on several threads
+// get the file's bytes, every read is counted once, and the cache keeps
+// within its budget while pages spread over the shards (more cached than
+// one shard may hold).
+TEST(PagerTest, AShardedCacheStaysBoundedAndCorrectUnderThreads) {
+  TempDir dir;
+  const std::string path = make_database(dir, "sharded.db", 512, 36000);
+  const std::vector<unsigned char> bytes = test_support::read_file(path);
+  OsVfs vfs;
+  auto file = open_file(vfs, path);
+  PagerOptions options;
+  options.cache_bytes = 64 * 65536;  // the smallest sharded cache: 8,192 pages of 512 bytes, 16 shards of 512
+  auto pager = open_pager(*file, options);
+  const PageNumber pages = pager->page_count();
+  ASSERT_GT(pages, 8192u + 512u) << "more pages than the cache holds";
+  constexpr int kReads = 20000;
+  std::atomic<int> errors{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&, t] {
+      unsigned state = static_cast<unsigned>(t) * 2654435761u + 7u;
+      for (int i = 0; i < kReads; ++i) {
+        state = state * 1103515245u + 12345u;
+        const PageNumber n = 1 + (state >> 4) % pages;
+        const Result<PageRef> page = pager->page(n);
+        if (!page.ok() || !std::equal(page.value()->begin(), page.value()->end(),
+                                      bytes.begin() + static_cast<std::ptrdiff_t>((n - 1) * 512))) {
+          ++errors;
+        }
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  EXPECT_EQ(errors.load(), 0);
+  const Pager::CacheStats stats = pager->cache_stats();
+  EXPECT_EQ(stats.hits + stats.misses, 4u * kReads);
+  EXPECT_LE(stats.cached_pages, 8192u);
+  EXPECT_GT(stats.cached_pages, 512u) << "spread over the shards";
+  EXPECT_EQ(stats.shards, 16u);
+  PagerOptions small;
+  small.cache_bytes = 64 * 65536 - 1;  // below 64 pages of the largest size: one shard, an exact LRU
+  EXPECT_EQ(open_pager(*file, small)->cache_stats().shards, 1u);
+}
+
 // I/O failures reach the caller.
 TEST(PagerTest, ReadFailuresAreReported) {
   MemoryVfs vfs;

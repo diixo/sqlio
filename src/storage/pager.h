@@ -8,6 +8,7 @@
 #include "format/database_header.h"
 #include "vfs/vfs.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -204,15 +205,16 @@ class Pager {
     std::size_t misses = 0;
     std::size_t cached_pages = 0;
     std::size_t checked_hits = 0;  // page(number, &checked) found the page marked
+    std::size_t shards = 0;        // how many parts the cache is split into (M4.5-5)
   };
   CacheStats cache_stats() const;
 
  private:
-  Pager(File& file, PagerOptions options) : file_(file), options_(options) {}
+  Pager(File& file, PagerOptions options);
 
   File& file_;
   const PagerOptions options_;
-  Wal* wal_ = nullptr;
+  std::atomic<Wal*> wal_{nullptr};  // read by readers without mutex_
   bool is_new_ = false;
   sqlite_format::DatabaseHeader header_;
   sqlite_format::Writability writability_;
@@ -224,16 +226,47 @@ class Pager {
   PageNumber pages_in_file_ = 0;      // the file's size in pages, rounded up
   bool count_check_deferred_ = false; // the header count exceeds the file (wal_follows)
 
+  // The writing state and the header. Never taken while a shard's mutex is
+  // held (a writer holding it takes shards' mutexes to drop pages).
   mutable std::mutex mutex_;
-  std::list<PageNumber> lru_;  // front: most recently used
+
+  // The cache of committed pages, split by page number into shards with a
+  // mutex and an LRU list each, so that readers on different threads do
+  // not queue on one lock (M4.5-5, after a profile of reads under a
+  // writer). A cache of less than 64 pages of the largest size is one
+  // shard: an exact LRU over all of it.
   struct Entry {
     PageRef bytes;
     std::list<PageNumber>::iterator position;
     bool checked = false;  // mark_checked() found these bytes
   };
-  std::map<PageNumber, Entry> cache_;
-  CacheStats stats_;
-  std::uint64_t epoch_ = 0;  // moves on when dirty pages go or the WAL changes
+  struct Shard {
+    std::mutex mutex;
+    std::list<PageNumber> lru;  // front: most recently used
+    std::map<PageNumber, Entry> cache;
+    std::size_t hits = 0;
+    std::size_t misses = 0;
+    std::size_t checked_hits = 0;
+  };
+  static constexpr std::size_t kMaxShards = 16;
+  mutable std::array<Shard, kMaxShards> shards_;
+  std::size_t shard_count_ = 1;  // fixed at open from PagerOptions::cache_bytes
+  Shard& shard_of(PageNumber number) const noexcept { return shards_[number % shard_count_]; }
+  std::size_t shard_capacity() const noexcept;  // pages per shard, at the current page size
+  void drop_cached(PageNumber number) noexcept;  // takes the page's shard's mutex
+  void drop_all_cached() noexcept;
+
+  // Moves on, before the cached pages concerned are dropped, when dirty
+  // pages go or the WAL changes: a page read before it is not cached.
+  std::atomic<std::uint64_t> epoch_{0};
+  // Whether there are dirty pages (dirty_ not empty): while there are none,
+  // page() takes mutex_ only for a miss read from the file (for its size).
+  // A reader that sees none gets the committed state, as if it had read
+  // just before the next change; the pages of its own table cannot change
+  // meanwhile: readers of a table hold its latch shared, a writer changes
+  // its pages only under it exclusively (see Writing below).
+  std::atomic<bool> has_dirty_{false};
+  std::atomic<std::size_t> dirty_checked_hits_{0};
 
   // Writing state: dirty pages and what to restore on discard().
   std::map<PageNumber, std::shared_ptr<std::vector<std::uint8_t>>> dirty_;

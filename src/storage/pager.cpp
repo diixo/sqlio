@@ -81,6 +81,33 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   return pager;
 }
 
+Pager::Pager(File& file, PagerOptions options) : file_(file), options_(options) {
+  // Enough pages for shards to stay useful at any page size (64 KiB at most).
+  shard_count_ = options_.cache_bytes >= 64 * std::size_t{65536} ? kMaxShards : 1;
+}
+
+std::size_t Pager::shard_capacity() const noexcept {
+  return std::max<std::size_t>(1, options_.cache_bytes / page_size() / shard_count_);
+}
+
+void Pager::drop_cached(PageNumber number) noexcept {
+  SQLITE_MT_TEST_POINT("storage.pager.drop_cached.before");
+  Shard& shard = shard_of(number);
+  std::lock_guard<std::mutex> guard(shard.mutex);
+  const auto it = shard.cache.find(number);
+  if (it == shard.cache.end()) return;
+  shard.lru.erase(it->second.position);
+  shard.cache.erase(it);
+}
+
+void Pager::drop_all_cached() noexcept {
+  for (std::size_t i = 0; i < shard_count_; ++i) {
+    std::lock_guard<std::mutex> guard(shards_[i].mutex);
+    shards_[i].cache.clear();
+    shards_[i].lru.clear();
+  }
+}
+
 bool PagerOptions::default_trust_written_pages() noexcept {
 #ifdef NDEBUG
   return true;
@@ -92,14 +119,18 @@ bool PagerOptions::default_trust_written_pages() noexcept {
 Result<PageRef> Pager::page(PageNumber number) { return page(number, nullptr); }
 
 void Pager::mark_checked(PageNumber number, const PageRef& bytes) {
-  std::lock_guard<std::mutex> guard(mutex_);
-  const auto dirty = dirty_.find(number);
-  if (dirty != dirty_.end()) {
-    if (dirty->second == bytes) checked_dirty_.insert(number);
-    return;
+  if (has_dirty_.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> guard(mutex_);
+    const auto dirty = dirty_.find(number);
+    if (dirty != dirty_.end()) {
+      if (dirty->second == bytes) checked_dirty_.insert(number);
+      return;
+    }
   }
-  const auto it = cache_.find(number);
-  if (it != cache_.end() && it->second.bytes == bytes) it->second.checked = true;
+  Shard& shard = shard_of(number);
+  std::lock_guard<std::mutex> guard(shard.mutex);
+  const auto it = shard.cache.find(number);
+  if (it != shard.cache.end() && it->second.bytes == bytes) it->second.checked = true;
 }
 
 void Pager::keep_checked(PageNumber number) {
@@ -110,45 +141,48 @@ void Pager::keep_checked(PageNumber number) {
 
 Result<PageRef> Pager::page(PageNumber number, bool* checked) {
   if (checked != nullptr) *checked = false;
-  Wal* wal = nullptr;
-  {
-    std::lock_guard<std::mutex> guard(mutex_);
-    wal = wal_;
-  }
+  Wal* wal = wal_.load(std::memory_order_acquire);
   // After a failed WAL write or sync nothing read is trustworthy until the
   // database is reopened and recovered.
   if (wal != nullptr && wal->failed()) return kWalFailed;
   if (number == 0 || number > page_count_) return kPageOutOfRange;
   if (number == sqlite_format::lock_byte_page(page_size())) return kLockBytePage;
-  std::uint64_t epoch = 0;
-  {
+  if (has_dirty_.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> guard(mutex_);
-    epoch = epoch_;
     const auto dirty = dirty_.find(number);
     if (dirty != dirty_.end()) {
       if (checked != nullptr && checked_dirty_.count(number) != 0) {
         *checked = true;
-        ++stats_.checked_hits;
+        dirty_checked_hits_.fetch_add(1, std::memory_order_relaxed);
       }
       return PageRef(dirty->second);
     }
-    const auto it = cache_.find(number);
-    if (it != cache_.end()) {
-      ++stats_.hits;
-      lru_.splice(lru_.begin(), lru_, it->second.position);
+  }
+  Shard& shard = shard_of(number);
+  std::uint64_t epoch = 0;
+  {
+    std::lock_guard<std::mutex> guard(shard.mutex);
+    const auto it = shard.cache.find(number);
+    if (it != shard.cache.end()) {
+      ++shard.hits;
+      shard.lru.splice(shard.lru.begin(), shard.lru, it->second.position);
       if (checked != nullptr && it->second.checked) {
         *checked = true;
-        ++stats_.checked_hits;
+        ++shard.checked_hits;
       }
       return it->second.bytes;
     }
-    ++stats_.misses;
+    ++shard.misses;
+    // Before the read: a commit, discard or WAL switch moves the epoch on
+    // before it drops the pages it changed, so bytes read before that are
+    // either not cached (the epoch moved) or dropped (cached before it).
+    epoch = epoch_.load(std::memory_order_acquire);
+    wal = wal_.load(std::memory_order_acquire);  // after the epoch: a WAL switched to since moved it
   }
 
-  // Read without the lock. A commit, discard or WAL switch
-  // meanwhile moves epoch_ on: then the bytes read may be older than the
-  // page now is, and are not cached (the caller gets them: a reader of the
-  // page's table holds its latch, so for it they are current).
+  // Read without a lock. The bytes may be older than the page now is; they
+  // are then not cached (the caller gets them: a reader of the page's table
+  // holds its latch, so for it they are current).
   PageRef page;
   if (wal != nullptr) {  // committed to the WAL: newer than the file
     Result<PageRef> from_wal = wal->read(number);
@@ -162,16 +196,16 @@ Result<PageRef> Pager::page(PageNumber number, bool* checked) {
   }
   SQLITE_MT_TEST_POINT("storage.pager.page.before_cache");
 
-  std::lock_guard<std::mutex> guard(mutex_);
-  if (epoch_ != epoch) return page;  // possibly stale: not cached
-  const auto it = cache_.find(number);
-  if (it != cache_.end()) return it->second.bytes;  // another thread read it meanwhile
-  lru_.push_front(number);
-  cache_.emplace(number, Entry{page, lru_.begin()});
-  const std::size_t capacity = std::max<std::size_t>(1, options_.cache_bytes / page_size());
-  while (cache_.size() > capacity) {
-    cache_.erase(lru_.back());
-    lru_.pop_back();
+  std::lock_guard<std::mutex> guard(shard.mutex);
+  if (epoch_.load(std::memory_order_acquire) != epoch) return page;  // possibly stale: not cached
+  const auto it = shard.cache.find(number);
+  if (it != shard.cache.end()) return it->second.bytes;  // another thread read it meanwhile
+  shard.lru.push_front(number);
+  shard.cache.emplace(number, Entry{page, shard.lru.begin()});
+  const std::size_t capacity = shard_capacity();
+  while (shard.cache.size() > capacity) {
+    shard.cache.erase(shard.lru.back());
+    shard.lru.pop_back();
   }
   return page;
 }
@@ -230,9 +264,16 @@ Result<std::vector<PageNumber>> Pager::freelist() {
 }
 
 Pager::CacheStats Pager::cache_stats() const {
-  std::lock_guard<std::mutex> guard(mutex_);
-  CacheStats stats = stats_;
-  stats.cached_pages = cache_.size();
+  CacheStats stats;
+  for (std::size_t i = 0; i < shard_count_; ++i) {
+    std::lock_guard<std::mutex> guard(shards_[i].mutex);
+    stats.hits += shards_[i].hits;
+    stats.misses += shards_[i].misses;
+    stats.checked_hits += shards_[i].checked_hits;
+    stats.cached_pages += shards_[i].cache.size();
+  }
+  stats.checked_hits += dirty_checked_hits_.load(std::memory_order_relaxed);
+  stats.shards = shard_count_;
   return stats;
 }
 
@@ -270,6 +311,7 @@ Status Pager::initialize(std::uint32_t page_size) {
   sqlite_format::put_be(page_size == 65536 ? 0 : page_size, 2,
                         page1->data() + sqlite_format::kHeaderSize + 5);  // content start
   dirty_[1] = page1;
+  has_dirty_.store(true, std::memory_order_release);
   page_count_ = 1;
   is_new_ = false;
   return Status::Ok();
@@ -292,6 +334,7 @@ Result<std::vector<std::uint8_t>*> Pager::modify(PageNumber number) {
   auto copy = std::make_shared<std::vector<std::uint8_t>>(*current.value());
   std::vector<std::uint8_t>* bytes = copy.get();
   dirty_[number] = std::move(copy);
+  has_dirty_.store(true, std::memory_order_release);
   return bytes;
 }
 
@@ -323,6 +366,7 @@ Result<PageNumber> Pager::allocate() {
     if (number == sqlite_format::lock_byte_page(page_size())) number = ++page_count_;
     dirty_[number] =
         std::make_shared<std::vector<std::uint8_t>>(std::size_t{page_size()}, std::uint8_t{0});
+    has_dirty_.store(true, std::memory_order_release);
     return number;
   }
   const Result<std::vector<std::uint8_t>*> bytes = modify(number);
@@ -371,7 +415,7 @@ bool Pager::has_changes() const {
 }
 
 Status Pager::flush() {
-  if (wal_ != nullptr) {
+  if (wal_.load() != nullptr) {
     const Status written = write_commit();
     if (!written.ok()) return written;
     const Status synced = sync();
@@ -380,7 +424,7 @@ Status Pager::flush() {
     // that fails does not undo it (the WAL stays complete and is tried
     // again after the next commit).
     if (options_.autocheckpoint_frames > 0 &&
-        wal_->frame_count() - wal_->checkpointed_frame_count() >= options_.autocheckpoint_frames) {
+        wal_.load()->frame_count() - wal_.load()->checkpointed_frame_count() >= options_.autocheckpoint_frames) {
       (void)checkpoint(CheckpointMode::kPassive);
     }
     return Status::Ok();
@@ -414,13 +458,12 @@ Status Pager::flush() {
   std::lock_guard<std::mutex> guard(mutex_);
   set_header(written);
   file_size_ = std::max<std::uint64_t>(file_size_, std::uint64_t{page_count_} * page_size());
-  for (auto& entry : dirty_) {  // the written pages become the cached ones
-    cache_.erase(entry.first);
-    lru_.remove(entry.first);
-  }
+  ++epoch_;  // first: pages read before this are not cached (see page())
+  for (auto& entry : dirty_) drop_cached(entry.first);  // the written pages become the cached ones
+  SQLITE_MT_TEST_POINT("storage.pager.commit.dropped");
   dirty_.clear();
   checked_dirty_.clear();
-  ++epoch_;  // pages read before this are not cached
+  has_dirty_.store(false, std::memory_order_release);
   return Status::Ok();
 }
 
@@ -432,6 +475,7 @@ void Pager::discard() noexcept {
   is_new_ = saved_is_new_;
   dirty_.clear();
   checked_dirty_.clear();
+  has_dirty_.store(false, std::memory_order_release);
   ++epoch_;  // pages read before this are not cached
 }
 
@@ -479,10 +523,9 @@ Status Pager::use_wal(Wal& wal) {
   }
   {
     std::lock_guard<std::mutex> guard(mutex_);
-    wal_ = &wal;
-    cache_.clear();
-    lru_.clear();
-    ++epoch_;
+    wal_.store(&wal, std::memory_order_release);
+    ++epoch_;  // first: pages read before this are not cached (see page())
+    drop_all_cached();
   }
   if (!writability_.writable) return Status::Ok();  // read through the WAL only
   if (header_.write_version != 2 || header_.read_version != 2) {
@@ -520,14 +563,14 @@ Status Pager::use_wal(Wal& wal) {
     header_.change_counter = counter;
     header_.version_valid_for = counter;
     header_.sqlite_version = kWriterVersion;
-    cache_.erase(1);
-    lru_.remove(1);
+    ++epoch_;  // first: page 1 read from the file before the write is not cached
+    drop_cached(1);
   }
   return Status::Ok();
 }
 
 Status Pager::write_commit() {
-  if (wal_ == nullptr) return kNoWal;
+  if (wal_.load() == nullptr) return kNoWal;
   if (!writability_.writable) return kReadOnlyFile;
   if (!has_changes()) return Status::Ok();
   // Page 1 goes in if it changed or its header would (page count, freelist,
@@ -562,32 +605,31 @@ Status Pager::write_commit() {
     std::lock_guard<std::mutex> guard(mutex_);
     for (const auto& entry : dirty_) pages.emplace(entry.first, entry.second);
   }
-  const Status appended = wal_->append_commit(pages, page_count_);
+  const Status appended = wal_.load()->append_commit(pages, page_count_);
   if (!appended.ok()) return appended;
   std::lock_guard<std::mutex> guard(mutex_);
   set_header(written);
-  for (const auto& entry : dirty_) {  // read back from the WAL from now on
-    cache_.erase(entry.first);
-    lru_.remove(entry.first);
-  }
+  ++epoch_;  // first: pages read before this are not cached (see page())
+  for (const auto& entry : dirty_) drop_cached(entry.first);  // read back from the WAL from now on
+  SQLITE_MT_TEST_POINT("storage.pager.commit.dropped");
   dirty_.clear();
   checked_dirty_.clear();
-  ++epoch_;  // pages read before this are not cached
+  has_dirty_.store(false, std::memory_order_release);
   return Status::Ok();
 }
 
 Status Pager::sync() {
-  if (wal_ == nullptr) return kNoWal;
-  return wal_->sync();
+  if (wal_.load() == nullptr) return kNoWal;
+  return wal_.load()->sync();
 }
 
 std::uint64_t Pager::wal_uncheckpointed_frames() const {
-  if (wal_ == nullptr) return 0;
-  return wal_->uncheckpointed_frames();
+  if (wal_.load() == nullptr) return 0;
+  return wal_.load()->uncheckpointed_frames();
 }
 
 Result<CheckpointResult> Pager::checkpoint(CheckpointMode mode) {
-  if (wal_ == nullptr) return kNoWal;
+  if (wal_.load() == nullptr) return kNoWal;
   if (!writability_.writable) return kReadOnlyFile;
   if (has_changes()) return kPendingChanges;
   {
@@ -596,7 +638,7 @@ Result<CheckpointResult> Pager::checkpoint(CheckpointMode mode) {
     std::lock_guard<std::mutex> guard(mutex_);
     file_size_ = std::max<std::uint64_t>(file_size_, std::uint64_t{page_count_} * page_size());
   }
-  const Result<CheckpointResult> result = wal_->checkpoint(file_, mode);
+  const Result<CheckpointResult> result = wal_.load()->checkpoint(file_, mode);
   if (!result.ok()) return result.status();
   std::lock_guard<std::mutex> guard(mutex_);
   file_size_ = std::uint64_t{page_count_} * page_size();

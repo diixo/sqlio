@@ -544,5 +544,107 @@ TEST(CheckpointTest, APageReadBeforeACommitIsNotCachedOverIt) {
   EXPECT_EQ(rows_seen_by_sqlite_mt(s), 3);
 }
 
+// M4.5-5's order inside a commit, which only a test that stops a commit
+// halfway can show: the epoch moves before the changed pages are dropped
+// from the cache, so a reader that read a page before the commit and comes
+// to cache it once the drops are done finds the epoch moved and does not.
+TEST(CheckpointTest, AReaderReleasedAfterTheDropsDoesNotCacheItsCopy) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  Storage s = open_or_throw(vfs, "/db/drops.db", created());
+  write_rows(s, 1, 3);
+  require_ok(s.pager->flush(), "commit");
+  const PageNumber root = table_definition(*s.pager, "t").value().root;
+
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool parked = false;
+  bool released = false;
+  std::atomic<std::thread::id> reader_id{};
+  test_points::ScopedHandler park("storage.pager.page.before_cache", [&] {
+    if (std::this_thread::get_id() != reader_id.load()) return;
+    std::unique_lock<std::mutex> lock(mutex);
+    parked = true;
+    changed.notify_all();
+    changed.wait_for(lock, std::chrono::seconds(30), [&] { return released; });
+  });
+  std::vector<std::uint8_t> old_bytes;
+  std::thread reader([&] {
+    reader_id.store(std::this_thread::get_id());
+    const Result<PageRef> page = s.pager->page(root);  // parks with the old bytes
+    if (page.ok()) old_bytes = *page.value();
+  });
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(changed.wait_for(lock, std::chrono::seconds(30), [&] { return parked; }));
+  }
+  const auto release_reader = [&] {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      released = true;
+      changed.notify_all();
+    }
+    if (reader.joinable()) reader.join();
+  };
+  // Inside the commit, after its drops: the reader goes on and finishes.
+  test_points::ScopedHandler dropped("storage.pager.commit.dropped", [&] {
+    if (std::this_thread::get_id() != reader_id.load()) release_reader();
+  });
+  try {
+    write_rows(s, 2, 2, 90);  // rewrites row 2 on the root leaf
+    require_ok(s.pager->flush(), "commit");
+  } catch (...) {
+    release_reader();
+    throw;
+  }
+  release_reader();
+  const std::vector<std::uint8_t> now = *s.pager->page(root).value();
+  EXPECT_NE(now, old_bytes) << "the reader's copy from before the commit was cached";
+  EXPECT_EQ(rows_seen_by_sqlite_mt(s), 3);
+}
+
+// And while a commit drops its pages there are still dirty pages: a reader
+// that comes then waits for the commit (mutex_) instead of taking the old
+// copy still cached, and reads the committed page.
+TEST(CheckpointTest, AReaderDuringTheDropsWaitsForTheCommit) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  MemoryVfs vfs;
+  Storage s = open_or_throw(vfs, "/db/during.db", created());
+  write_rows(s, 1, 3);
+  require_ok(s.pager->flush(), "commit");
+  const PageNumber root = table_definition(*s.pager, "t").value().root;
+  const std::vector<std::uint8_t> old_bytes = *s.pager->page(root).value();  // cached
+
+  const std::thread::id writer = std::this_thread::get_id();
+  std::atomic<bool> started{false};
+  std::atomic<bool> done{false};
+  bool done_during_commit = false;
+  std::vector<std::uint8_t> read;
+  std::thread reader;
+  test_points::ScopedHandler drop("storage.pager.drop_cached.before", [&] {
+    if (std::this_thread::get_id() != writer || started.exchange(true)) return;
+    reader = std::thread([&] {
+      const Result<PageRef> page = s.pager->page(root);
+      if (page.ok()) read = *page.value();
+      done = true;
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (!done && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    done_during_commit = done;
+  });
+  try {
+    write_rows(s, 2, 2, 90);
+    require_ok(s.pager->flush(), "commit");
+  } catch (...) {
+    if (reader.joinable()) reader.join();
+    throw;
+  }
+  if (reader.joinable()) reader.join();
+  ASSERT_TRUE(started.load());
+  EXPECT_FALSE(done_during_commit) << "a reader took a page while the commit was dropping it";
+  EXPECT_NE(read, old_bytes);
+  EXPECT_EQ(read, *s.pager->page(root).value());
+}
+
 }  // namespace
 }  // namespace sqlite_mt
