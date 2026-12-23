@@ -67,9 +67,15 @@ perf in WSL (Clang Release with frame pointers), counting only the samples insid
 - **Scans copy every row.** A table scan hands rows over as pairs of strings, built and grown per row, then decodes every column: about 30% of the sort, beside `read_page`. The sort then orders all rows for `LIMIT 10`.
 - **A statement binds its table on every execution** (`Statement::bind_in`, a catalog lookup): 5-9% of short statements.
 - **I/O is not where single writers lose.** Per commit both engines write the same bytes and make one `fsync` of the WAL of about the same duration; sqlite-mt makes one `pwrite` per commit where SQLite makes about 15. The writer thread of SQLite is almost never on the CPU outside the sync; sqlite-mt's spends about 0.5 ms per transaction on it (the items above).
-- **Windows does not overlap commits** (0.89x with 4 writers, against 1.81x in WSL on the same machine). A hypothesis to test first: on NTFS a write that extends the file waits for a running `FlushFileBuffers` on it, so the next commit's WAL append, made under the commit mutex, waits for the previous sync, and group commit has nothing to group. SQLite's answer is to grow a file in chunks (`SQLITE_FCNTL_CHUNK_SIZE`).
+- **Windows does not overlap commits** (0.89x with 4 writers, against 1.81x in WSL on the same machine). A hypothesis to test first: on NTFS a write that extends the file waits for a running `FlushFileBuffers` on it, so the next commit's WAL append, made under the commit mutex, waits for the previous sync, and group commit has nothing to group. SQLite's answer is to grow a file in chunks (`SQLITE_FCNTL_CHUNK_SIZE`). *Update (M4.5-11): refuted, and the figure did not reproduce; see below.*
 - **Retries on a hot set** were 33,857 in WSL for 4 writers (3,394 on Windows): conflicts are found late and retried at once.
 - Not the cause, checked: the periodic garbage collection (no change with it off) and WAL truncation (only at close).
+
+### Windows writers (M4.5-11, 2026-12-23)
+
+The baseline's Windows figures for concurrent writers (0.89x SQLite with 4 threads, 0.85x with 8) did not reproduce. The baseline code itself (`ac9df54`, built again) measured, in the same session as `main` after M4.5-10, 2.0x to 2.4x SQLite with 4 writers and 3.9x to 4.1x with 8, as `main` did (2.0x to 2.2x and 3.8x to 4.2x, three runs). The disk of the development machine changes speed several times over between sessions (SQLite's own rate for one writer ranged from about 300 to 1,600 commits a second), and the baseline run caught a bad moment for these workloads; the published JSON stays as it was measured and the Gate M4.5 run replaces it.
+
+The hypothesis was tested apart from sqlite-mt with a probe: one thread writing 32 KiB and calling `FlushFileBuffers` in a loop, another timing its own 32 KiB writes to the same file. On a synchronous handle each write waited for the flush (median 9 to 52 ms against 2.3 ms per flush), whether it extended the file or not; on a second handle to the same file, or on another file, writes took 60 to 130 us. With `FILE_FLAG_OVERLAPPED`, which the VFS has used since M3-14 for this reason, writes took 60 to 90 us in both cases: appends do not wait for a sync, so growing the WAL in chunks would not change anything.
 
 ### Ranked optimisations (approved by the owner, 2026-12-23)
 
@@ -77,7 +83,7 @@ perf in WSL (Clang Release with frame pointers), counting only the samples insid
 |---|---|---|---|
 | 1 | Check and parse a page once, when the pager caches it, not on every read | all reads, UPDATE, DELETE, every commit | M4.5-9 |
 | 2 | Change a leaf in place (insert, replace or remove one cell as SQLite's `insertCell`/`dropCell`), rebuilding only to split or defragment | batched INSERT, UPDATE, DELETE, commit time under the mutex (concurrent writers) | M4.5-10 |
-| 3 | Windows: test the hypothesis above, then grow the WAL in chunks | Windows writers | M4.5-11 |
+| 3 | Windows: test the hypothesis above, then grow the WAL in chunks (done: refuted, nothing to change) | Windows writers | M4.5-11 |
 | 4 | Validate without re-reading the B-tree: keep, per written key, what the transaction saw | UPDATE, DELETE, writers | M4.5-3, M4.5-4 |
 | 5 | The adaptive single-writer path, measured after 1, 2 and 4 | one writer | M4.5-8 |
 | 6 | Scans without a copy per row, decoding only the columns used | range reads, sort | M4.5-6 |

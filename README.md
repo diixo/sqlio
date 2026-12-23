@@ -19,7 +19,7 @@ Baseline of M4.5 (2026-12-23): sqlite-mt against SQLite 3.55.0 on 100,000 rows, 
 
 ![Concurrent writers against SQLite, WSL](docs/benchmarks/baseline-linux-clang-writers.svg)
 
-Concurrent writers scale where SQLite's single writer does not (1.81x SQLite with 4 threads, 2.78x with 8 in WSL; on Windows not yet, 0.89x with 4). Single-threaded work is still several times slower than SQLite (0.02x to 0.25x); the profile points at per-page and per-row costs that M4.5 is to remove. These are pre-optimisation figures.
+Concurrent writers scale where SQLite's single writer does not (1.81x SQLite with 4 threads, 2.78x with 8 in WSL; on Windows the baseline run showed 0.89x with 4, which re-runs of the same code did not reproduce: 2.0x to 2.4x with 4 and 3.9x to 4.1x with 8, see M4.5-11). Single-threaded work is still several times slower than SQLite (0.02x to 0.25x); the profile points at per-page and per-row costs that M4.5 is to remove. These are pre-optimisation figures.
 
 ## Documents
 
