@@ -406,10 +406,49 @@ PyObject* connection_prepare(PyObject* self, PyObject* arg) {
   return result;
 }
 
+// executescript(sql: str) -> None: runs each statement of the text in turn,
+// stepping each to its end and dropping its rows (as sqlite3_exec), and stops
+// at the first error. The GIL is released around each engine call.
+PyObject* connection_executescript(PyObject* self, PyObject* arg) {
+  ConnectionObject* c = as_connection(self);
+  if (!PyUnicode_Check(arg)) return PyErr_Format(PyExc_TypeError, "sql must be str");
+  Py_ssize_t size = 0;
+  const char* utf8 = PyUnicode_AsUTF8AndSize(arg, &size);
+  if (utf8 == nullptr) return nullptr;
+  if (size > INT_MAX) return raise_error("SQL text too long", kTooBig);
+  Enter enter(c);
+  if (!enter) return enter.refuse();
+  if (c->db == nullptr) return raise_closed();
+  sqlio_db* db = c->db;
+  const char* sql = utf8;  // arg is held by the caller for the whole call
+  const char* const end = utf8 + size;
+  int rc = SQLIO_OK;
+  Py_BEGIN_ALLOW_THREADS
+  while (rc == SQLIO_OK && sql < end) {
+    sqlio_stmt* stmt = nullptr;
+    const char* tail = nullptr;
+    rc = sqlio_prepare_v2(db, sql, static_cast<int>(end - sql), &stmt, &tail);
+    if (rc != SQLIO_OK) break;
+    if (stmt != nullptr) {
+      do {
+        rc = sqlio_step(stmt);
+      } while (rc == SQLIO_ROW);
+      if (rc == SQLIO_DONE) rc = SQLIO_OK;
+      sqlio_finalize(stmt);  // keeps the step's error for errmsg
+    }
+    if (tail == nullptr || tail <= sql) break;  // no progress: nothing more
+    sql = tail;
+  }
+  Py_END_ALLOW_THREADS
+  if (rc != SQLIO_OK) return raise_from(db, rc);
+  Py_RETURN_NONE;
+}
+
 PyMethodDef kConnectionMethods[] = {
     {"close", connection_close, METH_NOARGS, "Close (once the last statement is finalized)."},
     {"interrupt", connection_interrupt, METH_NOARGS, "Interrupt the running statement (any thread)."},
     {"prepare", connection_prepare, METH_O, "prepare(sql) -> (Statement or None, tail)."},
+    {"executescript", connection_executescript, METH_O, "executescript(sql): run every statement of the text."},
     {"changes", connection_changes, METH_NOARGS, "Rows the last statement changed."},
     {"total_changes", connection_total_changes, METH_NOARGS, "Rows changed since the connection opened."},
     {"last_insert_rowid", connection_last_insert_rowid, METH_NOARGS, "The last inserted rowid."},
@@ -656,7 +695,9 @@ PyObject* statement_finalize(PyObject* self, PyObject* /*unused*/) {
   Py_RETURN_NONE;
 }
 
-PyObject* column_value(sqlio_stmt* stmt, int i) {
+// A column of the current row: TEXT as str, or as bytes when raw_text (for
+// the DB-API layer's text_factory).
+PyObject* column_value(sqlio_stmt* stmt, int i, bool raw_text) {
   switch (sqlio_column_type(stmt, i)) {
     case SQLIO_INTEGER:
       return PyLong_FromLongLong(sqlio_column_int64(stmt, i));
@@ -665,6 +706,7 @@ PyObject* column_value(sqlio_stmt* stmt, int i) {
     case SQLIO_TEXT: {
       const char* text = reinterpret_cast<const char*>(sqlio_column_text(stmt, i));
       const int n = sqlio_column_bytes(stmt, i);
+      if (raw_text) return PyBytes_FromStringAndSize(text != nullptr ? text : "", text != nullptr ? n : 0);
       return PyUnicode_DecodeUTF8(text != nullptr ? text : "", text != nullptr ? n : 0, "strict");
     }
     case SQLIO_BLOB: {
@@ -677,9 +719,12 @@ PyObject* column_value(sqlio_stmt* stmt, int i) {
   }
 }
 
-// row() -> tuple: the current row's values (int, float, str, bytes, None).
-PyObject* statement_row(PyObject* self, PyObject* /*unused*/) {
+// row(raw_text=False) -> tuple: the current row's values (int, float, str,
+// bytes, None); TEXT as bytes when raw_text.
+PyObject* statement_row(PyObject* self, PyObject* args) {
   StatementObject* s = as_statement(self);
+  int raw_text = 0;
+  if (!PyArg_ParseTuple(args, "|p:row", &raw_text)) return nullptr;
   Enter enter(s->connection);
   if (!enter) return enter.refuse();
   if (!usable(s)) return nullptr;
@@ -687,7 +732,7 @@ PyObject* statement_row(PyObject* self, PyObject* /*unused*/) {
   PyObject* row = PyTuple_New(n);
   if (row == nullptr) return nullptr;
   for (int i = 0; i < n; ++i) {
-    PyObject* v = column_value(s->stmt, i);
+    PyObject* v = column_value(s->stmt, i, raw_text != 0);
     if (v == nullptr) {
       Py_DECREF(row);
       return nullptr;
@@ -695,6 +740,27 @@ PyObject* statement_row(PyObject* self, PyObject* /*unused*/) {
     PyTuple_SetItem(row, i, v);  // steals v
   }
   return row;
+}
+
+// column_types() -> tuple of int: the current row's value types (SQLIO_INTEGER,
+// SQLIO_FLOAT, SQLIO_TEXT, SQLIO_BLOB or SQLIO_NULL).
+PyObject* statement_column_types(PyObject* self, PyObject* /*unused*/) {
+  StatementObject* s = as_statement(self);
+  Enter enter(s->connection);
+  if (!enter) return enter.refuse();
+  if (!usable(s)) return nullptr;
+  const int n = sqlio_column_count(s->stmt);
+  PyObject* types = PyTuple_New(n);
+  if (types == nullptr) return nullptr;
+  for (int i = 0; i < n; ++i) {
+    PyObject* v = PyLong_FromLong(sqlio_column_type(s->stmt, i));
+    if (v == nullptr) {
+      Py_DECREF(types);
+      return nullptr;
+    }
+    PyTuple_SetItem(types, i, v);
+  }
+  return types;
 }
 
 PyObject* statement_column_count(PyObject* self, PyObject* /*unused*/) {
@@ -740,7 +806,8 @@ PyMethodDef kStatementMethods[] = {
     {"clear_bindings", statement_clear_bindings, METH_NOARGS, "Set every parameter to NULL."},
     {"parameter_count", statement_parameter_count, METH_NOARGS, "How many parameters it has."},
     {"step", statement_step, METH_NOARGS, "step() -> True with a row, False when done."},
-    {"row", statement_row, METH_NOARGS, "The current row as a tuple."},
+    {"row", statement_row, METH_VARARGS, "row(raw_text=False): the current row as a tuple (TEXT as bytes if raw_text)."},
+    {"column_types", statement_column_types, METH_NOARGS, "The current row's value types (SQLIO_INTEGER ... SQLIO_NULL)."},
     {"column_count", statement_column_count, METH_NOARGS, "How many result columns it has."},
     {"column_names", statement_column_names, METH_NOARGS, "The result columns' names."},
     {"readonly", statement_readonly, METH_NOARGS, "Whether it writes nothing."},
@@ -813,6 +880,9 @@ int exec_module(PyObject* module) {
       {"OPEN_CREATE", SQLIO_OPEN_CREATE},     {"OPEN_URI", SQLIO_OPEN_URI},
       {"OPEN_MEMORY", SQLIO_OPEN_MEMORY},     {"TXN_NONE", SQLIO_TXN_NONE},
       {"TXN_READ", SQLIO_TXN_READ},           {"TXN_WRITE", SQLIO_TXN_WRITE},
+      {"INTEGER", SQLIO_INTEGER},             {"FLOAT", SQLIO_FLOAT},
+      {"TEXT", SQLIO_TEXT},                   {"BLOB", SQLIO_BLOB},
+      {"NULL", SQLIO_NULL},                   {"LIMIT_SQL_LENGTH", SQLIO_LIMIT_SQL_LENGTH},
   };
   for (const auto& c : constants) {
     if (PyModule_AddIntConstant(module, c.name, c.value) < 0) return -1;
