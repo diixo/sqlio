@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <list>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -40,6 +41,14 @@ struct PagerOptions {
   // WAL holds at least this many frames not yet in the database file
   // (SQLite's wal_autocheckpoint default, 1000; 0 disables it).
   std::uint64_t autocheckpoint_frames = 1000;
+  // A page being written keeps its checked mark across a writer's change
+  // that keep_checked() vouches for (M4.5-14). The default, from the
+  // library's own build: Debug builds check every page the writer wrote
+  // again when it is next read, so tests verify the writer; Release builds
+  // trust it.
+  bool trust_written_pages = default_trust_written_pages();
+
+  static bool default_trust_written_pages() noexcept;  // defined in pager.cpp
 };
 
 struct CheckpointResult;
@@ -86,17 +95,27 @@ class Pager {
   // SQLite.
   Result<PageRef> page(PageNumber number);
 
-  // As page(), and sets *checked to whether the bytes returned are the
-  // cache's and were marked by mark_checked() since they entered it. Cached
-  // bytes never change (nothing edits an entry; a commit drops it), so a
-  // check of them holds while the entry lives; dirty and uncached
-  // pages are never marked. Used by btree::read_page to check a page's
-  // layout once (M4.5-9).
+  // As page(), and sets *checked to whether the bytes returned were marked
+  // by mark_checked() (or kept so by keep_checked()) and have not changed
+  // since. Cached bytes never change (nothing edits an entry; a commit
+  // drops it), so a check of them holds while the entry lives (M4.5-9). A
+  // page being written (dirty) loses its mark whenever modify() hands it
+  // out (M4.5-14): a writer writes through the pointer modify() gives only
+  // until the page is read again. Used by btree::read_page to check a
+  // page's layout once.
   Result<PageRef> page(PageNumber number, bool* checked);
 
-  // Marks page `number` as checked if the cache holds exactly `bytes` (not
-  // a dirty copy, nor bytes read before a commit that the cache did not take).
+  // Marks page `number` as checked if the pager holds exactly `bytes` for
+  // it: its dirty copy, or else the cache's entry (not bytes read before a
+  // commit that the cache did not take).
   void mark_checked(PageNumber number, const PageRef& bytes);
+
+  // Called by a writer after a change to dirty page `number` that keeps a
+  // page it had read checked a sound b-tree page (a cell changed in place,
+  // a page stored whole from cells): the mark comes back, so the next read
+  // does not check the page again. Only with
+  // PagerOptions::trust_written_pages; otherwise nothing.
+  void keep_checked(PageNumber number);
 
   // Every page on the freelist (trunks and leaves), in chain order. CORRUPT
   // if the chain leaves the database, repeats a page, has a trunk with too
@@ -218,6 +237,7 @@ class Pager {
 
   // Writing state: dirty pages and what to restore on discard().
   std::map<PageNumber, std::shared_ptr<std::vector<std::uint8_t>>> dirty_;
+  std::set<PageNumber> checked_dirty_;  // dirty pages marked checked since modify() last gave them out
   sqlite_format::DatabaseHeader saved_header_;
   PageNumber saved_page_count_ = 0;
   bool saved_is_new_ = false;

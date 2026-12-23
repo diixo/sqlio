@@ -81,12 +81,31 @@ Result<std::unique_ptr<Pager>> Pager::open(File& file, PagerOptions options) {
   return pager;
 }
 
+bool PagerOptions::default_trust_written_pages() noexcept {
+#ifdef NDEBUG
+  return true;
+#else
+  return false;
+#endif
+}
+
 Result<PageRef> Pager::page(PageNumber number) { return page(number, nullptr); }
 
 void Pager::mark_checked(PageNumber number, const PageRef& bytes) {
   std::lock_guard<std::mutex> guard(mutex_);
+  const auto dirty = dirty_.find(number);
+  if (dirty != dirty_.end()) {
+    if (dirty->second == bytes) checked_dirty_.insert(number);
+    return;
+  }
   const auto it = cache_.find(number);
   if (it != cache_.end() && it->second.bytes == bytes) it->second.checked = true;
+}
+
+void Pager::keep_checked(PageNumber number) {
+  if (!options_.trust_written_pages) return;
+  std::lock_guard<std::mutex> guard(mutex_);
+  if (dirty_.count(number) != 0) checked_dirty_.insert(number);
 }
 
 Result<PageRef> Pager::page(PageNumber number, bool* checked) {
@@ -106,7 +125,13 @@ Result<PageRef> Pager::page(PageNumber number, bool* checked) {
     std::lock_guard<std::mutex> guard(mutex_);
     epoch = epoch_;
     const auto dirty = dirty_.find(number);
-    if (dirty != dirty_.end()) return PageRef(dirty->second);
+    if (dirty != dirty_.end()) {
+      if (checked != nullptr && checked_dirty_.count(number) != 0) {
+        *checked = true;
+        ++stats_.checked_hits;
+      }
+      return PageRef(dirty->second);
+    }
     const auto it = cache_.find(number);
     if (it != cache_.end()) {
       ++stats_.hits;
@@ -255,7 +280,10 @@ Result<std::vector<std::uint8_t>*> Pager::modify(PageNumber number) {
   {
     std::lock_guard<std::mutex> guard(mutex_);
     const auto it = dirty_.find(number);
-    if (it != dirty_.end()) return it->second.get();
+    if (it != dirty_.end()) {
+      checked_dirty_.erase(number);  // the caller may change it now
+      return it->second.get();
+    }
   }
   const Result<PageRef> current = page(number);
   if (!current.ok()) return current.status();
@@ -391,6 +419,7 @@ Status Pager::flush() {
     lru_.remove(entry.first);
   }
   dirty_.clear();
+  checked_dirty_.clear();
   ++epoch_;  // pages read before this are not cached
   return Status::Ok();
 }
@@ -402,6 +431,7 @@ void Pager::discard() noexcept {
   page_count_ = saved_page_count_;
   is_new_ = saved_is_new_;
   dirty_.clear();
+  checked_dirty_.clear();
   ++epoch_;  // pages read before this are not cached
 }
 
@@ -541,6 +571,7 @@ Status Pager::write_commit() {
     lru_.remove(entry.first);
   }
   dirty_.clear();
+  checked_dirty_.clear();
   ++epoch_;  // pages read before this are not cached
   return Status::Ok();
 }

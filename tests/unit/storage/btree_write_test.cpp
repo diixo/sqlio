@@ -38,11 +38,11 @@ struct Writer {
   OsVfs vfs;
   std::unique_ptr<File> file;
   std::unique_ptr<Pager> pager;
-  explicit Writer(const std::string& path) {
+  explicit Writer(const std::string& path, const PagerOptions& options = PagerOptions()) {
     Result<std::unique_ptr<File>> f = vfs.open(path, {true, false});
     if (!f.ok()) throw std::runtime_error("open: " + f.status().to_string());
     file = std::move(f).value();
-    Result<std::unique_ptr<Pager>> p = Pager::open(*file);
+    Result<std::unique_ptr<Pager>> p = Pager::open(*file, options);
     if (!p.ok()) throw std::runtime_error("pager: " + p.status().to_string());
     pager = std::move(p).value();
   }
@@ -406,6 +406,139 @@ TEST(BtreeWriteTest, RandomChangesMatchTheReferenceModel) {
                "scan");
     EXPECT_EQ(read, model);
   }
+}
+
+// With trust_written_pages, the writer vouches for the pages it changes
+// (M4.5-14): a leaf changed in place, or stored whole, is not checked again
+// on the next read; and the pages it leaves are still ones SQLite accepts,
+// with the reference model's rows.
+TEST(BtreeWriteTest, TrustedWritesLeaveSoundPages) {
+  TempDir dir;
+  for (const bool trust : {true, false}) {
+    SCOPED_TRACE(trust ? "trusted" : "checked");
+    const std::string path = dir.file(trust ? "trusted.db" : "checked.db");
+    PagerOptions options;
+    options.trust_written_pages = trust;
+    Writer w(path, options);
+    require_ok(w.pager->initialize(1024), "initialize");
+    const PageNumber root = btree::create_table_in_schema(*w.pager, "t", kCreateT).value();
+    std::mt19937_64 rng(5);
+    std::map<std::int64_t, std::string> model;
+    for (int step = 1; step <= 2000; ++step) {
+      const std::int64_t rowid = static_cast<std::int64_t>(rng() % 400);
+      if (rng() % 4 != 0) {
+        model[rowid] = value_for(rowid, rng() % 20 == 0 ? 1500 : rng() % 120);
+        require_ok(btree::insert_row(*w.pager, root, rowid, view(row_record(model[rowid]))), "insert");
+      } else {
+        EXPECT_EQ(btree::delete_row(*w.pager, root, rowid).value(), model.erase(rowid) == 1);
+      }
+      if (step % 500 == 0) {
+        require_ok(w.pager->flush(), "flush");
+        const SqliteView seen = sqlite_view(path);
+        ASSERT_EQ(seen.integrity, "ok") << step;
+        ASSERT_EQ(seen.rows, model) << step;
+      }
+    }
+    // The last leaf after a change through each path: read once more, it is
+    // a checked hit only if the writer is trusted (and was checked then).
+    const auto last_leaf = [&] {
+      btree::Page page = btree::read_page(*w.pager, root).value();
+      while (!page.is_leaf()) page = btree::read_page(*w.pager, page.right_child).value();
+      return page.number;
+    };
+    const auto leaf_hit = [&](PageNumber leaf) {
+      const std::size_t before = w.pager->cache_stats().checked_hits;
+      EXPECT_TRUE(btree::read_page(*w.pager, leaf).ok());
+      return w.pager->cache_stats().checked_hits - before;
+    };
+    // The last leaf is found (and read) before each change, and read once
+    // after it: modify() took its mark, so only the writer's vouching brings
+    // it back.
+    require_ok(btree::insert_row(*w.pager, root, 1001, view(row_record(value_for(1001, 2000)))), "overflow row");
+    PageNumber leaf = last_leaf();
+    require_ok(btree::insert_row(*w.pager, root, 1000, view(row_record("x"))), "in place");
+    EXPECT_EQ(leaf_hit(leaf), trust ? 1u : 0u) << "a cell placed in place";
+    leaf = last_leaf();
+    require_ok(btree::insert_row(*w.pager, root, 1000, view(row_record("z"))), "same size");
+    EXPECT_EQ(leaf_hit(leaf), trust ? 1u : 0u) << "a cell written over";
+    leaf = last_leaf();
+    ASSERT_TRUE(btree::delete_row(*w.pager, root, 1000).value());
+    EXPECT_EQ(leaf_hit(leaf), trust ? 1u : 0u) << "a cell removed";
+    leaf = last_leaf();
+    require_ok(btree::insert_row(*w.pager, root, 1001, view(row_record(value_for(1002, 2000)))), "general");
+    ASSERT_EQ(last_leaf(), leaf);  // no split: the old row's room took the new one
+    leaf = last_leaf();
+    require_ok(btree::insert_row(*w.pager, root, 1001, view(row_record(value_for(1003, 2000)))), "general");
+    EXPECT_EQ(leaf_hit(leaf), trust ? 1u : 0u) << "a page stored whole (an overflow row replaced)";
+    require_ok(w.pager->flush(), "flush");
+    const SqliteView seen = sqlite_view(path);
+    EXPECT_EQ(seen.integrity, "ok");
+  }
+}
+
+// An interior table cell whose key a file stores in a longer varint than
+// the shortest (SQLite reads it so) keeps its bytes when its page is
+// rewritten (M4.5-14's review: the cell was cut to the shortest length, so
+// a rebuilt page overlapped its cells).
+TEST(BtreeWriteTest, ALongKeyVarintSurvivesARewrittenInteriorPage) {
+  TempDir dir;
+  const std::string path = dir.file("longkey.db");
+  {
+    OracleDb db(path);
+    db.exec("PRAGMA page_size=1024; CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);"
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)"
+            " INSERT INTO t SELECT i, printf('%050d', i) FROM n;");
+  }
+  PageNumber root = 0;
+  std::vector<std::pair<PageNumber, std::int64_t>> cells;
+  PageNumber right = 0;
+  {
+    Writer w(path);
+    root = btree_table(*w.pager, "t").root;
+    const btree::Page page = btree::read_page(*w.pager, root).value();
+    ASSERT_FALSE(page.is_leaf());
+    for (std::uint16_t i = 0; i < page.cell_count; ++i) {
+      const btree::Cell cell = btree::read_cell(page, i, w.pager->usable_size()).value();
+      cells.emplace_back(cell.left_child, cell.rowid);
+    }
+    right = page.right_child;
+  }
+  ASSERT_GE(cells.size(), 2u);
+  // The root again, each key in a 2-byte varint (0x80 | high bits, low 7 bits).
+  std::vector<unsigned char> image(1024, 0);
+  image[0] = 5;
+  sqlite_format::put_be(cells.size(), 2, image.data() + 3);
+  sqlite_format::put_be(right, 4, image.data() + 8);
+  std::size_t content = 1024;
+  for (std::size_t i = 0; i < cells.size(); ++i) {
+    ASSERT_LT(cells[i].second, 128);
+    content -= 6;
+    sqlite_format::put_be(cells[i].first, 4, image.data() + content);
+    image[content + 4] = 0x80;
+    image[content + 5] = static_cast<unsigned char>(cells[i].second);
+    sqlite_format::put_be(content, 2, image.data() + 12 + 2 * i);
+  }
+  sqlite_format::put_be(content, 2, image.data() + 5);
+  test_support::overwrite_file(path, std::size_t{root - 1} * 1024, image);
+  ASSERT_EQ(sqlite_view(path).integrity, "ok");  // SQLite reads it
+
+  PagerOptions trusted;
+  trusted.trust_written_pages = true;
+  std::map<std::int64_t, std::string> model = sqlite_view(path).rows;
+  {
+    Writer w(path, trusted);
+    // Enough rows at the end to split the last leaf: the root is rewritten.
+    for (std::int64_t rowid = 61; rowid <= 120; ++rowid) {
+      model[rowid] = value_for(rowid, 50);
+      require_ok(btree::insert_row(*w.pager, root, rowid, view(row_record(model[rowid]))), "insert");
+    }
+    require_ok(w.pager->flush(), "flush");
+  }
+  Writer check(path);  // checked from the file again
+  ASSERT_TRUE(btree::read_page(*check.pager, root).ok());
+  const SqliteView seen = sqlite_view(path);
+  EXPECT_EQ(seen.integrity, "ok");
+  EXPECT_EQ(seen.rows, model);
 }
 
 // Dropping a tree frees every page it used, overflow pages included.

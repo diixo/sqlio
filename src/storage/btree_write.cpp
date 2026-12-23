@@ -104,7 +104,11 @@ Result<Node> load(Pager& pager, PageNumber number) {
       end = static_cast<std::size_t>(cell.value().local - base) + cell.value().local_size +
             (cell.value().local_size < cell.value().payload_size ? 4 : 0);
     } else {
-      end = start + 4 + sqlite_format::varint_size(static_cast<std::uint64_t>(cell.value().rowid));
+      // The key as stored: a file may hold a longer varint than the shortest
+      // (SQLite reads it so), and the cell keeps its bytes as they are.
+      const Result<sqlite_format::Varint> key = get_varint(base + start + 4, usable - (start + 4));
+      if (!key.ok()) return key.status();
+      end = start + 4 + key.value().size;
     }
     node.cells.emplace_back(base + start, base + end);
   }
@@ -146,6 +150,7 @@ Status store(Pager& pager, PageNumber number, const Node& node, std::size_t firs
   }
   put_be(content == 65536 ? 0 : content, 2, h + 5);
   if (!node.leaf) put_be(right_child, 4, h + 8);
+  pager.keep_checked(number);  // a whole page laid out from its cells
   return Status::Ok();
 }
 
@@ -995,13 +1000,16 @@ Result<bool> insert_in_place(Pager& pager, PageNumber root, std::int64_t rowid, 
     std::copy(cell.begin(), cell.end(), data.begin() + static_cast<std::ptrdiff_t>(slot.start));
     std::fill(data.begin() + static_cast<std::ptrdiff_t>(slot.start + cell.size()),
               data.begin() + static_cast<std::ptrdiff_t>(slot.start + slot.size), std::uint8_t{0});
+    pager.keep_checked(page.number);  // read and checked by find_leaf; one cell rewritten
     return true;
   }
   if (slot.found) {
     const Status removed = remove_cell(data, header, slot, usable);
     if (!removed.ok()) return removed;
   }
-  return place_cell(data, header, slot.index, cell, usable);
+  const Result<bool> placed = place_cell(data, header, slot.index, cell, usable);
+  if (placed.ok()) pager.keep_checked(page.number);  // sound with the cell, or without it
+  return placed;
 }
 
 // Deletes the row from its leaf in place: true or false as delete_row, or no
@@ -1025,6 +1033,7 @@ Result<std::optional<bool>> delete_in_place(Pager& pager, PageNumber root, std::
   if (!modified.ok()) return modified.status();
   const Status removed = remove_cell(*modified.value(), page.header_offset, slot, usable);
   if (!removed.ok()) return removed;
+  pager.keep_checked(page.number);  // read and checked by find_leaf; one cell gone
   return std::optional<bool>(true);
 }
 

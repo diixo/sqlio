@@ -8,6 +8,7 @@
 #include "format/sqlite_codec.h"
 #include "storage/pager.h"
 #include "storage/schema.h"
+#include "storage/storage.h"
 #include "support/sqlite_oracle.h"
 #include "vfs/memory_vfs.h"
 #include "vfs/os_vfs.h"
@@ -470,32 +471,132 @@ TEST(BtreeReadTest, ACorruptPageIsCorruptOnEveryRead) {
   EXPECT_EQ(opened.pager->cache_stats().checked_hits, 0u);
 }
 
-// A page being written (dirty) is checked on every read, since its bytes
-// change; once written, the new bytes are checked again before being trusted.
+// A page being written (dirty) loses its mark whenever modify() gives it
+// out, since the writer may change it then (M4.5-14): the next read checks
+// it again, and later reads until the next modify() do not. Once written,
+// the new bytes are checked again before being trusted.
 TEST(BtreeReadTest, AChangedPageIsCheckedAgain) {
   TempDir dir;
   const auto db = standard_database(dir, "changed.db");
   OsVfs vfs;
   const std::unique_ptr<File> file = std::move(vfs.open(db.first, {false, false})).value();  // writable
-  const std::unique_ptr<Pager> pager = std::move(Pager::open(*file)).value();
+  PagerOptions options;
+  options.trust_written_pages = false;  // what a writer leaves is checked on the next read
+  const std::unique_ptr<Pager> pager = std::move(Pager::open(*file, options)).value();
+  const auto hits = [&] { return pager->cache_stats().checked_hits; };
   ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
   ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
-  ASSERT_EQ(pager->cache_stats().checked_hits, 1u);
+  ASSERT_EQ(hits(), 1u);
   std::vector<std::uint8_t>* bytes = pager->modify(db.second).value();
-  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
-  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
-  EXPECT_EQ(pager->cache_stats().checked_hits, 1u);  // dirty: no skipped check
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());  // the dirty copy: checked
+  EXPECT_EQ(hits(), 1u);
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());  // unchanged since: not again
+  EXPECT_EQ(hits(), 2u);
   const std::vector<std::uint8_t> saved = *bytes;
+  bytes = pager->modify(db.second).value();  // a change to come: the mark goes
   sqlite_format::put_be(8, 2, bytes->data() + 12);  // its first cell pointer into the header
   EXPECT_EQ(btree::read_page(*pager, db.second).status().code(), StatusCode::kCorrupt);
+  EXPECT_EQ(btree::read_page(*pager, db.second).status().code(), StatusCode::kCorrupt);  // never marked
+  bytes = pager->modify(db.second).value();
   *bytes = saved;
+  pager->keep_checked(db.second);  // without trust_written_pages: no effect
   ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  EXPECT_EQ(hits(), 2u);
   const Status flushed = pager->flush();
   ASSERT_TRUE(flushed.ok()) << flushed.to_string();
   ASSERT_TRUE(btree::read_page(*pager, db.second).ok());  // written: read and checked anew
-  EXPECT_EQ(pager->cache_stats().checked_hits, 1u);
+  EXPECT_EQ(hits(), 2u);
   ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
-  EXPECT_EQ(pager->cache_stats().checked_hits, 2u);
+  EXPECT_EQ(hits(), 3u);
+}
+
+// With trust_written_pages (Release builds), a writer's change that keeps
+// a checked page sound (keep_checked) keeps the mark: the next read does
+// not check the page again. A change without keep_checked still does.
+TEST(BtreeReadTest, AWriterCanVouchForAPageItKeptSound) {
+  TempDir dir;
+  const auto db = standard_database(dir, "vouched.db");
+  OsVfs vfs;
+  const std::unique_ptr<File> file = std::move(vfs.open(db.first, {false, false})).value();  // writable
+  PagerOptions options;
+  options.trust_written_pages = true;
+  const std::unique_ptr<Pager> pager = std::move(Pager::open(*file, options)).value();
+  const auto hits = [&] { return pager->cache_stats().checked_hits; };
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  std::vector<std::uint8_t>* bytes = pager->modify(db.second).value();
+  pager->keep_checked(db.second);
+  ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+  EXPECT_EQ(hits(), 1u);  // trusted
+  bytes = pager->modify(db.second).value();  // not vouched for
+  sqlite_format::put_be(8, 2, bytes->data() + 12);
+  EXPECT_EQ(btree::read_page(*pager, db.second).status().code(), StatusCode::kCorrupt);
+  EXPECT_EQ(hits(), 1u);
+}
+
+// A page's mark as a dirty copy ends with the copy: a flush (file or WAL
+// commit) or a discard drops every dirty page, and the next dirty copy of
+// the page is checked again. And mark_checked with bytes other than the
+// dirty copy (the cache's, read before modify) marks nothing.
+TEST(BtreeReadTest, ADirtyMarkEndsWithItsCopy) {
+  TempDir dir;
+  for (const char* end : {"flush", "discard", "wal"}) {
+    SCOPED_TRACE(end);
+    const auto db = standard_database(dir, std::string(end) + ".db");
+    OsVfs vfs;
+    StorageOptions options;
+    options.pager.trust_written_pages = true;
+    std::unique_ptr<File> file;
+    std::unique_ptr<Pager> owned;
+    Storage storage;
+    Pager* pager = nullptr;
+    if (std::string(end) == "wal") {
+      {
+        OracleDb wal(db.first);
+        wal.exec("PRAGMA journal_mode=WAL");
+      }
+      storage = std::move(open_storage(vfs, db.first, options)).value();
+      ASSERT_NE(storage.wal, nullptr);
+      pager = storage.pager.get();
+    } else {
+      file = std::move(vfs.open(db.first, {false, false})).value();
+      owned = std::move(Pager::open(*file, options.pager)).value();
+      pager = owned.get();
+    }
+    const auto hits = [&] { return pager->cache_stats().checked_hits; };
+    const PageRef cached = pager->page(db.second).value();
+    std::vector<std::uint8_t>* bytes = pager->modify(db.second).value();
+    pager->mark_checked(db.second, cached);  // the cache's bytes, not the dirty copy: no mark
+    ASSERT_TRUE(btree::read_page(*pager, db.second).ok());  // checked, marked
+    const std::size_t before = hits();
+    ASSERT_TRUE(btree::read_page(*pager, db.second).ok());
+    ASSERT_EQ(hits(), before + 1);
+    if (std::string(end) == "discard") {
+      pager->discard();
+    } else {
+      ASSERT_TRUE(pager->flush().ok());
+    }
+    bytes = pager->modify(db.second).value();  // a new dirty copy
+    sqlite_format::put_be(8, 2, bytes->data() + 12);  // its first cell pointer into the header
+    EXPECT_EQ(btree::read_page(*pager, db.second).status().code(), StatusCode::kCorrupt) << "no mark carried over";
+    EXPECT_EQ(hits(), before + 1);
+    pager->discard();
+  }
+}
+
+// mark_checked with bytes other than the dirty copy marks nothing: the
+// cache's bytes, held from before modify(), say nothing of the copy.
+TEST(BtreeReadTest, AMarkForOtherBytesDoesNotMarkTheDirtyCopy) {
+  TempDir dir;
+  const auto db = standard_database(dir, "other.db");
+  OsVfs vfs;
+  const std::unique_ptr<File> file = std::move(vfs.open(db.first, {false, false})).value();  // writable
+  const std::unique_ptr<Pager> pager = std::move(Pager::open(*file)).value();
+  const PageRef cached = pager->page(db.second).value();
+  std::vector<std::uint8_t>* bytes = pager->modify(db.second).value();
+  sqlite_format::put_be(8, 2, bytes->data() + 12);
+  pager->mark_checked(db.second, cached);
+  EXPECT_EQ(btree::read_page(*pager, db.second).status().code(), StatusCode::kCorrupt);
+  EXPECT_EQ(pager->cache_stats().checked_hits, 0u);
 }
 
 // A check of a page's dirty copy says nothing of the committed bytes the
