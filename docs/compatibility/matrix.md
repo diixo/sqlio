@@ -50,7 +50,7 @@
 | DDL | — | The first AUTOINCREMENT table created by two concurrent transactions conflicts (`sqlite_sequence` comes with it); several CREATE/DROP in one transaction can give other root pages than SQLite | SQL spec §9 |
 | Parser nesting | 2500 parser-stack entries | 200 levels (a few entries each): every text within sqlite-mt's limit is within SQLite's | SQL spec §9 |
 | Failed statement | Transaction rolled back on `TOOBIG`, `FULL`, `NOMEM` without a statement journal | Only the statement is taken back | SQL spec §2.6, §9 |
-| Statement buffers | Sorts spill to temporary files | Each buffer bounded by `max_result_buffer` (1 GiB; C++ setting) | SQL spec §3.9 |
+| Statement buffers | Sorts spill to temporary files | Each buffer bounded by `max_result_buffer` (1 GiB, C++ setting). When rowid order satisfies ORDER BY, both ASC and DESC stream without buffering the range. | SQL spec §3.9 |
 | Connections to one file in a process | Each has its own pager | Share one engine; a read-write open fails with `SQLITE_BUSY` while it is open read-only; `:memory:` and the empty name are private databases (at most 1 GiB); `cache=shared` and `vfs=` refused | ADR-0010 |
 | C ABI calls | Serialized per connection (FULLMUTEX); a read-write open of a read-only file falls back to read-only | A call while another thread is inside a call on the same connection is `SQLITE_MISUSE`; such an open is `SQLITE_CANTOPEN`; unknown open flags are `SQLITE_MISUSE`; `txn_state`/`db_readonly` know only `main`; no `column_decltype` | ADR-0008, ADR-0010, SQL spec §9 |
 | Error messages | Contain names and values | Fixed texts (NFR-SEC-03) | Threat model T8 |

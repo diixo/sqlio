@@ -94,6 +94,9 @@ TEST_F(OrderedTableScanTest, BoundsAreInclusiveStartAndExclusiveEnd) {
   EXPECT_TRUE(scan_all(table_, KeyRange::between("f", "f"), 100).empty());
   EXPECT_TRUE(scan_all(table_, KeyRange::between("x", "z"), 100).empty());
   EXPECT_TRUE(scan_all(table_, KeyRange::between("f", "c"), 100).empty());
+  EXPECT_EQ(keys_of(scan_all(table_, KeyRange{"c", false, "h", true}, 2)),
+            (std::vector<std::string>{"g", "f", "e", "d"}));
+  EXPECT_TRUE(scan_all(table_, KeyRange{"j", false, "c", true}, 1).empty());
 }
 
 TEST_F(OrderedTableScanTest, BatchesCoverTheRangeExactlyOnce) {

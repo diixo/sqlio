@@ -89,12 +89,12 @@ Result<std::string> read_payload(Pager& pager, const Cell& cell,
 Status scan_table(Pager& pager, PageNumber root,
                   const std::function<Status(std::int64_t rowid, std::string& payload)>& visit);
 
-// scan_table for the rows with rowid >= `first_rowid` only (subtrees below
-// it are not read). `visit` may set *stop (when `stop` is given) to end the
-// scan after the current row.
+// Start at the first rowid >= first_rowid, or <= first_rowid in reverse,
+// skipping subtrees before it in scan order. `visit` may set *stop (when
+// given) to end the scan after the current row.
 Status scan_table_from(Pager& pager, PageNumber root, std::int64_t first_rowid,
                        const std::function<Status(std::int64_t rowid, std::string& payload)>& visit,
-                       const bool* stop = nullptr);
+                       const bool* stop = nullptr, bool reverse = false);
 
 // The payload of the row with `rowid`, or nullopt if there is none.
 Result<std::optional<std::string>> find_row(Pager& pager, PageNumber root, std::int64_t rowid);

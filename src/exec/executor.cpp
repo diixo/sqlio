@@ -139,13 +139,18 @@ std::string encode_row(const TableRows& t, std::vector<Value> columns) {
 class Scanner {
  public:
   // `wanted`: the columns decoded (all if null); it must outlive the scanner.
-  Scanner(const Context& c, const TableRows& t, const Access& access, const std::vector<bool>* wanted = nullptr)
+  Scanner(const Context& c, const TableRows& t, const Access& access, const std::vector<bool>* wanted,
+          ScanOrder order = ScanOrder::kAscending, std::int64_t limit = -1)
       : c_(c), t_(t), access_(access), wanted_(wanted) {
     if (access.all()) {
       range_ = KeyRange::all();
     } else {
       range_.start = encode_rowid(access.low);
       if (access.high != std::numeric_limits<std::int64_t>::max()) range_.end = encode_rowid(access.high + 1);
+    }
+    range_.reverse = order == ScanOrder::kDescending;
+    if (range_.reverse && limit > 0 && limit < static_cast<std::int64_t>(kBatch)) {
+      batch_size_ = static_cast<std::size_t>(limit);
     }
   }
 
@@ -202,7 +207,7 @@ class Scanner {
       if (!opened.ok()) return opened.status();
       cursor_ = std::move(opened).value();
     }
-    Result<VersionedTable::ScanBatch> batch = cursor_->next(kBatch);
+    Result<VersionedTable::ScanBatch> batch = cursor_->next(batch_size_);
     if (!batch.ok()) return batch.status();
     rows_ = std::move(batch.value().rows);
     if (!batch.value().more) done_ = true;
@@ -222,6 +227,7 @@ class Scanner {
   Access access_;
   const std::vector<bool>* wanted_;
   KeyRange range_;
+  std::size_t batch_size_ = kBatch;
   catalog::Catalog* catalog_ = nullptr;
   std::unique_ptr<Cursor> cursor_;
   std::vector<VersionedTable::Row> rows_;
@@ -290,6 +296,7 @@ class SelectQuery final : public Query {
       if (!n) return kMismatch;
       offset_ = *n;  // negative: as 0
     }
+    ScanOrder order = ScanOrder::kNone;
     if (select_.table) {
       for (const sql::BoundExpr& b : c_.bound->exprs) {
         if (select_.table->schema_table && b.ref == sql::Ref::kRowid) return kSchemaRowid;
@@ -300,17 +307,19 @@ class SelectQuery final : public Query {
       const Result<Access> access = plan_access(*c_.statement, *c_.bound, &select_.results, select_.where, evaluator_);
       if (!access.ok()) return access.status();
       wanted_ = used_columns(*c_.bound, select_.table->columns.size());
-      scanner_ = std::make_unique<Scanner>(c_, table_, access.value(), &wanted_);
       // sqlite_schema's entries are not read in rowid order: always sorted.
       if (!select_.order_by.empty() && !select_.table->schema_table) {
-        order_ = scan_order(*c_.statement, *c_.bound, *select_.table, select_.results, select_.where,
-                            select_.order_by, access.value());
+        order = scan_order(*c_.statement, *c_.bound, *select_.table, select_.results, select_.where,
+                           select_.order_by, access.value());
       }
+      // A filter or OFFSET may need many visits even for LIMIT 1. Keep
+      // normal batches then, so skipped rows do not each cause a re-seek.
+      const auto take = select_.where == sql::kNoExpr && offset_ <= 0 ? limit_ : -1;
+      scanner_ = std::make_unique<Scanner>(c_, table_, access.value(), &wanted_, order, take);
     } else {
-      order_ = ScanOrder::kAscending;  // no FROM: one row, its ORDER BY never evaluated (nOBSat)
+      order = ScanOrder::kAscending;  // no FROM: one row, its ORDER BY never evaluated (nOBSat)
     }
-    if (select_.order_by.empty() || order_ == ScanOrder::kAscending) return Status::Ok();
-    if (order_ == ScanOrder::kDescending) return Status::Ok();  // read backwards, as rows are asked for
+    if (select_.order_by.empty() || order != ScanOrder::kNone) return Status::Ok();
     return sort();
   }
 
@@ -340,7 +349,9 @@ class SelectQuery final : public Query {
       }
       const Status computed = results(row, out);
       if (!computed.ok()) return computed;
-      if (limit_ > 0) --limit_;
+      // A COMMIT before the next step must not extend the cursor over
+      // rows this statement can no longer return.
+      if (limit_ > 0 && --limit_ == 0) scanner_.reset();
       return true;
     }
   }
@@ -352,32 +363,6 @@ class SelectQuery final : public Query {
     std::uint64_t sequence = 0;  // the order it was read in (OP_Sequence)
   };
 
-  // The next row of the table in the order it is read: forwards, or (for
-  // an ORDER BY the rowid order satisfies descending) backwards, the rows
-  // read first and then given from the last, WHERE tested only as each is
-  // given, as SQLite's reverse scan does.
-  Result<bool> next_read(Row* row) {
-    if (order_ != ScanOrder::kDescending) return scanner_->next(row);
-    if (!backwards_read_) {
-      backwards_read_ = true;
-      for (;;) {
-        const Status interrupted = check_interrupt(c_);
-        if (!interrupted.ok()) return interrupted;
-        Row r;
-        Result<bool> found = scanner_->next(&r);
-        if (!found.ok()) return found.status();
-        if (!found.value()) break;
-        const Status room = buffered_.add(Buffered::of(r.columns));
-        if (!room.ok()) return room;
-        backwards_.push_back(std::move(r));
-      }
-    }
-    if (backwards_.empty()) return false;
-    *row = std::move(backwards_.back());
-    backwards_.pop_back();
-    return true;
-  }
-
   // The next row that passes WHERE.
   Result<bool> next_row(Row* row) {
     for (;;) {
@@ -387,7 +372,7 @@ class SelectQuery final : public Query {
         if (single_done_) return false;
         single_done_ = true;
       } else {
-        Result<bool> found = next_read(row);
+        Result<bool> found = scanner_->next(row);
         if (!found.ok() || !found.value()) return found;
       }
       if (select_.where == sql::kNoExpr) return true;
@@ -560,9 +545,6 @@ class SelectQuery final : public Query {
   std::int64_t offset_ = 0;
   bool single_done_ = false;
   bool sorted_ = false;
-  ScanOrder order_ = ScanOrder::kNone;
-  bool backwards_read_ = false;
-  std::vector<Row> backwards_;
   std::vector<Sorted> rows_;
   Buffered buffered_;
   std::size_t index_ = 0;

@@ -27,10 +27,10 @@ class TableBase {
   virtual Result<std::optional<std::string>> get(std::string_view key) = 0;
 
   struct Rows {
-    std::vector<std::pair<std::string, std::string>> rows;  // in key order
+    std::vector<std::pair<std::string, std::string>> rows;  // in scan order
     bool more = false;  // the range has keys after the last one returned
   };
-  // Up to `max_rows` (> 0) keys of `range`, in key order, with their values.
+  // Up to `max_rows` (> 0) keys of `range`, in scan order, with their values.
   virtual Result<Rows> scan(const KeyRange& range, std::size_t max_rows) = 0;
 
   // Called for every written table of a commit before any of them is

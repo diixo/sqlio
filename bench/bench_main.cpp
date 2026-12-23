@@ -391,6 +391,29 @@ Run run_range_reads(const std::string& path, const Sizes& s) {
 }
 
 template <class Api>
+Run run_reverse_limit(const std::string& path, const Sizes& s) {
+  Connection<Api> c(path);
+  const std::string sql = "SELECT id FROM t ORDER BY id DESC LIMIT 10";
+  c.statement(sql);
+  Hash hash;
+  Timer timer;
+  Run run;
+  timer.start();
+  for (int i = 0; i < s.point_reads; ++i) {
+    auto* st = c.statement(sql);
+    for (int row = 0; row < 10; ++row) {
+      if (Api::step(st) != kRow) die(std::string(Api::kName) + ": missing row in reverse scan");
+      hash.add(Api::column_int64(st, 0));
+    }
+    if (Api::step(st) != kDone) die(std::string(Api::kName) + ": reverse scan did not finish");
+  }
+  run.seconds = timer.stop();
+  run.operations = s.point_reads;
+  run.checksum = hash.h;
+  return run;
+}
+
+template <class Api>
 Run run_updates(const std::string& path, const Sizes& s) {
   Connection<Api> c(path);
   const std::string sql = "UPDATE t SET a = a + 1, b = ?2 WHERE id = ?1";
@@ -646,6 +669,7 @@ std::vector<Workload> workloads(const Sizes& s) {
   add("insert, one transaction", "rows", 0, true, run_insert_batch<Theirs>, run_insert_batch<Ours>);
   add("point reads", "reads", s.rows, false, run_point_reads<Theirs>, run_point_reads<Ours>);
   add("range reads (100 rows)", "rows", s.rows, false, run_range_reads<Theirs>, run_range_reads<Ours>);
+  add("reverse, ORDER BY id DESC LIMIT 10", "queries", s.rows, false, run_reverse_limit<Theirs>, run_reverse_limit<Ours>);
   add("updates (100 per transaction)", "updates", s.rows, true, run_updates<Theirs>, run_updates<Ours>);
   add("deletes (100 per transaction)", "deletes", s.rows, true, run_deletes<Theirs>, run_deletes<Ours>);
   add("sort, ORDER BY b LIMIT 10", "queries", s.rows, false, run_sorts<Theirs>, run_sorts<Ours>);

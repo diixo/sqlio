@@ -122,12 +122,18 @@ Result<std::optional<std::string>> BtreeTableBase::get(std::string_view key) {
 
 namespace {
 
-// encode_rowid(rowid) < end, without building the key (M4.5-6: once a row).
-bool below_end(std::int64_t rowid, const std::string& end) {
-  const std::uint64_t u = static_cast<std::uint64_t>(rowid) ^ (std::uint64_t{1} << 63);
-  char key[8];
-  for (int i = 0; i < 8; ++i) key[i] = static_cast<char>((u >> (8 * (7 - i))) & 0xFF);
-  return std::string_view(key, 8) < std::string_view(end);
+// The first 8-byte rowid key at or above an arbitrary byte bound. A
+// shorter bound sorts before its zero-padded key, a longer one after
+// its 8-byte prefix. No such key means the bound is past INT64_MAX.
+std::optional<std::int64_t> first_rowid(const std::string& bound, bool inclusive) {
+  std::string key = bound.substr(0, 8);
+  key.resize(8, '\0');
+  std::int64_t rowid = decode_rowid(key).value();
+  if (bound.size() > 8 || (bound.size() == 8 && !inclusive)) {
+    if (rowid == std::numeric_limits<std::int64_t>::max()) return std::nullopt;
+    ++rowid;
+  }
+  return rowid;
 }
 
 }  // namespace
@@ -135,34 +141,24 @@ bool below_end(std::int64_t rowid, const std::string& end) {
 Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t max_rows) {
   Rows result;
   if (root_ == 0) return result;  // created, not committed yet
-  result.rows.reserve(std::min<std::size_t>(max_rows, 1024));
-  // Range bounds are any byte strings (a scan resumes "after a key" with an
-  // end of key + '\0'); the keys are 8-byte encoded row ids, compared as
-  // bytes. The first row id to read is the smallest key the start admits.
-  std::int64_t first = std::numeric_limits<std::int64_t>::min();
-  if (range.start.has_value()) {
-    const std::string& s = *range.start;
-    std::uint64_t candidate = 0;
-    for (std::size_t i = 0; i < 8; ++i) {
-      candidate = (candidate << 8) | (i < s.size() ? static_cast<unsigned char>(s[i]) : 0u);
-    }
-    // A shorter start: its zero-padded form is the smallest key above it.
-    // A longer one: keys equal to its first 8 bytes are below it. An
-    // 8-byte one excludes itself when exclusive.
-    if (s.size() > 8 || (s.size() == 8 && !range.start_inclusive)) {
-      if (candidate == std::numeric_limits<std::uint64_t>::max()) return result;  // nothing after it
-      ++candidate;
-    }
-    std::string encoded(8, '\0');
-    for (int i = 7; i >= 0; --i, candidate >>= 8) encoded[static_cast<std::size_t>(i)] = static_cast<char>(candidate & 0xFF);
-    first = decode_rowid(encoded).value();
+  // Convert [start, end) once. Check for an empty range before subtracting
+  // from the exclusive end (which may itself be INT64_MIN).
+  std::int64_t low = std::numeric_limits<std::int64_t>::min();
+  if (range.start) {
+    const auto start = first_rowid(*range.start, range.start_inclusive);
+    if (!start) return result;
+    low = *start;
   }
+  const auto end = range.end ? first_rowid(*range.end, true) : std::nullopt;
+  if (end && low >= *end) return result;
+  const std::int64_t high = end ? *end - 1 : std::numeric_limits<std::int64_t>::max();
+  result.rows.reserve(std::min<std::size_t>(max_rows, 1024));
   bool stop = false;
   const Status scanned = btree::scan_table_from(
-      pager_, root_, first,
+      pager_, root_, range.reverse ? high : low,
       [&](std::int64_t rowid, std::string& payload) {
         SQLITE_MT_TEST_POINT("storage.durable_table.scan.row");
-        if (range.end.has_value() && !below_end(rowid, *range.end)) {
+        if (rowid < low || rowid > high) {
           stop = true;
           return Status::Ok();
         }
@@ -174,7 +170,7 @@ Result<TableBase::Rows> BtreeTableBase::scan(const KeyRange& range, std::size_t 
         result.rows.emplace_back(encode_rowid(rowid), std::move(payload));  // the scan's own copy
         return Status::Ok();
       },
-      &stop);
+      &stop, range.reverse);
   if (!scanned.ok()) return scanned;
   return result;
 }

@@ -161,7 +161,7 @@ class VersionedTable : public std::enable_shared_from_this<VersionedTable> {
   Lookup get(std::string_view key, Timestamp snapshot, const StagedWrites& own,
              const std::atomic<bool>* expired = nullptr) const;
 
-  // Up to `max_rows` (> 0) live rows of `range` visible at `snapshot`, in key
+  // Up to `max_rows` (> 0) live rows of `range` visible at `snapshot`, in scan
   // order, each with the CTS of its visible version. Own staged writes are
   // not overlaid here; Transaction::scan does that.
   ScanBatch scan(const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
@@ -237,8 +237,9 @@ class VersionedTable : public std::enable_shared_from_this<VersionedTable> {
   };
   using Chain = std::vector<Version>;  // oldest first; the newest is back()
   Status prepare_locked(const StagedWrites& writes);  // with the exclusive latch
+  template <class Iterator>
   ScanBatch scan_with_base(const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
-                           std::map<std::string, Chain, std::less<>>::const_iterator it) const;
+                           Iterator it, Iterator last) const;
 
   // The newest version with cts <= snapshot, or nullptr.
   static const Version* visible(const Chain& chain, Timestamp snapshot);

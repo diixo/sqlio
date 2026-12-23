@@ -168,6 +168,38 @@ const char* const kSetup =
     "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT, n NUMERIC);"
     "INSERT INTO t VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3);";
 
+// M4.5-6b, NFR-PERF-01, FR-SQL-01: count actual storage visits, not time.
+// Reversing even a narrow projection of the whole table is still a full scan.
+TEST(SessionTest, ReverseRowidLimitStopsEarly) {
+  if (!test_points::enabled()) GTEST_SKIP() << "test points are compiled out";
+  Pair p("PRAGMA page_size=512; CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);"
+         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)"
+         " INSERT INTO t SELECT i*3, i%5 FROM n;");
+  Session session(p.db());
+  struct Query {
+    const char* sql;
+    std::size_t max_visits;
+  };
+  const Query queries[] = {
+      {"SELECT id FROM t ORDER BY id DESC LIMIT 10", 11},  // ten results and one lookahead
+      {"SELECT id FROM t WHERE id BETWEEN 420 AND 23873 AND v=2 ORDER BY id DESC LIMIT 10 OFFSET 80", 600},
+      {"SELECT id FROM t WHERE id<19000 AND v=1 ORDER BY rowid DESC LIMIT 10 OFFSET 4", 200}};
+  for (const auto& query : queries) {
+    SCOPED_TRACE(query.sql);
+    std::size_t visits = 0;
+    test_points::ScopedHandler count("storage.durable_table.scan.row", [&] { ++visits; });
+    const auto ours = run_ours(session, query.sql);
+    const auto theirs = run_theirs(p.theirs(), query.sql);
+    ASSERT_EQ(ours.size(), 1u);
+    ASSERT_EQ(theirs.size(), 1u);
+    ASSERT_EQ(ours.front().code, StatusCode::kOk);
+    ASSERT_EQ(theirs.front().rows.size(), 10u);
+    EXPECT_EQ(ours.front().rows, theirs.front().rows);
+    EXPECT_GE(visits, 10u);
+    EXPECT_LE(visits, query.max_visits) << "a LIMIT must not read the entire range";
+  }
+}
+
 TEST(SessionTest, ScriptsRunAsInSqlite) {
   const std::vector<std::string> scripts = {
       "SELECT * FROM t; INSERT INTO t VALUES (10, 'x', '7'); SELECT id, n, typeof(n) FROM t WHERE id = 10;",
@@ -276,6 +308,27 @@ TEST(SessionTest, ReadonlyAndTransactionState) {
   EXPECT_EQ(session.txn_state(), TxnState::kWrite) << "a write transaction from the start";
   EXPECT_EQ(prepared("BEGIN EXCLUSIVE")->step().status().code(), StatusCode::kError) << "nested";
   ASSERT_TRUE(prepared("ROLLBACK")->step().ok());
+}
+
+// M4.5-6b, FR-TX-04. After the final LIMIT row a COMMIT has no unread
+// cursor range to validate, even before the client steps to DONE.
+TEST(SessionTest, ReverseLimitClosesTheCursorAtTheLastResult) {
+  for (const bool change_top : {false, true}) {
+    SCOPED_TRACE(change_top);
+    Pair p(kSetup);
+    Session a(p.db());
+    Session b(p.db());
+    ASSERT_TRUE(std::move(a.prepare("BEGIN")).value()->step().ok());
+    auto select = std::move(a.prepare("SELECT id FROM t ORDER BY id DESC LIMIT 1")).value();
+    ASSERT_TRUE(select->step().value());
+    EXPECT_EQ(select->column(0).integer, 3);
+    ASSERT_TRUE(std::move(a.prepare("INSERT INTO t VALUES (0, 'own', 0)")).value()->step().ok());
+    const char* update = change_top ? "UPDATE t SET v='x' WHERE id=3" : "UPDATE t SET v='x' WHERE id=1";
+    ASSERT_TRUE(std::move(b.prepare(update)).value()->step().ok());
+    const auto commit = std::move(a.prepare("COMMIT")).value()->step();
+    EXPECT_EQ(commit.status().code(), change_top ? StatusCode::kConflict : StatusCode::kOk);
+    if (!change_top && commit.ok()) EXPECT_FALSE(select->step().value());
+  }
 }
 
 TEST(SessionTest, ASelectReadsOnAfterCommitAndAbortsAfterRollback) {
@@ -954,12 +1007,10 @@ TEST(SessionTest, BufferedRowsAndBoundValuesAreLimited) {
   EXPECT_TRUE(limited("SELECT * FROM t ORDER BY v")) << "a sort";
   EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY v LIMIT 3").ok()) << "a sort with LIMIT keeps 3 rows";
   EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY -id LIMIT 3").ok()) << "each row replaces the last kept";
-  EXPECT_TRUE(limited("SELECT * FROM t ORDER BY id DESC")) << "a backwards read";
-  EXPECT_TRUE(limited("SELECT * FROM t ORDER BY id DESC LIMIT 3")) << "reads the range first";
+  EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY id DESC").ok()) << "streams like ASC";
+  EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY id DESC LIMIT 3").ok()) << "no range buffer";
   EXPECT_TRUE(run(s, "SELECT * FROM t WHERE id > 90 ORDER BY id DESC").ok()) << "a short range";
-  // A backwards read holds only the columns the statement reads (M4.5-6):
-  // 20 rows of t are 1,040 bytes, their ids alone (v left NULL) 640.
-  EXPECT_TRUE(limited("SELECT * FROM t WHERE id > 80 ORDER BY id DESC")) << "every column";
+  EXPECT_TRUE(run(s, "SELECT * FROM t WHERE id > 80 ORDER BY id DESC").ok()) << "every column";
   EXPECT_TRUE(run(s, "SELECT id FROM t WHERE id > 80 ORDER BY id DESC").ok()) << "the ids only";
   EXPECT_TRUE(run(s, "SELECT * FROM t ORDER BY id").ok()) << "nothing buffered";
   EXPECT_TRUE(limited("DELETE FROM t")) << "100 rowids";

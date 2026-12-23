@@ -243,8 +243,9 @@ struct TableScan {
   Visited visited_pages;
   std::uint64_t overflow_budget;
   std::optional<std::int64_t> last;  // last rowid visited
-  std::optional<std::int64_t> from;  // rows below this are skipped (with their subtrees)
+  std::optional<std::int64_t> from;  // first rowid allowed in scan order
   const bool* stop = nullptr;        // set by visit to end the scan early
+  bool reverse = false;
   bool stopped() const { return stop != nullptr && *stop; }
 
   // Rows of the subtree must lie in (lower, upper].
@@ -259,18 +260,20 @@ struct TableScan {
     if (!page.value().is_table()) return depth == 0 ? kNotATable : kBadChild;
     if (depth > 0 && page.value().cell_count == 0) return kEmptyChild;
     const std::uint32_t usable = pager.usable_size();
-    std::optional<std::int64_t> child_lower = lower;
-    for (std::uint16_t i = 0; i < page.value().cell_count; ++i) {
-      const Result<Cell> cell = read_cell(page.value(), i, usable);
+    PageNumber right = page.value().right_child;
+    const std::uint16_t count = page.value().cell_count;
+    for (std::uint16_t i = 0; i < count; ++i) {
+      const auto slot = reverse ? static_cast<std::uint16_t>(count - 1 - i) : i;
+      const Result<Cell> cell = read_cell(page.value(), slot, usable);
       if (!cell.ok()) return cell.status();
       if (page.value().is_leaf()) {
         const std::int64_t rowid = cell.value().rowid;
-        if (last.has_value() && rowid <= *last) return kRowidOrder;
+        if (last && (reverse ? rowid >= *last : rowid <= *last)) return kRowidOrder;
         if ((upper.has_value() && rowid > *upper) || (lower.has_value() && rowid <= *lower)) {
           return kKeyBound;
         }
         last = rowid;
-        if (from.has_value() && rowid < *from) continue;
+        if (from && (reverse ? rowid > *from : rowid < *from)) continue;
         Result<std::string> payload = read_payload(pager, cell.value(), &overflow_budget);
         if (!payload.ok()) return payload.status();
         const Status visited = visit(rowid, payload.value());
@@ -278,20 +281,28 @@ struct TableScan {
         if (stopped()) return Status::Ok();
       } else {
         const std::int64_t key = cell.value().rowid;
-        if (upper.has_value() && key > *upper) return kKeyBound;
-        if (child_lower.has_value() && key < *child_lower) return kKeyBound;
-        // The left subtree holds rows up to `key`: none at or above `from`
-        // if key < from.
-        if (!from.has_value() || key >= *from) {
-          const Status child = walk(cell.value().left_child, depth + 1, child_lower, key);
-          if (!child.ok()) return child;
-          if (stopped()) return Status::Ok();
+        if ((upper && key > *upper) || (lower && key < *lower)) return kKeyBound;
+        // The separator belongs to the left child's range. In reverse,
+        // visit (key, upper] first, then carry its left sibling to the
+        // next separator. At equality the entire right child is skipped.
+        if (reverse) {
+          if (!from || key < *from) {
+            const Status child = walk(right, depth + 1, key, upper);
+            if (!child.ok() || stopped()) return child;
+          }
+          right = cell.value().left_child;
+          upper = key;
+        } else {
+          if (!from || key >= *from) {
+            const Status child = walk(cell.value().left_child, depth + 1, lower, key);
+            if (!child.ok() || stopped()) return child;
+          }
+          lower = key;
         }
-        child_lower = key;  // the next subtree holds rows above this key
       }
     }
     if (!page.value().is_leaf()) {
-      return walk(page.value().right_child, depth + 1, child_lower, upper);
+      return walk(right, depth + 1, lower, upper);
     }
     return Status::Ok();
   }
@@ -339,8 +350,8 @@ Status scan_table(Pager& pager, PageNumber root,
 }
 
 Status scan_table_from(Pager& pager, PageNumber root, std::int64_t first_rowid,
-                       const std::function<Status(std::int64_t, std::string&)>& visit, const bool* stop) {
-  TableScan scan{pager, visit, Visited(pager.page_count()), pager.page_count(), std::nullopt, first_rowid, stop};
+                       const std::function<Status(std::int64_t, std::string&)>& visit, const bool* stop, bool reverse) {
+  TableScan scan{pager, visit, Visited(pager.page_count()), pager.page_count(), std::nullopt, first_rowid, stop, reverse};
   return scan.walk(root, 0, std::nullopt, std::nullopt);
 }
 

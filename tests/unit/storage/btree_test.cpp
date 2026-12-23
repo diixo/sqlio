@@ -764,6 +764,18 @@ TEST(BtreeReadTest, ARowBelowItsSubtreesLowerBoundIsCorrupt) {
               return Status::Ok();
             }).code(),
             StatusCode::kCorrupt);
+  // M4.5-6b, FR-DUR-05: the reverse path also checks the right child's
+  // exclusive lower bound. Seeking to the separator skips that child.
+  std::vector<std::int64_t> seen;
+  const auto visit = [&](std::int64_t id, const std::string&) {
+    seen.push_back(id);
+    return Status::Ok();
+  };
+  EXPECT_EQ(btree::scan_table_from(*pager, 2, 20, visit, nullptr, true).code(), StatusCode::kCorrupt);
+  EXPECT_EQ(seen, (std::vector<std::int64_t>{20}));
+  seen.clear();
+  EXPECT_TRUE(btree::scan_table_from(*pager, 2, 10, visit, nullptr, true).ok());
+  EXPECT_EQ(seen, (std::vector<std::int64_t>{5, 1}));
   // With 7 changed to 17 the tree is valid and all four rows are read.
   image[3 * size + size - 4 + 1] = 17;
   ASSERT_TRUE(file->write_at(0, ByteView(image.data(), image.size())).ok());

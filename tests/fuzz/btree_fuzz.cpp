@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -32,7 +33,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (entry.root_page <= 1 || entry.root_page > pager.page_count() || ++scanned > 8) continue;
     const auto root = static_cast<PageNumber>(entry.root_page);
     if (entry.type == "table") {
-      (void)btree::scan_table(pager, root, [](std::int64_t, const std::string&) { return Status::Ok(); });
+      const auto visit = [](std::int64_t, const std::string&) { return Status::Ok(); };
+      (void)btree::scan_table(pager, root, visit);
+      (void)btree::scan_table_from(pager, root, std::numeric_limits<std::int64_t>::max(), visit, nullptr, true);
       (void)btree::find_row(pager, root, 1);
     } else if (entry.type == "index") {
       (void)btree::scan_index(pager, root, [](const std::string&) { return Status::Ok(); });

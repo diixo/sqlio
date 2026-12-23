@@ -115,51 +115,50 @@ VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp 
                                                std::size_t max_rows,
                                                const std::atomic<bool>* expired) const {
   SQLITE_MT_CHECK(max_rows > 0, "scan batch size must be positive");
-  ScanBatch batch;
   SQLITE_MT_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
   if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
+    ScanBatch batch;
     batch.expired = true;
     return batch;
   }
 
-  auto it = rows_.begin();
-  if (range.start.has_value()) {
-    it = range.start_inclusive ? rows_.lower_bound(*range.start)
-                               : rows_.upper_bound(*range.start);
-  }
-  const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
-  if (base_ != nullptr) return scan_with_base(range, snapshot, max_rows, it);
-  for (; it != rows_.end(); ++it) {
-    if (range.end.has_value() && !(it->first < *range.end)) break;
-    if (batch.visited == visit_limit) {  // bound the time the latch is held
-      batch.more = true;
-      break;
-    }
-    const Version* version = visible(it->second, snapshot);
-    if (version != nullptr && version->value.has_value()) {
-      if (batch.rows.size() == max_rows) {  // a further visible row exists
-        batch.more = true;
+  return range.in_order(rows_, [&](auto it, auto last) {
+    if (base_ != nullptr) return scan_with_base(range, snapshot, max_rows, it, last);
+    ScanBatch result;
+    const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
+    for (; it != last; ++it) {
+      if (result.visited == visit_limit) {  // bound the time the latch is held
+        result.more = true;
         break;
       }
-      batch.rows.push_back(Row{it->first, *version->value, version->cts});
+      const Version* version = visible(it->second, snapshot);
+      if (version != nullptr && version->value.has_value()) {
+        if (result.rows.size() == max_rows) {
+          result.more = true;
+          break;
+        }
+        result.rows.push_back(Row{it->first, *version->value, version->cts});
+      }
+      ++result.visited;
+      result.resume_key = it->first;
     }
-    ++batch.visited;
-    batch.resume_key = it->first;
-  }
-  if (!batch.more) batch.resume_key.clear();
-  return batch;
+    if (!result.more) result.resume_key.clear();
+    return result;
+  });
 }
 
+template <class Iterator>
 VersionedTable::ScanBatch VersionedTable::scan_with_base(
-    const KeyRange& range, Timestamp snapshot, std::size_t max_rows,
-    std::map<std::string, Chain, std::less<>>::const_iterator it) const {
+    const KeyRange& range, Timestamp snapshot, std::size_t max_rows, Iterator it, Iterator last) const {
   // The base's keys merged with the chains' keys (a chain decides for its
   // key). The base gives at most visit_limit keys; if it has more, this
   // batch ends at its last key, so no chain key beyond it is skipped.
   ScanBatch batch;
   const std::size_t visit_limit = max_rows + kExtraVisitsPerBatch;
-  Result<TableBase::Rows> base = base_->scan(range, visit_limit);
+  // Without chains every base row is visible. Asking for extra rows here
+  // would read them again and again on subsequent batches.
+  Result<TableBase::Rows> base = base_->scan(range, it == last ? max_rows : visit_limit);
   if (!base.ok()) {
     batch.error = base.status();
     return batch;
@@ -170,15 +169,14 @@ VersionedTable::ScanBatch VersionedTable::scan_with_base(
       base.value().more && !base_rows.empty() ? std::optional<std::string>(base_rows.back().first) : std::nullopt;
   std::size_t j = 0;
   for (;;) {
-    const bool chain_left = it != rows_.end() && (!range.end.has_value() || it->first < *range.end) &&
-                            (!bound.has_value() || it->first <= *bound);
+    const bool chain_left = it != last && (!bound || !range.precedes(*bound, it->first));
     const bool base_left = j < base_rows.size();
     if (!chain_left && !base_left) break;
     if (batch.visited == visit_limit) {  // bound the time the latch is held
       batch.more = true;
       break;
     }
-    const bool from_chain = chain_left && (!base_left || it->first <= base_rows[j].first);
+    const bool from_chain = chain_left && (!base_left || !range.precedes(base_rows[j].first, it->first));
     const std::string& key = from_chain ? it->first : base_rows[j].first;
     std::optional<Row> row;
     if (from_chain) {

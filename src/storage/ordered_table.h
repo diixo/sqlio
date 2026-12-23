@@ -42,7 +42,7 @@ class OrderedTable {
 
   std::size_t size() const;
 
-  // Up to `max_rows` rows of `range` in key order (max_rows must be > 0).
+  // Up to `max_rows` rows of `range` in scan order (max_rows must be > 0).
   // Continue with range.resume_after(batch.rows.back().key) while
   // batch.more; rows changed between batches are seen as of each batch.
   ScanBatch scan(const KeyRange& range, std::size_t max_rows) const;

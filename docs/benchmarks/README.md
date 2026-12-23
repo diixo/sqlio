@@ -24,6 +24,8 @@ build/msvc-bench/bench/sqlite_mt_bench.exe [--scale S] [--repetitions N] [--only
 
 At scale 1 the tables have 100,000 rows. The tool prints a Markdown table and, with `--json`, every measurement; it exits with 1 if the two engines left different rows in any workload.
 
+Use `--only reverse` to measure `SELECT id FROM t ORDER BY id DESC LIMIT 10` on the integer primary key (M4.5-6b). At scale 1 each timed run executes the prepared statement 100,000 times. The tool checks for ten rows and the end of each result, and compares an order-sensitive checksum with SQLite. The unit is complete queries per second.
+
 ## Charts
 
 `python tools/bench_charts.py RESULT.json [--title TEXT]` writes two SVG charts beside a JSON result (standard library only): `RESULT-writers.svg` (transactions per second by writer thread count, both engines) and `RESULT-ratios.svg` (sqlite-mt's rate over SQLite's for every workload, on a log scale around 1x). The published ones are committed here with their JSON and shown in the project README.

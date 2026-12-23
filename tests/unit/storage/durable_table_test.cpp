@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -172,6 +173,32 @@ TEST(DurableTableTest, ScanFromARowidReadsOnlyWhatFollows) {
   EXPECT_EQ(seen.back(), 259);
 }
 
+// M4.5-6b, FR-TX-03/07: the latest base has a long invisible suffix and
+// lacks a row the snapshot still sees. Resume even after an empty batch.
+TEST(DurableTableTest, ReverseCursorMergesOldVersionsAndOwnWrites) {
+  Fixture f(100);
+  auto old = f.manager.begin();
+  auto w = f.manager.begin();
+  for (int i = 101; i <= 500; ++i) w->put(*f.t, key(i), record("later"));
+  w->erase(*f.t, key(99));
+  w->put(*f.t, key(97), record("changed"));
+  f.commit(*w);
+  old->put(*f.t, key(98), record("own"));
+  old->erase(*f.t, key(96));
+  old->put(*f.t, key(501), record("new"));
+  KeyRange range = KeyRange::from(key(95));
+  range.reverse = true;
+  auto cursor = std::move(old->open_cursor(*f.t, range)).value();
+  std::vector<std::string> seen;
+  for (int i = 0; i < 20 && !cursor->exhausted(); ++i) {
+    const auto part = cursor->next(2);
+    ASSERT_TRUE(part.ok()) << part.status().to_string();
+    for (const auto& row : part.value().rows) seen.push_back(text_of(row.value));
+  }
+  EXPECT_TRUE(cursor->exhausted());
+  EXPECT_EQ(seen, (std::vector<std::string>{"new", "v100", "v99", "own", "v97", "v95"}));
+}
+
 // Range bounds are any byte strings (a scan resumes after a key with an end
 // of key + '\0'): scans of the base give exactly what the in-memory table
 // with the same rows gives, for random bounds of every length, inclusive
@@ -182,6 +209,8 @@ TEST(DurableTableTest, BaseScansMatchTheInMemoryTableForAnyBounds) {
   VersionedTable memory;
   std::vector<std::int64_t> rowids = {std::numeric_limits<std::int64_t>::min() + 1, -300, -1, 0, 1, 2, 255, 256,
                                       65535, 65536, std::numeric_limits<std::int64_t>::max() - 1};
+  rowids.push_back(std::numeric_limits<std::int64_t>::min());
+  rowids.push_back(std::numeric_limits<std::int64_t>::max());
   for (int i = 0; i < 80; ++i) rowids.push_back(i * 37 - 1000);
   {
     auto w = manager.begin();
@@ -226,6 +255,18 @@ TEST(DurableTableTest, BaseScansMatchTheInMemoryTableForAnyBounds) {
       }
     }
     ASSERT_EQ(from_base, from_memory) << "range " << i;
+    range.reverse = true;
+    std::reverse(from_memory.begin(), from_memory.end());
+    std::vector<std::string> backwards;
+    for (std::size_t j = 0; j <= rowids.size(); ++j) {
+      const auto b = txn->scan(*f.t, range, batch);
+      ASSERT_TRUE(b.ok()) << b.status().to_string();
+      for (const auto& row : b.value().rows) backwards.push_back(row.key);
+      if (!b.value().more) break;
+      ASSERT_LT(j, rowids.size()) << "scan did not advance";
+      range = range.resume_after(b.value().resume_key);
+    }
+    ASSERT_EQ(backwards, from_memory) << "reverse range " << i;
   }
 }
 

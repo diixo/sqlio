@@ -10,7 +10,8 @@
 //   WHERE, sorted by ORDER BY (collations, DESC, NULLS FIRST/LAST; ties in
 //   rowid order), then OFFSET and LIMIT, which must be integers after
 //   NUMERIC affinity (else MISMATCH; a negative LIMIT means none, a
-//   negative OFFSET 0). Without ORDER BY rows stream, and a LIMIT stops the
+//   negative OFFSET 0). Without ORDER BY or with an order the rowid scan
+//   supplies in either direction, rows stream, and a LIMIT stops the
 //   reading, so only what was read is validated. sqlite_schema is read
 //   from the catalog as the transaction sees it (its rowids are not kept:
 //   UNSUPPORTED).
@@ -62,10 +63,9 @@ struct Context {
   // written (OP_MakeRecord) at most this long, else kValueTooBig.
   std::uint64_t max_value_size = ~std::uint64_t{0};
   // Limits::max_result_buffer (NFR-SEC-02), never below max_value_size:
-  // each buffer a statement keeps, of rows read first (a backwards read, an
-  // ORDER BY sort, an INSERT ... SELECT from its own table; counted as
-  // their values' bytes plus 16 per value) or rowids (UPDATE, DELETE; 8
-  // each); more is kResultBufferFull.
+  // each buffer a statement keeps for an ORDER BY sort or INSERT ... SELECT
+  // from the same table (value bytes plus 16 per value), or for the rowids
+  // of an UPDATE or DELETE (8 each). More is kResultBufferFull.
   std::uint64_t max_result_buffer = ~std::uint64_t{0};
   // The tables the statement's binding resolved in this transaction (by
   // their stored names), so that they are not looked up again (M4.5-13);

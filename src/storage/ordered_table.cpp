@@ -39,21 +39,15 @@ OrderedTable::ScanBatch OrderedTable::scan(const KeyRange& range,
   ScanBatch batch;
   std::shared_lock<SharedLatch> guard(latch_);
 
-  auto it = rows_.begin();
-  if (range.start.has_value()) {
-    it = range.start_inclusive ? rows_.lower_bound(*range.start)
-                               : rows_.upper_bound(*range.start);
-  }
-  const auto in_range = [&range](const std::string& key) {
-    return !range.end.has_value() || key < *range.end;
-  };
-  for (; it != rows_.end() && in_range(it->first); ++it) {
-    if (batch.rows.size() == max_rows) {
-      batch.more = true;
-      break;
+  range.in_order(rows_, [&](auto it, auto last) {
+    for (; it != last; ++it) {
+      if (batch.rows.size() == max_rows) {
+        batch.more = true;
+        break;
+      }
+      batch.rows.push_back(Row{it->first, it->second});
     }
-    batch.rows.push_back(Row{it->first, it->second});
-  }
+  });
   return batch;
 }
 

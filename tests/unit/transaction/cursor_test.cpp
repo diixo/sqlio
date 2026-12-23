@@ -58,6 +58,67 @@ std::vector<std::string> drain(Cursor& cursor, std::size_t batch_size = 100) {
 
 using Rows = std::vector<std::string>;
 
+// M4.5-6b, ADR-0001, FR-TX-03/04/07. The unread part of a descending
+// cursor is below its last key. After commit it includes the frozen writes.
+TEST(CursorTest, ReverseCursorKeepsItsLowerRangeAfterCommit) {
+  TransactionManager manager;
+  VersionedTable table;
+  for (const char* key : {"a", "b", "c", "d", "e", "f"}) seed(manager, table, key, key);
+  auto txn = manager.begin();
+  KeyRange range = KeyRange::between("b", "f");
+  range.reverse = true;
+  auto cursor = open(*txn, table, range);
+  EXPECT_EQ(rows_of(cursor->next(1)), (Rows{"e=e"}));
+  txn->put(table, "cc", "insert");
+  txn->put(table, "c", "own");
+  txn->erase(table, "d");
+  seed(manager, table, "a", "outside");
+  ASSERT_TRUE(manager.commit(*txn).ok());
+  seed(manager, table, "b", "later");
+  EXPECT_EQ(drain(*cursor, 1), (Rows{"cc=insert", "c=own", "b=b"}));
+  EXPECT_TRUE(cursor->exhausted());
+}
+
+// A newly created table can have all of its rows in the private write
+// set. LIMIT must not materialize them all in the first batch.
+TEST(CursorTest, ReverseCursorBatchesPrivateInserts) {
+  TransactionManager manager;
+  VersionedTable table;
+  auto txn = manager.begin();
+  for (const char* key : {"a", "b", "c", "d", "e", "f"}) txn->put(table, key, key);
+  KeyRange range = KeyRange::between("b", "f");
+  range.reverse = true;
+  auto cursor = open(*txn, table, range);
+  EXPECT_EQ(rows_of(cursor->next(1)), (Rows{"e=e"}));
+  ASSERT_TRUE(manager.commit(*txn).ok());
+  EXPECT_EQ(rows_of(cursor->next(1)), (Rows{"d=d"}));
+  EXPECT_EQ(drain(*cursor, 1), (Rows{"c=c", "b=b"}));
+  EXPECT_TRUE(cursor->exhausted());
+}
+
+TEST(CursorTest, ReverseScanValidatesTheCoveredSuffixAndAnyOpenRemainder) {
+  for (const bool close : {false, true}) {
+    for (const char* changed : {"a", "b", "c", "d", "e", "f"}) {
+      SCOPED_TRACE(changed);
+      SCOPED_TRACE(close);
+      TransactionManager manager;
+      VersionedTable table;
+      seed(manager, table, "b", "2");
+      seed(manager, table, "d", "4");
+      auto txn = manager.begin();
+      KeyRange range = KeyRange::between("b", "f");
+      range.reverse = true;
+      auto cursor = open(*txn, table, range);
+      EXPECT_EQ(rows_of(cursor->next(1)), (Rows{"d=4"}));
+      if (close) cursor->close();
+      txn->put(table, "z", "own");
+      seed(manager, table, changed, "changed");
+      const bool conflict = *changed >= (close ? 'd' : 'b') && *changed < 'f';
+      EXPECT_EQ(manager.commit(*txn).code(), conflict ? StatusCode::kConflict : StatusCode::kOk);
+    }
+  }
+}
+
 // The ADR's case: the rest of the result after commit is the state at the
 // transaction's commit point, its own writes included (as in SQLite).
 TEST(CursorTest, ReadsTheRestAfterCommitAsTheStateAtTheCommitPoint) {

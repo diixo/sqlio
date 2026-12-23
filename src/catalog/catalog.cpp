@@ -55,17 +55,16 @@ Result<std::optional<std::string>> CatalogBase::get(std::string_view key) {
 
 Result<TableBase::Rows> CatalogBase::scan(const KeyRange& range, std::size_t max_rows) {
   Rows out;
-  auto it = range.start ? (range.start_inclusive ? rows_.lower_bound(*range.start) : rows_.upper_bound(*range.start))
-                        : rows_.begin();
-  for (; it != rows_.end(); ++it) {
-    if (range.end && it->first >= *range.end) break;
-    if (!it->second) continue;  // deleted
-    if (out.rows.size() == max_rows) {
-      out.more = true;
-      break;
+  range.in_order(rows_, [&](auto it, auto last) {
+    for (; it != last; ++it) {
+      if (!it->second) continue;  // deleted
+      if (out.rows.size() == max_rows) {
+        out.more = true;
+        break;
+      }
+      out.rows.emplace_back(it->first, *it->second);
     }
-    out.rows.emplace_back(it->first, *it->second);
-  }
+  });
   return out;
 }
 

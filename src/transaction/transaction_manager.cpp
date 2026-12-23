@@ -40,24 +40,42 @@ constexpr Status kLostInsertRace(StatusCode::kConstraint,
                                  "unique constraint violated: key inserted concurrently; "
                                  "transaction rolled back");
 
-// The part of `range` a batch covered: up to the last key examined
-// (inclusive, encoded as the exclusive bound key + '\0') if rows remain.
+// Include the last key examined. Forward scans cover a prefix (a key's
+// exclusive successor is key + '\0'), reverse scans a suffix.
 KeyRange covered_part(const KeyRange& range, const VersionedTable::ScanBatch& batch) {
   KeyRange covered = range;
-  if (batch.more) covered.end = batch.resume_key + std::string(1, '\0');
+  if (batch.more) {
+    if (range.reverse) {
+      covered.start = batch.resume_key;
+      covered.start_inclusive = true;
+    } else {
+      covered.end = batch.resume_key + std::string(1, '\0');
+    }
+  }
   return covered;
 }
 
-// The staged writes whose keys lie in `range`.
-std::pair<StagedWrites::Map::const_iterator, StagedWrites::Map::const_iterator> writes_in(
-    const StagedWrites& writes, const KeyRange& range) {
-  const StagedWrites::Map& map = writes.entries();
-  auto first = !range.start.has_value() ? map.begin()
-               : range.start_inclusive  ? map.lower_bound(*range.start)
-                                        : map.upper_bound(*range.start);
-  auto last = range.end.has_value() ? map.lower_bound(*range.end) : map.end();
-  if (range.end.has_value() && first != map.end() && !(first->first < *range.end)) last = first;
-  return {first, last};
+// A descending LIMIT must also stream when most rows are private inserts.
+// Cap the range at the batch's last private key before scanning committed
+// rows. Whichever source stops first determines the next exclusive end.
+VersionedTable::ScanBatch scan_committed(VersionedTable& table, const KeyRange& range,
+                                         Timestamp snapshot, std::size_t max_rows,
+                                         const std::atomic<bool>* expired, const StagedWrites* own) {
+  if (range.reverse && own && own->size() > max_rows && max_rows > 0) {
+    const auto& writes = own->entries();
+    auto it = range.end ? writes.lower_bound(*range.end) : writes.end();
+    for (std::size_t n = 0; n < max_rows && it != writes.begin(); ++n) --it;
+    if (it != writes.begin() && (!range.start || it->first > *range.start)) {
+      const KeyRange suffix{it->first, true, range.end, true};
+      auto batch = table.scan(suffix, snapshot, max_rows, expired);
+      if (!batch.more && !batch.expired && batch.error.ok()) {
+        batch.more = true;
+        batch.resume_key = it->first;
+      }
+      return batch;
+    }
+  }
+  return table.scan(range, snapshot, max_rows, expired);
 }
 
 // Lays the staged writes in `covered` over the committed rows of a batch
@@ -68,17 +86,17 @@ std::vector<VersionedTable::Row> overlay(std::vector<VersionedTable::Row> commit
   if (own == nullptr || own->empty()) return committed;
   std::vector<VersionedTable::Row> merged;
   auto c = committed.begin();
-  auto [o, o_end] = writes_in(*own, covered);
-  while (c != committed.end() || o != o_end) {
-    const bool take_committed = o == o_end || (c != committed.end() && c->key < o->first);
-    if (take_committed) {
-      merged.push_back(std::move(*c++));
-      continue;
+  covered.in_order(own->entries(), [&](auto o, auto last) {
+    while (c != committed.end() || o != last) {
+      if (o == last || (c != committed.end() && covered.precedes(c->key, o->first))) {
+        merged.push_back(std::move(*c++));
+        continue;
+      }
+      if (c != committed.end() && c->key == o->first) ++c;  // overridden by own write
+      if (o->second.has_value()) merged.push_back(VersionedTable::Row{o->first, *o->second, kNoTimestamp});
+      ++o;
     }
-    if (c != committed.end() && c->key == o->first) ++c;  // overridden by own write
-    if (o->second.has_value()) merged.push_back(VersionedTable::Row{o->first, *o->second, kNoTimestamp});
-    ++o;
-  }
+  });
   return merged;
 }
 
@@ -144,14 +162,15 @@ Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
     }
     StagedWrites copy;
     if (const StagedWrites* own = own_writes(cursor->table_)) {
-      auto [it, last] = writes_in(*own, cursor->remaining_);
-      for (; it != last; ++it) {
-        if (it->second.has_value()) {
-          copy.put(it->first, *it->second);
-        } else {
-          copy.erase(it->first);
+      cursor->remaining_.in_order(own->entries(), [&](auto it, auto last) {
+        for (; it != last; ++it) {
+          if (it->second.has_value()) {
+            copy.put(it->first, *it->second);
+          } else {
+            copy.erase(it->first);
+          }
         }
-      }
+      });
     }
     frozen.push_back(std::move(copy));
   }
@@ -331,8 +350,9 @@ Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& ta
                                                               std::size_t max_rows) {
   check_active();
   use_table(table);
+  const StagedWrites* own = own_writes(&table);
   VersionedTable::ScanBatch committed =
-      table.scan(range, snapshot(), max_rows, snapshot_.expiry_flag());
+      scan_committed(table, range, snapshot(), max_rows, snapshot_.expiry_flag(), own);
   if (committed.expired) return kSnapshotTooOld;
   if (!committed.error.ok()) return committed.error;
 
@@ -341,7 +361,7 @@ Result<VersionedTable::ScanBatch> Transaction::scan_uncounted(VersionedTable& ta
   entry.visited.reserve(committed.rows.size());
   for (const auto& row : committed.rows) entry.visited.emplace_back(row.key, row.cts);
   std::vector<VersionedTable::Row> merged =
-      overlay(std::move(committed.rows), covered, own_writes(&table));
+      overlay(std::move(committed.rows), covered, own);
 
   scans_.push_back(std::move(entry));
   committed.rows = std::move(merged);
@@ -1101,8 +1121,8 @@ Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
       break;
   }
   // After commit: the snapshot overlaid with the frozen copy of our writes.
-  VersionedTable::ScanBatch batch = table_->scan(remaining_, registration_.timestamp(), max_rows,
-                                                 registration_.expiry_flag());
+  VersionedTable::ScanBatch batch = scan_committed(*table_, remaining_, registration_.timestamp(), max_rows,
+                                                  registration_.expiry_flag(), &frozen_);
   if (!batch.error.ok()) return batch.error;
   if (batch.expired) {
     end(State::kExpired);  // frees the frozen copy; later calls fail the same way
