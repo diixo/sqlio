@@ -20,6 +20,9 @@ option(SQLITE_MT_BUILD_TESTS "Build the sqlite-mt tests" ${sqlite_mt_is_top_leve
 option(SQLITE_MT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(SQLITE_MT_BUILD_FUZZERS "Build libFuzzer targets (Clang or MSVC)" OFF)
 option(SQLITE_MT_TEST_POINTS "Compile test sync points into the engine" ${SQLITE_MT_BUILD_TESTS})
+# sqlite_mt_bench (M4.5-1); without the tests (and so without test points,
+# the *-bench presets) for the published numbers (M4.5-15).
+option(SQLITE_MT_BUILD_BENCH "Build the benchmark sqlite_mt_bench (fetches the SQLite oracle)" ${SQLITE_MT_BUILD_TESTS})
 option(SQLITE_MT_CONFORMANCE "Build the conformance toolset (ADR-0009): fetches SQLite's source tree" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -48,10 +51,14 @@ if(SQLITE_MT_BUILD_TESTS)
   include(Dependencies)
   add_subdirectory(tests/unit)
   add_subdirectory(tests/capi)
-  add_subdirectory(bench)  # sqlite_mt_bench (M4.5-1), with the oracle the tests bring
   if(SQLITE_MT_CONFORMANCE)
     add_subdirectory(tests/conformance)
   endif()
+endif()
+
+if(SQLITE_MT_BUILD_BENCH)
+  include(SqliteOracle)  # the benchmark compares with SQLite
+  add_subdirectory(bench)
 endif()
 
 if(SQLITE_MT_BUILD_FUZZERS)

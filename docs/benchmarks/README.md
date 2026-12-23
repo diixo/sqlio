@@ -11,13 +11,16 @@
 - **Repetitions:** each workload runs on a fresh database (set up untimed; the OS cache is warm, the engines' caches cold), once to warm up, then `--repetitions` times (default 5) with the two engines in alternating order. The table gives the median rate and the slowest run's time (with few repetitions there is no meaningful 95th percentile).
 - **Checks:** a read workload's rows (point reads, range reads, the sorted rows) and a write workload's final table give a checksum, which must be the same on every run and on both engines; the tool exits with 1 otherwise. Reads under a writer read what the writer happened to write, so they are counted (a read counts only if it found its row) but not compared.
 - **Concurrent writers** use each engine's own way: SQLite's `BEGIN IMMEDIATE` (one writer at a time, the others wait in `busy_timeout`), sqlite-mt's `BEGIN` with a retry after a conflict; the median number of retries is reported. The rows of a transaction are drawn before its first attempt, so the final rows do not depend on how many retries an engine needed. sqlite-mt's scaling with writers comes from concurrent transactions and from group commit together. Under a writer, each engine's writer commit rate is reported beside the reads, since readers face a different load.
-- **Published numbers** come from Release builds on the development machine (owner decision, 2026-12-23): Windows 11 with MSVC (`msvc-release`) and WSL Ubuntu 22.04 with Clang (`linux-clang-release`, on the WSL file system, not `/mnt/c`), each with the machine (CPU, disk, power plan, antivirus exclusions), versions and scale recorded; a published run should take at least about a second per repetition. The tool prints its build: a Debug or sanitizer build is marked as meaningless. CI runs `Bench.Smoke` (scale 0.002, one repetition) in the jobs that run all tests, to keep the tool working; its numbers mean nothing.
+- **Published numbers** come from Release builds on the development machine (owner decision, 2026-12-23): Windows 11 with MSVC and WSL Ubuntu 22.04 with Clang (on the WSL file system, not `/mnt/c`), from the presets `msvc-bench` and `linux-clang-bench` since M4.5-15: Release, the benchmark alone, without the tests and so without the engine's test sync points (`SQLITE_MT_TEST_POINTS`), which a user's Release build does not have either (the M4.5-2 baseline came from `msvc-release` and `linux-clang-release`, with them), each with the machine (CPU, disk, power plan, antivirus exclusions), versions and scale recorded; a published run should take at least about a second per repetition. The tool prints its build: a Debug or sanitizer build is marked as meaningless. CI runs `Bench.Smoke` (scale 0.002, one repetition) in the jobs that run all tests, to keep the tool working; its numbers mean nothing.
 
 ## Running
 
 ```
-build/msvc-release/bench/sqlite_mt_bench.exe [--scale S] [--repetitions N] [--only NAME] [--json FILE] [--dir DIR]
+cmake --preset msvc-bench && cmake --build --preset msvc-bench
+build/msvc-bench/bench/sqlite_mt_bench.exe [--scale S] [--repetitions N] [--only NAME] [--json FILE] [--dir DIR]
 ```
+
+(`linux-clang-bench` likewise in WSL. The tool is also built with the tests in every other preset, test points included, for `Bench.Smoke`.)
 
 At scale 1 the tables have 100,000 rows. The tool prints a Markdown table and, with `--json`, every measurement; it exits with 1 if the two engines left different rows in any workload.
 

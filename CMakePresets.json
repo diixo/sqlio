@@ -65,6 +65,26 @@
       }
     },
     {
+      "name": "linux-clang-bench",
+      "displayName": "Clang, Release, the benchmark only: no tests, no test points (the published numbers, docs/benchmarks)",
+      "inherits": "linux-clang-release",
+      "cacheVariables": {
+        "SQLITE_MT_BUILD_TESTS": "OFF",
+        "SQLITE_MT_TEST_POINTS": "OFF",
+        "SQLITE_MT_BUILD_BENCH": "ON"
+      }
+    },
+    {
+      "name": "msvc-bench",
+      "displayName": "Windows MSVC, Release, the benchmark only: no tests, no test points (the published numbers)",
+      "inherits": "msvc-release",
+      "cacheVariables": {
+        "SQLITE_MT_BUILD_TESTS": "OFF",
+        "SQLITE_MT_TEST_POINTS": "OFF",
+        "SQLITE_MT_BUILD_BENCH": "ON"
+      }
+    },
+    {
       "name": "macos-clang",
       "displayName": "AppleClang, Debug",
       "inherits": "base",
@@ -167,6 +187,14 @@
     {
       "name": "linux-clang-release",
       "configurePreset": "linux-clang-release"
+    },
+    {
+      "name": "linux-clang-bench",
+      "configurePreset": "linux-clang-bench"
+    },
+    {
+      "name": "msvc-bench",
+      "configurePreset": "msvc-bench"
     },
     {
       "name": "macos-clang",

@@ -87,6 +87,17 @@ jobs:
           cmake --build --preset ${{ matrix.preset }} 2>&1 | tee build.log
           ctest --preset ${{ matrix.preset }} 2>&1 | tee test.log
 
+      - name: Build and run the benchmark alone (no tests, no test points; M4.5-15)
+        if: matrix.preset == 'linux-clang'
+        run: |
+          set -o pipefail
+          cmake --preset linux-clang-bench 2>&1 | tee -a configure.log
+          cmake --build --preset linux-clang-bench 2>&1 | tee -a build.log
+          if grep -q SQLITE_MT_TEST_POINTS build/linux-clang-bench/build.ninja; then
+            echo "::error::the bench preset compiles the engine's test points"; exit 1
+          fi
+          build/linux-clang-bench/bench/sqlite_mt_bench --scale 0.002 --repetitions 1 --dir "$RUNNER_TEMP/bench" 2>&1 | tee -a test.log
+
       - name: Report failures as annotations
         if: failure() && runner.os != 'Windows'
         run: tools/ci-annotate.sh configure.log build.log test.log
