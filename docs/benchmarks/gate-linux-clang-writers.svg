@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" role="img" aria-label="Concurrent writers on disjoint rows (WSL Ubuntu 22.04, Clang Release, 100,000 rows)">
+<title>Concurrent writers on disjoint rows (WSL Ubuntu 22.04, Clang Release, 100,000 rows)</title>
+<rect width="720" height="360" fill="#ffffff"/>
+<text x="64.0" y="28.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#191919" text-anchor="start" font-weight="600">Concurrent writers on disjoint rows (WSL Ubuntu 22.04, Clang Release, 100,000 rows)</text>
+<text x="64.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">Transactions per second, every commit durable; higher is better</text>
+<rect x="506" y="38" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="524.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">sqlite-mt</text>
+<rect x="606" y="38" width="12" height="12" rx="2" fill="#f47230"/>
+<text x="624.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">SQLite</text>
+<line x1="64" y1="312.0" x2="696" y2="312.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="316.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">0</text>
+<line x1="64" y1="252.0" x2="696" y2="252.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="256.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">200</text>
+<line x1="64" y1="192.0" x2="696" y2="192.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="196.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">400</text>
+<line x1="64" y1="132.0" x2="696" y2="132.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="136.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">600</text>
+<line x1="64" y1="72.0" x2="696" y2="72.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="76.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">800</text>
+<path d="M94.0,312.0v-53.4811979a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v53.4811979z" fill="#257de0"/>
+<text x="118.0" y="248.5" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">192</text>
+<path d="M144.0,312.0v-52.9027514a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v52.9027514z" fill="#f47230"/>
+<text x="168.0" y="249.1" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">190</text>
+<text x="143.0" y="332.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">1 thread</text>
+<path d="M252.0,312.0v-53.1207077a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v53.1207077z" fill="#257de0"/>
+<text x="276.0" y="248.9" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">190</text>
+<path d="M302.0,312.0v-54.0596207a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v54.0596207z" fill="#f47230"/>
+<text x="326.0" y="247.9" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">194</text>
+<text x="301.0" y="332.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">2 threads</text>
+<path d="M410.0,312.0v-108.6212966a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v108.6212966z" fill="#257de0"/>
+<text x="434.0" y="193.4" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">375</text>
+<path d="M460.0,312.0v-50.424528200000005a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v50.424528200000005z" fill="#f47230"/>
+<text x="484.0" y="251.6" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">181</text>
+<text x="459.0" y="332.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">4 threads</text>
+<path d="M568.0,312.0v-215.9241677a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v215.9241677z" fill="#257de0"/>
+<text x="592.0" y="86.1" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">733</text>
+<path d="M618.0,312.0v-44.260832300000004a4,4 0 0 1 4,-4h40a4,4 0 0 1 4,4v44.260832300000004z" fill="#f47230"/>
+<text x="642.0" y="257.7" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="middle" font-weight="normal">161</text>
+<text x="617.0" y="332.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="middle" font-weight="normal">8 threads</text>
+<line x1="64" y1="312" x2="696" y2="312" stroke="#666666" stroke-width="1"/>
+</svg>

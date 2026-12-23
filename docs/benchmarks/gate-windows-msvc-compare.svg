@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="488" viewBox="0 0 800 488" role="img" aria-label="sqlite-mt against SQLite, the baseline and now (Windows 11, MSVC Release, 100,000 rows)">
+<title>sqlite-mt against SQLite, the baseline and now (Windows 11, MSVC Release, 100,000 rows)</title>
+<rect width="800" height="488" fill="#ffffff"/>
+<text x="16.0" y="28.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="15" fill="#191919" text-anchor="start" font-weight="600">sqlite-mt against SQLite, the baseline and now (Windows 11, MSVC Release, 100,000 rows)</text>
+<text x="16.0" y="48.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">sqlite-mt's rate divided by SQLite's (log scale), at the baseline and now; right of 1x faster</text>
+<circle cx="22" cy="62" r="5" fill="#8c8c8c"/>
+<text x="32.0" y="66.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">baseline</text>
+<circle cx="132" cy="62" r="5" fill="#257de0"/>
+<text x="142.0" y="66.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="start" font-weight="normal">now</text>
+<line x1="290.0" y1="78" x2="290.0" y2="448" stroke="#e6e6e6" stroke-width="1"/>
+<text x="290.0" y="466.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">0.01x</text>
+<line x1="403.3" y1="78" x2="403.3" y2="448" stroke="#e6e6e6" stroke-width="1"/>
+<text x="403.3" y="466.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">0.1x</text>
+<line x1="516.7" y1="78" x2="516.7" y2="448" stroke="#e6e6e6" stroke-width="1"/>
+<text x="516.7" y="466.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">1x</text>
+<line x1="630.0" y1="78" x2="630.0" y2="448" stroke="#e6e6e6" stroke-width="1"/>
+<text x="630.0" y="466.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">10x</text>
+<line x1="516.7" y1="78" x2="516.7" y2="448" stroke="#191919" stroke-width="1"/>
+<text x="280.0" y="101.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">insert, one commit each</text>
+<line x1="520.9" y1="97.0" x2="520.7" y2="97.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="520.9" cy="97.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="520.7" cy="97.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="101.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">1.09x → 1.09x</text>
+<text x="280.0" y="127.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">insert, one transaction</text>
+<line x1="312.8" y1="123.0" x2="401.1" y2="123.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="312.8" cy="123.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="401.1" cy="123.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="127.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.02x → 0.10x</text>
+<text x="280.0" y="153.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">point reads</text>
+<line x1="447.7" y1="149.0" x2="518.2" y2="149.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="447.7" cy="149.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="518.2" cy="149.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="153.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.25x → 1.03x</text>
+<text x="280.0" y="179.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">range reads (100 rows)</text>
+<line x1="409.4" y1="175.0" x2="429.3" y2="175.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="409.4" cy="175.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="429.3" cy="175.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="179.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.11x → 0.17x</text>
+<text x="280.0" y="205.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">reverse, ORDER BY id DESC LIMIT 10</text>
+<circle cx="509.6" cy="201.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="205.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">new: 0.87x</text>
+<text x="280.0" y="231.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">updates (100 per transaction)</text>
+<line x1="436.3" y1="227.0" x2="503.6" y2="227.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="436.3" cy="227.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="503.6" cy="227.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="231.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.20x → 0.77x</text>
+<text x="280.0" y="257.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">deletes (100 per transaction)</text>
+<line x1="363.0" y1="253.0" x2="475.2" y2="253.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="363.0" cy="253.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="475.2" cy="253.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="257.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.04x → 0.43x</text>
+<text x="280.0" y="283.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">sort, ORDER BY b LIMIT 10</text>
+<line x1="350.7" y1="279.0" x2="405.8" y2="279.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="350.7" cy="279.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="405.8" cy="279.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="283.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.03x → 0.11x</text>
+<text x="280.0" y="309.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">writers, disjoint rows, 1 thread</text>
+<line x1="486.4" y1="305.0" x2="518.0" y2="305.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="486.4" cy="305.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="518.0" cy="305.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="309.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.54x → 1.03x</text>
+<text x="280.0" y="335.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">writers, disjoint rows, 2 threads</text>
+<line x1="502.8" y1="331.0" x2="530.3" y2="331.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="502.8" cy="331.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="530.3" cy="331.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="335.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.75x → 1.32x</text>
+<text x="280.0" y="361.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">writers, disjoint rows, 4 threads</text>
+<line x1="511.0" y1="357.0" x2="548.3" y2="357.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="511.0" cy="357.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="548.3" cy="357.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="361.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.89x → 1.90x</text>
+<text x="280.0" y="387.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">writers, disjoint rows, 8 threads</text>
+<line x1="508.8" y1="383.0" x2="558.1" y2="383.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="508.8" cy="383.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="558.1" cy="383.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="387.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.85x → 2.32x</text>
+<text x="280.0" y="413.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">writers, a shared hot set, 4 threads</text>
+<line x1="512.2" y1="409.0" x2="546.6" y2="409.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="512.2" cy="409.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="546.6" cy="409.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="413.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.91x → 1.84x</text>
+<text x="280.0" y="439.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#191919" text-anchor="end" font-weight="normal">point reads under a writer, 4 readers</text>
+<line x1="502.3" y1="435.0" x2="545.1" y2="435.0" stroke="#8c8c8c" stroke-width="2"/>
+<circle cx="502.3" cy="435.0" r="5" fill="#8c8c8c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="545.1" cy="435.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="646.0" y="439.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">0.75x → 1.78x</text>
+</svg>

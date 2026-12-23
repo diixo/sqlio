@@ -15,11 +15,13 @@ sqlite-mt is an independent project. It is not affiliated with, sponsored by or 
 
 ## Performance
 
-Baseline of M4.5 (2026-12-23): sqlite-mt against SQLite 3.55.0 on 100,000 rows, every commit durable, Release builds on one development machine ([method, full results and profile](docs/benchmarks/README.md)). Concurrent writers on disjoint rows, WSL Ubuntu 22.04 with Clang:
+Gate M4.5 (2026-12-23): sqlite-mt against SQLite 3.55.0 on 100,000 rows, every commit durable, Release builds without test points on one development machine, against the M4.5 baseline taken before the optimisations ([method, full results, profile and per-task gains](docs/benchmarks/README.md)). WSL Ubuntu 22.04 with Clang:
 
-![Concurrent writers against SQLite, WSL](docs/benchmarks/baseline-linux-clang-writers.svg)
+![sqlite-mt against SQLite, the baseline and now, WSL](docs/benchmarks/gate-linux-clang-compare.svg)
 
-Concurrent writers scale where SQLite's single writer does not (1.81x SQLite with 4 threads, 2.78x with 8 in WSL; on Windows the baseline run showed 0.89x with 4, which re-runs of the same code did not reproduce: 2.0x to 2.4x with 4 and 3.9x to 4.1x with 8, see M4.5-11). Single-threaded work is still several times slower than SQLite (0.02x to 0.25x); the profile points at per-page and per-row costs that M4.5 is to remove. These are pre-optimisation figures.
+![Concurrent writers against SQLite, WSL](docs/benchmarks/gate-linux-clang-writers.svg)
+
+Concurrent writers on disjoint rows scale where SQLite's single writer does not: 2.07x SQLite with 4 threads and 4.56x with 8 in WSL, 1.90x and 2.32x on Windows; four readers beside a writer read 1.78x SQLite's rate on Windows (0.43x in WSL). Point reads, UPDATE and DELETE are at 0.4x to 1.0x SQLite (from 0.04x to 0.25x at the baseline). Behind SQLite still: the batched INSERT (0.10x), range reads (about 0.2x) and the sort (about 0.12x), costs per row in the scan and the expression evaluation that M6 rewrites and M10 takes up.
 
 ## Documents
 

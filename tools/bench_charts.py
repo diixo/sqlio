@@ -6,14 +6,17 @@ Writes two static charts beside the JSON, for README.md and docs/benchmarks:
 - <stem>-writers.svg: transactions per second of the concurrent-writer
   workloads by thread count, sqlite-mt against SQLite (grouped bars);
 - <stem>-ratios.svg: sqlite-mt's rate over SQLite's for every workload, on a
-  logarithmic scale around 1x (bars left of 1x: slower, right: faster).
+  logarithmic scale around 1x (bars left of 1x: slower, right: faster);
+- with --baseline OTHER.json, <stem>-compare.svg: each workload's ratio then
+  (grey dot) and now (blue dot) on the same scale, joined, the two values
+  written beside (a workload new since has its dot alone).
 
 Standard library only. Colours: the validated default categorical slots 1
 (blue, sqlite-mt) and 2 (orange, SQLite) on a white surface; values and labels
 in text inks, a legend for the two series, and every bar labelled with its
 value (the orange's contrast on white is below 3:1).
 
-Usage: python tools/bench_charts.py docs/benchmarks/baseline-windows.json [--title TEXT]
+Usage: python tools/bench_charts.py RESULT.json [--title TEXT] [--baseline BASELINE.json]
 """
 
 import argparse
@@ -28,6 +31,7 @@ TEXT_SECONDARY = "#666666"
 GRID = "#e6e6e6"
 OURS = "#257de0"    # categorical slot 1
 THEIRS = "#f47230"  # categorical slot 2
+BEFORE = "#8c8c8c"  # the baseline in the comparison: a recessive grey, named in the legend
 FONT = "font-family=\"-apple-system, Segoe UI, Helvetica, Arial, sans-serif\""
 
 
@@ -157,6 +161,54 @@ def ratios_chart(data, title):
     return svg(width, height, body, title)
 
 
+def ratio_of(workload):
+    return workload["sqlite_mt"]["median_ops_per_second"] / workload["sqlite"]["median_ops_per_second"]
+
+
+def compare_chart(baseline, current, title):
+    """Each workload's ratio to SQLite in the baseline and now (a dumbbell per row)."""
+    before = {w["name"]: ratio_of(w) for w in baseline["workloads"]}
+    rows = [(w["name"], before.get(w["name"]), ratio_of(w)) for w in current["workloads"]]
+    label_w, width = 290, 800
+    row_h, top, bottom = 26, 84, 40
+    height = top + row_h * len(rows) + bottom
+    plot_left, plot_right = label_w, width - 170
+    lo, hi = 0.01, 10.0
+    span = math.log10(hi) - math.log10(lo)
+
+    def x_of(ratio):
+        ratio = min(max(ratio, lo), hi)
+        return plot_left + (plot_right - plot_left) * (math.log10(ratio) - math.log10(lo)) / span
+
+    body = text(16, 28, title, size=15, weight="600")
+    body += text(16, 48, "sqlite-mt's rate divided by SQLite's (log scale), at the baseline and now; right of 1x faster",
+                 size=12, color=TEXT_SECONDARY)
+    for i, (name, color) in enumerate((("baseline", BEFORE), ("now", OURS))):
+        x = 16 + i * 110
+        body += f'<circle cx="{x + 6}" cy="{62}" r="5" fill="{color}"/>\n'
+        body += text(x + 16, 66, name, size=12)
+    for tick in (0.01, 0.1, 1, 10):
+        x = x_of(tick)
+        body += f'<line x1="{x:.1f}" y1="{top - 6}" x2="{x:.1f}" y2="{top + row_h * len(rows)}" stroke="{GRID}" stroke-width="1"/>\n'
+        body += text(x, top + row_h * len(rows) + 18, f"{tick:g}x", size=11, color=TEXT_SECONDARY, anchor="middle")
+    one = x_of(1)
+    body += f'<line x1="{one:.1f}" y1="{top - 6}" x2="{one:.1f}" y2="{top + row_h * len(rows)}" stroke="{TEXT}" stroke-width="1"/>\n'
+    for i, (name, then, now) in enumerate(rows):
+        y = top + row_h * i + row_h / 2
+        body += text(label_w - 10, y + 4, name, size=12, anchor="end")
+        x_now = x_of(now)
+        if then is not None:
+            x_then = x_of(then)
+            body += f'<line x1="{x_then:.1f}" y1="{y:.1f}" x2="{x_now:.1f}" y2="{y:.1f}" stroke="{BEFORE}" stroke-width="2"/>\n'
+            body += f'<circle cx="{x_then:.1f}" cy="{y:.1f}" r="5" fill="{BEFORE}" stroke="{SURFACE}" stroke-width="2"/>\n'
+            values = f"{then:.2f}x \u2192 {now:.2f}x"
+        else:
+            values = f"new: {now:.2f}x"
+        body += f'<circle cx="{x_now:.1f}" cy="{y:.1f}" r="5" fill="{OURS}" stroke="{SURFACE}" stroke-width="2"/>\n'
+        body += text(plot_right + 16, y + 4, values, size=11)
+    return svg(width, height, body, title)
+
+
 def write_svg(path, content):
     with open(path, "w", encoding="utf-8", newline="\n") as f:  # LF on every platform
         f.write(content)
@@ -166,6 +218,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("json_file")
     parser.add_argument("--title", default="")
+    parser.add_argument("--baseline", help="an earlier result: also write <stem>-compare.svg")
     args = parser.parse_args()
     path = pathlib.Path(args.json_file)
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -176,6 +229,11 @@ def main():
     write_svg(stem.parent / f"{stem.name}-ratios.svg",
         ratios_chart(data, f"sqlite-mt against SQLite {data['sqlite']}{suffix}"))
     print(f"wrote {stem.name}-writers.svg and {stem.name}-ratios.svg in {stem.parent}")
+    if args.baseline:
+        baseline = json.loads(pathlib.Path(args.baseline).read_text(encoding="utf-8"))
+        write_svg(stem.parent / f"{stem.name}-compare.svg",
+            compare_chart(baseline, data, f"sqlite-mt against SQLite, the baseline and now{suffix}"))
+        print(f"wrote {stem.name}-compare.svg in {stem.parent}")
 
 
 if __name__ == "__main__":

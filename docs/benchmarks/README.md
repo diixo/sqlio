@@ -32,6 +32,39 @@ Use `--only reverse` to measure `SELECT id FROM t ORDER BY id DESC LIMIT 10` on 
 
 ## Results
 
+### Gate M4.5 (2026-12-23)
+
+After M4.5-5 to M4.5-15 (and M4.5-6b), the same machine and workloads, sqlite-mt at `108fc02`, from the presets without test points (`msvc-bench`, `linux-clang-bench`): scale 1 (100,000 rows), 5 repetitions. Windows ran on mains with the Balanced power plan (the owner was asked for High performance; the plan was not changed); in WSL the disk was slow in this session (SQLite's single-row commits at 178 a second, against 568 at the baseline), so the workloads with a sync per commit are slower on both engines and only their ratios compare. JSON: [Windows](gate-windows-msvc.json), [WSL](gate-linux-clang.json). sqlite-mt's rate over SQLite's:
+
+| Workload | Windows baseline | Windows now | WSL baseline | WSL now |
+|---|---|---|---|---|
+| insert, one commit each | 1.09 | 1.09 | 0.96 | 1.06 |
+| insert, one transaction | 0.02 | 0.10 | 0.02 | 0.10 |
+| point reads | 0.25 | 1.03 | 0.18 | 0.80 |
+| range reads (100 rows) | 0.11 | 0.17 | 0.12 | 0.19 |
+| reverse, ORDER BY id DESC LIMIT 10 | — | 0.87 | — | 0.48 |
+| updates (100 per transaction) | 0.20 | 0.77 | 0.22 | 0.82 |
+| deletes (100 per transaction) | 0.04 | 0.43 | 0.22 | 0.79 |
+| sort, ORDER BY b LIMIT 10 | 0.03 | 0.11 | 0.04 | 0.13 |
+| writers, disjoint rows, 1 thread | 0.54 | 1.03 | 0.77 | 1.01 |
+| writers, disjoint rows, 2 threads | 0.75 | 1.32 | 0.95 | 0.98 |
+| writers, disjoint rows, 4 threads | 0.89 | 1.90 | 1.81 | 2.07 |
+| writers, disjoint rows, 8 threads | 0.85 | 2.32 | 2.78 | 4.56 |
+| writers, a shared hot set, 4 threads | 0.91 | 1.84 | 1.40 | 1.35 |
+| point reads under a writer, 4 readers | 0.75 | 1.78 | 0.13 | 0.43 |
+
+![The baseline and now, WSL](gate-linux-clang-compare.svg)
+
+![The baseline and now, Windows](gate-windows-msvc-compare.svg)
+
+![Concurrent writers, WSL](gate-linux-clang-writers.svg)
+
+![Concurrent writers, Windows](gate-windows-msvc-writers.svg)
+
+What moved them, by task (each measured on its own in `docs/progress.md`): a page checked once (M4.5-9, point reads 2.5x), leaves changed in place and space as SQLite allocates it (M4.5-10, M4.5-10b: the batched INSERT 2x, UPDATE 1.6x), the scans' copies and unused columns gone (M4.5-6: range reads 1.3x, the sort 1.5x), descending rowid scans streamed (M4.5-6b: `ORDER BY id DESC LIMIT 10` from about 53 ms a query to 0.48x SQLite; the sort 1.8x), pages being written checked once between changes (M4.5-14: the batched INSERT 1.4x), bindings kept (M4.5-13: point reads 1.5x), a pager cache without one lock (M4.5-5: reads under a writer 2.2x). Still behind SQLite: the batched INSERT (0.10x), range reads (0.17x to 0.19x) and the sort (0.11x to 0.13x), whose cost is per row in the scan and the expression evaluation, which M6 rewrites and M10 takes up (owner, 2026-12-23).
+
+The writers in WSL with 2 threads (0.98x) gained nothing in this session, as at the baseline (0.95x): with the disk this slow, two commits rarely share a sync; 4 and 8 threads did (2.07x and 4.56x).
+
 ### Baseline (M4.5-2, 2026-12-23)
 
 sqlite-mt as of M4.5-1 (the code of bffd6d3) against SQLite 3.55.0, scale 1 (100,000 rows), 5 repetitions. One machine: Intel Core i7-12700H (14 cores, 20 threads), 32 GiB, NVMe SSD; Windows 11 Pro on NTFS, Balanced power plan, Defender real-time protection on; WSL 2 Ubuntu 22.04 (kernel 6.6.87.2) on ext4 inside its virtual disk. JSON: [Windows, MSVC 19.44](baseline-windows-msvc.json), [WSL, Clang 14](baseline-linux-clang.json).
