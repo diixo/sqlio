@@ -11,7 +11,7 @@ Databases are stored in SQLite format 3 and SQLite's WAL format: files created b
 
 sqlite-mt is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
 
-**Status: milestones M0–M4 are done (Gate M4, SQL MVP, passed on 2026-12-23); the current milestone is M4.5, C++ performance, before the Python driver (M5).** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlite_mt_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
+**Status: milestones M0–M4.5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23); the current milestone is M5, the Python driver.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlite_mt_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
 
 ## Performance
 
