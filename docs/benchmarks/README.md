@@ -71,18 +71,18 @@ perf in WSL (Clang Release with frame pointers), counting only the samples insid
 - **Retries on a hot set** were 33,857 in WSL for 4 writers (3,394 on Windows): conflicts are found late and retried at once.
 - Not the cause, checked: the periodic garbage collection (no change with it off) and WAL truncation (only at close).
 
-### Ranked optimisations (proposal, for the owner's approval)
+### Ranked optimisations (approved by the owner, 2026-12-23)
 
 | Rank | Change | Workloads it should move | Roadmap task |
 |---|---|---|---|
-| 1 | Check and parse a page once, when the pager caches it, not on every read | all reads, UPDATE, DELETE, every commit | new |
-| 2 | Change a leaf in place (insert, replace or remove one cell as SQLite's `insertCell`/`dropCell`), rebuilding only to split or defragment | batched INSERT, UPDATE, DELETE, commit time under the mutex (concurrent writers) | new |
-| 3 | Windows: test the hypothesis above, then grow the WAL in chunks | Windows writers | new |
+| 1 | Check and parse a page once, when the pager caches it, not on every read | all reads, UPDATE, DELETE, every commit | M4.5-9 |
+| 2 | Change a leaf in place (insert, replace or remove one cell as SQLite's `insertCell`/`dropCell`), rebuilding only to split or defragment | batched INSERT, UPDATE, DELETE, commit time under the mutex (concurrent writers) | M4.5-10 |
+| 3 | Windows: test the hypothesis above, then grow the WAL in chunks | Windows writers | M4.5-11 |
 | 4 | Validate without re-reading the B-tree: keep, per written key, what the transaction saw | UPDATE, DELETE, writers | M4.5-3, M4.5-4 |
 | 5 | The adaptive single-writer path, measured after 1, 2 and 4 | one writer | M4.5-8 |
 | 6 | Scans without a copy per row, decoding only the columns used | range reads, sort | M4.5-6 |
-| 7 | ORDER BY ... LIMIT k with a k-element heap (from M10) | sort | M10 item, moved if approved |
-| 8 | Keep a statement's binding while the schema does not change | short statements | new |
+| 7 | ORDER BY ... LIMIT k with a k-element heap (from M10) | sort | M4.5-12 |
+| 8 | Keep a statement's binding while the schema does not change | short statements | M4.5-13 |
 | 9 | The WAL frame index by hash; then readers under a writer profiled again | reads under a writer | M4.5-5 |
 | 10 | The bounded schema cache (memory, not speed) | DDL | M4.5-7 |
 

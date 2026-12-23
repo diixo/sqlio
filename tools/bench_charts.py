@@ -157,6 +157,11 @@ def ratios_chart(data, title):
     return svg(width, height, body, title)
 
 
+def write_svg(path, content):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:  # LF on every platform
+        f.write(content)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("json_file")
@@ -166,10 +171,10 @@ def main():
     data = json.loads(path.read_text(encoding="utf-8"))
     suffix = f" ({args.title})" if args.title else ""
     stem = path.with_suffix("")
-    (stem.parent / f"{stem.name}-writers.svg").write_text(
-        writers_chart(data, f"Concurrent writers on disjoint rows{suffix}"), encoding="utf-8")
-    (stem.parent / f"{stem.name}-ratios.svg").write_text(
-        ratios_chart(data, f"sqlite-mt against SQLite {data['sqlite']}{suffix}"), encoding="utf-8")
+    write_svg(stem.parent / f"{stem.name}-writers.svg",
+        writers_chart(data, f"Concurrent writers on disjoint rows{suffix}"))
+    write_svg(stem.parent / f"{stem.name}-ratios.svg",
+        ratios_chart(data, f"sqlite-mt against SQLite {data['sqlite']}{suffix}"))
     print(f"wrote {stem.name}-writers.svg and {stem.name}-ratios.svg in {stem.parent}")
 
 
