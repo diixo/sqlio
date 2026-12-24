@@ -524,6 +524,25 @@ class Connection {
   int rc_ = SQLIO_ERROR;
 };
 
+// A ":memory:" database keeps nothing for a crash (roadmap M5-3b): its
+// MemoryVfs does not track durability, so a commit does not copy the whole
+// WAL aside (which made each autocommit INSERT cost hundreds of
+// microseconds, growing with the WAL). A file's connection has none.
+TEST(CApiTest, InMemoryDatabasesDoNotTrackDurability) {
+  Connection memory(":memory:");
+  ASSERT_EQ(memory.open_rc(), SQLIO_OK);
+  const MemoryVfs* vfs = capi::memory_vfs_of(memory.db());
+  ASSERT_NE(vfs, nullptr);
+  EXPECT_EQ(vfs->durability(), MemoryDurability::kNone);
+  ASSERT_EQ(memory.exec("CREATE TABLE t(a)"), SQLIO_OK);
+  for (int i = 0; i < 50; ++i) ASSERT_EQ(memory.exec("INSERT INTO t VALUES (1)"), SQLIO_OK);
+  EXPECT_EQ(sqlio_total_changes64(memory.db()), 50);
+  TempDir dir;
+  Connection file((dir.path() / "t.db").string());
+  ASSERT_EQ(file.open_rc(), SQLIO_OK);
+  EXPECT_EQ(capi::memory_vfs_of(file.db()), nullptr);
+}
+
 #define EXPECT_CODES(connection, primary, extended_code)       \
   do {                                                         \
     EXPECT_EQ((connection).errcode(), (primary));              \

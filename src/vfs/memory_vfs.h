@@ -31,10 +31,18 @@ enum class CrashMode {
                   // each unsynced name change survives or not
 };
 
-// In-memory Vfs for tests (roadmap M1-7). It keeps, per file, the current
-// contents and the contents as of the last successful sync(), and per
-// directory the names as of the last sync_directory(), so crash() can model
-// power loss as the Vfs contract allows. Thread-safe.
+// Whether a MemoryVfs keeps what a crash would leave.
+enum class MemoryDurability {
+  kTracked,  // for tests: sync() copies each file aside so crash() can model power loss
+  kNone,     // for a ":memory:" database: nothing survives the process, so a
+             // sync() has nothing to keep (and costs nothing); crash() is refused
+};
+
+// In-memory Vfs, for tests (roadmap M1-7) and ":memory:" databases. Tracked
+// (the default), it keeps, per file, the current contents and the contents
+// as of the last successful sync(), and per directory the names as of the
+// last sync_directory(), so crash() can model power loss as the Vfs contract
+// allows. Thread-safe.
 //
 // Directories are the part of a path before its last '/' or '\'.
 //
@@ -52,7 +60,7 @@ class MemoryVfs final : public Vfs {
   // Granularity of torn writes in CrashMode::kRandom.
   static constexpr std::size_t kSectorSize = 512;
 
-  MemoryVfs();
+  explicit MemoryVfs(MemoryDurability durability = MemoryDurability::kTracked);
   ~MemoryVfs() override;
   MemoryVfs(const MemoryVfs&) = delete;
   MemoryVfs& operator=(const MemoryVfs&) = delete;
@@ -65,7 +73,7 @@ class MemoryVfs final : public Vfs {
   // Simulates power loss and process death: unsynced contents and name
   // changes survive according to `mode` (and `seed` for kRandom), all file locks
   // are released, and every File handle opened before the crash fails with
-  // kIoError from then on.
+  // kIoError from then on. Tracked durability only (a programming error otherwise).
   void crash(CrashMode mode = CrashMode::kLoseUnsynced, std::uint64_t seed = 0);
 
   // `status` must not be OK; `nth` counts from 1. Scheduling two faults for
@@ -75,6 +83,11 @@ class MemoryVfs final : public Vfs {
 
   // Number of operations of this kind so far.
   std::uint64_t operation_count(VfsOp op) const;
+
+  MemoryDurability durability() const;
+
+  // Bytes sync() has copied aside so far (for tests: none when untracked).
+  std::uint64_t bytes_kept_by_sync() const;
 
   struct State;  // shared with File and FileLock objects
 

@@ -539,6 +539,52 @@ TEST(MemoryVfsLockTest, IdentityFollowsTheFileNotTheHandle) {
   EXPECT_NE(a->identity().value(), c->identity().value());
 }
 
+// --- Untracked durability (":memory:" databases, roadmap M5-3b) --------------
+
+TEST(MemoryVfsUntrackedTest, DurabilityIsWhatItWasMadeWith) {
+  EXPECT_EQ(MemoryVfs().durability(), MemoryDurability::kTracked);
+  EXPECT_EQ(MemoryVfs(MemoryDurability::kNone).durability(), MemoryDurability::kNone);
+}
+
+TEST(MemoryVfsUntrackedTest, FilesWorkAndFaultsStillApply) {
+  MemoryVfs vfs(MemoryDurability::kNone);
+  auto file = open_or_die(vfs, "db");
+  const Bytes data{7, 8, 9};
+  ASSERT_TRUE(file->write_at(0, view_of(data)).ok());
+  EXPECT_TRUE(file->sync().ok());
+  EXPECT_TRUE(vfs.sync_directory("db").ok());
+  EXPECT_EQ(read_all(*file), data);
+  vfs.fail_operation(VfsOp::kSync, 1, Status(StatusCode::kIoError, "sync failed (injected)"));
+  EXPECT_EQ(file->sync().code(), StatusCode::kIoError);
+  vfs.fail_operation(VfsOp::kSyncDirectory, 1, Status(StatusCode::kIoError, "dir sync failed (injected)"));
+  EXPECT_EQ(vfs.sync_directory("db").code(), StatusCode::kIoError);
+  EXPECT_EQ(vfs.operation_count(VfsOp::kSync), 2u);
+}
+
+TEST(MemoryVfsUntrackedTest, SyncCopiesNothing) {
+  // A tracked sync copies the whole file aside (a ":memory:" database paid
+  // that for its whole WAL at every commit); an untracked one copies nothing.
+  MemoryVfs tracked;
+  MemoryVfs untracked(MemoryDurability::kNone);
+  const Bytes block(1000, 0x5a);
+  for (MemoryVfs* vfs : {&tracked, &untracked}) {
+    auto file = open_or_die(*vfs, "db");
+    ASSERT_TRUE(file->write_at(0, view_of(block)).ok());
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(file->sync().ok());
+  }
+  EXPECT_EQ(tracked.bytes_kept_by_sync(), 3000u);
+  EXPECT_EQ(untracked.bytes_kept_by_sync(), 0u);
+}
+
+TEST(MemoryVfsUntrackedDeathTest, CrashIsRefused) {
+  EXPECT_DEATH(
+      {
+        MemoryVfs vfs(MemoryDurability::kNone);
+        vfs.crash();
+      },
+      "crash\\(\\) needs tracked durability");
+}
+
 // --- Thread safety (run under TSan in CI) ------------------------------------------
 
 TEST(MemoryVfsConcurrencyTest, ParallelFilesAndSharedReads) {

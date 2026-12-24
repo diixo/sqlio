@@ -227,9 +227,9 @@ int write_transaction(Connection<Api>& c, const std::function<int()>& body, std:
   }
 }
 
+// The checksum of table t's rows, over an open connection or a file.
 template <class Api>
-std::uint64_t table_checksum(const std::string& path) {
-  Connection<Api> c(path);
+std::uint64_t rows_checksum(Connection<Api>& c) {
   Hash hash;
   auto* st = c.statement("SELECT id, a, b FROM t ORDER BY id");
   while (Api::step(st) == kRow) {
@@ -238,6 +238,12 @@ std::uint64_t table_checksum(const std::string& path) {
     hash.add(Api::column_text(st, 2));
   }
   return hash.h;
+}
+
+template <class Api>
+std::uint64_t table_checksum(const std::string& path) {
+  Connection<Api> c(path);
+  return rows_checksum(c);
 }
 
 // --- Workloads ----------------------------------------------------------------------------
@@ -315,6 +321,26 @@ Run run_insert_autocommit(const std::string& path, const Sizes& s) {
   for (int i = 1; i <= s.autocommit; ++i) insert_row(c, i);
   run.seconds = timer.stop();
   run.operations = s.autocommit;
+  return run;
+}
+
+// A ":memory:" database (its own table; the file prepared at `path` is not
+// used): what a commit costs without durability, ten times as many rows.
+// Its rows are checked as a read workload's (untimed), the database being
+// gone after the run.
+template <class Api>
+Run run_insert_autocommit_memory(const std::string& /*path*/, const Sizes& s) {
+  Connection<Api> c(":memory:");
+  c.must("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT)");
+  c.statement("INSERT INTO t VALUES (?1, ?2, ?3)");
+  const int rows = s.autocommit * 10;
+  Run run;
+  Timer timer;
+  timer.start();
+  for (int i = 1; i <= rows; ++i) insert_row(c, i);
+  run.seconds = timer.stop();
+  run.operations = rows;
+  run.checksum = rows_checksum(c);
   return run;
 }
 
@@ -666,6 +692,8 @@ std::vector<Workload> workloads(const Sizes& s) {
     w.push_back({std::move(name), std::move(unit), rows, check_table, theirs, ours});
   };
   add("insert, one commit each", "rows", 0, true, run_insert_autocommit<Theirs>, run_insert_autocommit<Ours>);
+  add("in memory: one insert per commit", "rows", 0, false, run_insert_autocommit_memory<Theirs>,
+      run_insert_autocommit_memory<Ours>);
   add("insert, one transaction", "rows", 0, true, run_insert_batch<Theirs>, run_insert_batch<Ours>);
   add("point reads", "reads", s.rows, false, run_point_reads<Theirs>, run_point_reads<Ours>);
   add("range reads (100 rows)", "rows", s.rows, false, run_range_reads<Theirs>, run_range_reads<Ours>);

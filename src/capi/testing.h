@@ -9,11 +9,15 @@
 
 #include "sqlio/sqlio.h"
 #include "transaction/database.h"
+#include "vfs/memory_vfs.h"
 
 namespace sqlio {
 namespace capi {
 
 int open_over(Database& engine, int flags, sqlio_db** db);
+
+// The MemoryVfs under a ":memory:" connection, or null for a file's.
+const sqlio::MemoryVfs* memory_vfs_of(const sqlio_db* db);
 
 }  // namespace capi
 }  // namespace sqlio

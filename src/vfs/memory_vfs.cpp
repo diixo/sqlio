@@ -70,6 +70,9 @@ std::vector<std::uint8_t> random_survivor(const FileData& data, std::mt19937_64&
 struct MemoryVfs::State {
   using Names = std::map<std::string, std::shared_ptr<FileData>>;
 
+  explicit State(MemoryDurability d) : durability(d) {}
+
+  const MemoryDurability durability;
   std::mutex mutex;
   Names names;          // current
   Names durable_names;  // as of the last sync_directory of each directory
@@ -77,6 +80,7 @@ struct MemoryVfs::State {
   std::uint64_t next_lock_token = 1;
   std::uint64_t next_file_id = 1;
   std::uint64_t generation = 0;  // incremented by crash()
+  std::uint64_t bytes_kept = 0;  // copied aside by sync()
   std::array<std::uint64_t, kOpCount> counts{};
   std::array<std::vector<Fault>, kOpCount> faults;
 
@@ -195,11 +199,13 @@ class MemoryFile final : public File {
     const auto fault = state_->next(VfsOp::kSync);
     if (state_->generation != generation_) return kStaleHandle;
     if (fault) return fault->status;
+    if (state_->durability == MemoryDurability::kNone) return Status::Ok();  // nothing to keep
     try {
       // Copied aside, then swapped in: running out of memory must keep what
       // an earlier sync made durable (vector assignment may clear first).
       std::vector<std::uint8_t> copy(data_->current);
       data_->durable.swap(copy);
+      state_->bytes_kept += data_->durable.size();
     } catch (const std::bad_alloc&) {
       return kOutOfMemory;
     }
@@ -248,8 +254,15 @@ class MemoryFile final : public File {
 
 }  // namespace
 
-MemoryVfs::MemoryVfs() : state_(std::make_shared<State>()) {}
+MemoryVfs::MemoryVfs(MemoryDurability durability) : state_(std::make_shared<State>(durability)) {}
 MemoryVfs::~MemoryVfs() = default;
+
+MemoryDurability MemoryVfs::durability() const { return state_->durability; }
+
+std::uint64_t MemoryVfs::bytes_kept_by_sync() const {
+  std::lock_guard<std::mutex> guard(state_->mutex);
+  return state_->bytes_kept;
+}
 
 Result<std::unique_ptr<File>> MemoryVfs::open(const std::string& path, OpenOptions options) {
   std::lock_guard<std::mutex> guard(state_->mutex);
@@ -289,6 +302,7 @@ Status MemoryVfs::remove(const std::string& path) {
 Status MemoryVfs::sync_directory(const std::string& path) {
   std::lock_guard<std::mutex> guard(state_->mutex);
   if (auto fault = state_->next(VfsOp::kSyncDirectory)) return fault->status;
+  if (state_->durability == MemoryDurability::kNone) return Status::Ok();
   const std::string directory = directory_of(path);
   // Within this directory, the durable names become the current names. Built
   // aside and swapped in: running out of memory changes nothing.
@@ -305,6 +319,7 @@ Status MemoryVfs::sync_directory(const std::string& path) {
 
 void MemoryVfs::crash(CrashMode mode, std::uint64_t seed) {
   std::lock_guard<std::mutex> guard(state_->mutex);
+  SQLIO_CHECK(state_->durability == MemoryDurability::kTracked, "crash() needs tracked durability");
   std::mt19937_64 rng(seed);
 
   // Names: decide per path which version of the directory entry survives.

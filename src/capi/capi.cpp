@@ -242,7 +242,9 @@ int sqlio_open_v2(const char* filename, sqlio_db** out, int flags, const char* v
     const sqlio::capi::OpenTarget& target = decision.target;
     Database* engine = nullptr;
     if (target.memory) {
-      db->memory_vfs = std::make_unique<sqlio::MemoryVfs>();
+      // Nothing of a ":memory:" database outlives it: its syncs keep nothing
+      // (a tracked MemoryVfs would copy the whole WAL at every commit).
+      db->memory_vfs = std::make_unique<sqlio::MemoryVfs>(sqlio::MemoryDurability::kNone);
       sqlio::StorageOptions storage;
       storage.create = true;
       sqlio::Result<std::unique_ptr<Database>> opened = Database::open(*db->memory_vfs, "memory.db", storage);
@@ -738,6 +740,8 @@ int open_over(Database& engine, int flags, sqlio_db** out) {
   *out = db.release();
   return SQLIO_OK;
 }
+
+const sqlio::MemoryVfs* memory_vfs_of(const sqlio_db* db) { return db->memory_vfs.get(); }
 
 }  // namespace capi
 }  // namespace sqlio
