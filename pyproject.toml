@@ -38,13 +38,14 @@ Repository = "https://github.com/diixo/sqlio"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+django = ["django>=5.2,<6.0"]  # the Django backend sqlio_django (ADR-0012); the driver needs nothing
 
 [tool.scikit-build]
 minimum-version = "0.11"             # the defaults it was written for (requires is pinned above)
 cmake.version = ">=3.26"            # FindPython's SABIModule; an older CMake on PATH makes it fetch one
 build.targets = ["_sqlio"]          # only the module (and the engine it links)
 wheel.py-api = "cp311"              # limited API: one cp311-abi3 wheel per platform
-wheel.packages = ["python/sqlio"]
+wheel.packages = ["python/sqlio", "python/sqlio_django"]  # the driver; the Django backend (pure Python, ADR-0012)
 cmake.build-type = "Release"
 build-dir = "build/python/{wheel_tag}"
 # The sdist holds what builds and tests the package: the engine, the module,

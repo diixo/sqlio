@@ -6,7 +6,8 @@ DIR must hold exactly one wheel for each PLATFORM_TAG given and no other:
 sqlio, the version in CMakeLists.txt, cp311-abi3 (one wheel serves every
 Python from 3.11, ADR-0004), and a platform tag set that includes the one
 given (auditwheel may add older manylinux aliases). Each wheel must hold the
-package and its native module, its own dist-info, and nothing else but, in
+package and its native module, the Django backend (sqlio_django, pure
+Python), its own dist-info, and nothing else but, in
 a Windows wheel, the MSVC C++ runtime that delvewheel (cibuildwheel 4's
 default repair there) must bundle: msvcp140.dll, which the module (/MD)
 imports and CPython does not ship (it ships vcruntime140); GitHub's runners
@@ -38,7 +39,9 @@ def check_contents(wheel, version):
     runtime = [n for n in names if re.fullmatch(r"sqlio\.libs/msvcp140-[0-9a-f]+\.dll", n)]
     if windows and len(runtime) != 1:
         problems.append(f"expected the bundled sqlio.libs/msvcp140-<hash>.dll, found {runtime}")
-    allowed = ("sqlio/", f"sqlio-{version}.dist-info/") + (("sqlio.libs/",) if windows else ())
+    if "sqlio_django/__init__.py" not in names:
+        problems.append("no sqlio_django/__init__.py")
+    allowed = ("sqlio/", "sqlio_django/", f"sqlio-{version}.dist-info/") + (("sqlio.libs/",) if windows else ())
     stray = [n for n in names
              if not n.startswith(allowed) or (n.startswith("sqlio.libs/") and n not in runtime + ["sqlio.libs/"])]
     if stray:
