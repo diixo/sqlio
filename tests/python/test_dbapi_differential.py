@@ -48,7 +48,9 @@ def error_signature(e):
     code = getattr(e, "sqlite_errorcode", None)
     if code is not None:
         return (name, code, getattr(e, "sqlite_errorname", None))
-    return (name, re.sub(r"\d{3,}", "N", str(e)).replace("sqlio.", "sqlite3."))
+    # Thread ids differ between runs and can be short (Windows: two digits).
+    text = re.sub(r"thread id \d+", "thread id N", str(e))
+    return (name, re.sub(r"\d{3,}", "N", text).replace("sqlio.", "sqlite3."))
 
 
 def normalize(value):
