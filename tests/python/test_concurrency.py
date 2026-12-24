@@ -15,6 +15,7 @@ a test instead of hanging the run.
 
 import gc
 import os
+import random
 import threading
 import time
 
@@ -34,8 +35,14 @@ def join_all(threads):
 
 def retrying(con, work):
     """Runs work() in a transaction until it commits, as an application
-    retries SQLITE_BUSY_SNAPSHOT (a conflict) and SQLITE_BUSY."""
-    for attempt in range(1000):
+    retries SQLITE_BUSY_SNAPSHOT (a conflict) and SQLITE_BUSY: with a random,
+    growing pause, so that writers of one hot row do not keep meeting (an
+    immediate retry can lose to the others many times, more so on a slow,
+    loaded machine where each transaction spans several GIL switches)."""
+    deadline = time.monotonic() + JOIN
+    rng = random.Random()
+    attempt = 0
+    while True:
         try:
             con.execute("BEGIN")
             work()
@@ -46,7 +53,9 @@ def retrying(con, work):
                 raise
             if con.in_transaction:
                 con.execute("ROLLBACK")
-    raise AssertionError("no commit after 1000 attempts")
+        attempt += 1
+        assert time.monotonic() < deadline, f"no commit in {JOIN} s ({attempt} attempts)"
+        time.sleep(rng.uniform(0, min(0.05, 0.0005 * 2 ** min(attempt, 10))))
 
 
 # --- Concurrent writers --------------------------------------------------------------
