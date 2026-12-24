@@ -244,6 +244,10 @@ None.
 - The CI links of rows before M3-14 do not cover Windows (the Windows jobs only configured until then); Windows was covered by the local MSVC Debug and Release runs each row lists.
 - Locally only MSVC is available; GCC, Clang, macOS, ASan on Linux and TSan run only in CI. The local Python is 3.10, which is end of life.
 
+## Design proposals
+
+- 2026-12-24 — [Native storage for sqlio (Russian)](file_format/native-storage-proposal.ru.md). Draft for discussion. The M4.5 ratios were checked against both result files. The WAL experiment reproduced 1 and 77 frames for 100 adjacent and scattered updates respectively in both engines. ADR-0007 and CON-08 remain in force.
+
 ## Reviews
 
 - M0 design review, round 1 (`reviewer` subagent): 22 findings, including a critical one (scan validation by key set alone let write skew through). All addressed. External version facts (Django 5.2.8 adds Python 3.14; Python 3.10 end of life) confirmed against djangoproject.com and python.org.
