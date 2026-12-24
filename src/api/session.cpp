@@ -33,7 +33,9 @@ bool writes(sql::StatementKind kind) {
 
 bool binds(sql::StatementKind kind) { return kind == sql::StatementKind::kSelect || writes(kind); }
 
-// A CREATE TABLE that SQLite cannot code under SQLITE_LIMIT_LENGTH:
+constexpr Status kTooManyAssignments(StatusCode::kError, "too many columns in set list");
+
+// A CREATE TABLE that SQLite cannot code under SQLITE_LIMIT_LENGTH or COLUMN:
 // sqlite3EndTable writes the sqlite_schema row with the nested
 //   UPDATE 'main'.sqlite_master SET type='table', name=%Q, tbl_name=%Q,
 //   rootpage=#2, sql=%Q WHERE rowid=#1
@@ -42,8 +44,8 @@ bool binds(sql::StatementKind kind) { return kind == sql::StatementKind::kSelect
 // needs n+1 <= limit, else the prepare fails with TOOBIG. The text is
 // longer than the row itself, so this covers the row's record too. Not for
 // IF NOT EXISTS on a table that exists: SQLite codes nothing.
-Status create_text_fits(Database& db, Transaction& txn, const sql::CreateTable& create, const std::string& text,
-                        std::uint64_t limit) {
+Status check_create_limits(Database& db, Transaction& txn, const sql::CreateTable& create, const std::string& text,
+                           const SessionOptions& options) {
   const auto quoted = [](const std::string& s) {
     return s.size() + 2 + static_cast<std::size_t>(std::count(s.begin(), s.end(), '\''));
   };
@@ -54,17 +56,33 @@ Status create_text_fits(Database& db, Transaction& txn, const sql::CreateTable& 
                         std::string(".sqlite_master SET type='table', name=").size() + quoted(name) +
                         std::string(", tbl_name=").size() + quoted(name) + std::string(", rootpage=#2, sql=").size() +
                         quoted(stored) + std::string(" WHERE rowid=#1").size();
-  if (n < 70 || n + 1 <= limit) return Status::Ok();
+  // The nested sqlite_schema UPDATE itself has five assignments.
+  const int columns = options.limits.max_columns;
+  const bool too_wide = static_cast<std::int64_t>(create.columns.size()) > columns;
+  if (!too_wide && columns >= 5 && (n < 70 || n + 1 <= options.max_value_size)) return Status::Ok();
   if (create.if_not_exists) {
     const Result<std::optional<ResolvedTable>> existing = db.resolve_table(txn, name);
-    if (existing.ok() && existing.value().has_value()) return Status::Ok();
+    if (!existing.ok()) return existing.status();
+    if (existing.value()) return Status::Ok();
   }
+  if (too_wide) return Status(StatusCode::kError, "too many columns");
+  if (columns < 5) return kTooManyAssignments;
   return exec::kValueTooBig;
 }
 
-Status drop_schema(const std::string& schema) {
-  if (schema.empty() || schemadef::same_name(schema, "main")) return Status::Ok();
-  return schemadef::same_name(schema, "temp") ? kTempSchema : kUnknownDatabase;
+Status prepare_drop(Database& db, Transaction& txn, const sql::DropTable& drop, const SessionOptions& options) {
+  const std::string& schema = drop.table.schema;
+  if (!schema.empty() && !schemadef::same_name(schema, "main")) {
+    return schemadef::same_name(schema, "temp") ? kTempSchema : kUnknownDatabase;
+  }
+  // DROP's nested rootpage UPDATE needs one assignment at prepare time.
+  // Lowering the limit later does not invalidate an already prepared DROP.
+  if (options.limits.max_columns == 0) {
+    const auto existing = db.resolve_table(txn, drop.table.name);
+    if (!existing.ok()) return existing.status();
+    if (existing.value()) return kTooManyAssignments;
+  }
+  return db.check_drop_table(txn, drop.table.name, drop.if_exists);
 }
 
 std::chrono::steady_clock::time_point deadline_after(std::chrono::milliseconds timeout) {
@@ -108,10 +126,9 @@ Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::s
     Status checked = Status::Ok();
     if (st.kind == sql::StatementKind::kCreateTable) {
       checked = db_.check_create_table(*txn, st.create_table, statement->text_);
-      if (checked.ok()) checked = create_text_fits(db_, *txn, st.create_table, statement->text_, options_.max_value_size);
+      if (checked.ok()) checked = check_create_limits(db_, *txn, st.create_table, statement->text_, options_);
     } else if (st.kind == sql::StatementKind::kDropTable) {
-      checked = drop_schema(st.drop_table.table.schema);
-      if (checked.ok()) checked = db_.check_drop_table(*txn, st.drop_table.table.name, st.drop_table.if_exists);
+      checked = prepare_drop(db_, *txn, st.drop_table, options_);
     } else {
       checked = statement->bind_in(*txn);
     }
@@ -125,7 +142,14 @@ Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::s
 }
 
 TxnState Session::txn_state() const {
-  if (!txn_) return TxnState::kNone;
+  if (!txn_) {
+    // A table SELECT may own its snapshot or continue reading after
+    // COMMIT or ROLLBACK. A SELECT without FROM reads no database.
+    for (const Statement* s : statements_) {
+      if (s->state_ == Statement::State::kRows && s->parsed_.statement.select.has_from) return TxnState::kRead;
+    }
+    return TxnState::kNone;
+  }
   if (txn_->exclusive()) return TxnState::kWrite;  // BEGIN IMMEDIATE: a write transaction from the start
   return txn_->written_tables().empty() ? TxnState::kRead : TxnState::kWrite;
 }
@@ -461,13 +485,11 @@ Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
     return done;
   };
   if (st.kind == sql::StatementKind::kCreateTable) {
-    const Status fits = create_text_fits(db, txn, st.create_table, text_, session_.options_.max_value_size);
+    const Status fits = check_create_limits(db, txn, st.create_table, text_, session_.options_);
     if (!fits.ok()) return fits;
     return note_schema_change(db.create_table(txn, st.create_table, text_));
   }
   if (st.kind == sql::StatementKind::kDropTable) {
-    const Status schema = drop_schema(st.drop_table.table.schema);
-    if (!schema.ok()) return schema;
     return note_schema_change(db.drop_table(txn, st.drop_table.table.name, st.drop_table.if_exists));
   }
   const Status bound = bind_in(txn);

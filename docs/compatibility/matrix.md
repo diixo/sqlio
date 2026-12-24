@@ -37,7 +37,7 @@
 |---|---|---|---|
 | Concurrent writers | One writer at a time | Many; conflicts detected at commit | Product goal |
 | Commit of an explicit transaction | Fails only on I/O, constraints, busy | May also fail with a conflict error, reported as `SQLITE_BUSY_SNAPSHOT` so SQLite retry loops apply; the caller retries. A lost uniqueness race is a constraint error. `BEGIN IMMEDIATE` transactions never conflict | ADR-0001, ADR-0008 |
-| Transaction state | `txn_state` is NONE after a deferred `BEGIN` until the first read | READ from `BEGIN` (the snapshot is taken at begin) | ADR-0008 |
+| Transaction state | `txn_state` is NONE after a deferred `BEGIN` until the first read | READ from `BEGIN` (the snapshot is taken at begin). In autocommit both engines report READ while a table SELECT is returning rows. | ADR-0008 |
 | Hooks | `commit_hook`/`update_hook` run inside the commit | Split into a pre-validation hook and a post-commit notification (M9) | ADR-0008 |
 | Rowid allocation | `max+1`, may reuse; `AUTOINCREMENT` never reuses, gaps only in some failure cases | Per-table counter outside validation, so concurrent inserts do not conflict; gaps after rollback; explicit rowids advance the counter. After the file is opened the counter starts at `max(rowid)+1` (`sqlite_sequence` for `AUTOINCREMENT`), as in SQLite, because the format has no place for it. Once the counter has handed out `INT64_MAX`, an insert without an explicit rowid picks random free rowids up to 2^62 as SQLite does, `SQLITE_FULL` after 100 taken ones or at once with AUTOINCREMENT (since M5-6) | Requirements §5 item 3, ADR-0007 |
 | File format | SQLite format 3 | SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written; our files open in SQLite. Content outside the supported subset (triggers, views, `WITHOUT ROWID`, `STRICT`, virtual tables, generated columns, expression and partial indexes, UTF-16, auto-vacuum, reserved bytes) opens read-only (M3–M4) | CON-08, ADR-0007 |
@@ -55,7 +55,9 @@
 | C ABI calls | Serialized per connection (FULLMUTEX); a read-write open of a read-only file falls back to read-only | A call while another thread is inside a call on the same connection is `SQLITE_MISUSE`; such an open is `SQLITE_CANTOPEN`; unknown open flags are `SQLITE_MISUSE`; `txn_state`/`db_readonly` know only `main`; no `column_decltype` | ADR-0008, ADR-0010, SQL spec §9 |
 | Error messages | Contain names and values | Fixed texts (NFR-SEC-03) | Threat model T8 |
 
-Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its snapshot after `commit()` (ADR-0001).
+An open cursor keeps reading its snapshot after `commit()` (ADR-0001). The per-connection column limit also applies to DDL and multi-row VALUES (SQL spec §7).
+
+The C++ façade prepares ROLLBACK before BEGIN. A limit that prevents preparing ROLLBACK prevents starting the transaction. Lowering the limit later still allows explicit rollback and rollback at scope exit. For BLOBs, `bind_blob(i, nullptr, 0)` binds an empty BLOB and a null buffer with a positive size raises `SQLIO_MISUSE`. Use `bind(i, nullptr)` for SQL NULL.
 
 ## Python DB-API
 

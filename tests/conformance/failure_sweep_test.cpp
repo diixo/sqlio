@@ -11,6 +11,7 @@
 // binary; a sweep arms the counter on its own thread only.
 
 #include "format/sqlite_codec.h"
+#include "sqlio/sqlio.hpp"
 #include "storage/rowid.h"
 #include "support/sqlite_oracle.h"
 #include "support/storage_test_util.h"
@@ -31,12 +32,23 @@ namespace {
 
 thread_local std::uint64_t allocations = 0;
 thread_local std::uint64_t fail_at = 0;  // 0: never
+thread_local void* watched = nullptr;
+thread_local bool watch_next = false;
 
 void* allocate(std::size_t size) {
   if (fail_at != 0 && ++allocations == fail_at) throw std::bad_alloc();
   void* p = std::malloc(size == 0 ? 1 : size);
   if (p == nullptr) throw std::bad_alloc();
+  if (watch_next) {
+    watched = p;
+    watch_next = false;
+  }
   return p;
+}
+
+void deallocate(void* p) noexcept {
+  if (p == watched) watched = nullptr;
+  std::free(p);
 }
 
 }  // namespace
@@ -57,12 +69,12 @@ void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
     return nullptr;
   }
 }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { deallocate(p); }
+void operator delete[](void* p) noexcept { deallocate(p); }
+void operator delete(void* p, std::size_t) noexcept { deallocate(p); }
+void operator delete[](void* p, std::size_t) noexcept { deallocate(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { deallocate(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { deallocate(p); }
 
 namespace sqlio {
 namespace {
@@ -92,6 +104,34 @@ constexpr bool kIteratorDebugging = true;
 #else
 constexpr bool kIteratorDebugging = false;
 #endif
+
+// FR-API-02: invalid flags return a handle. Fail the next allocation, in
+// the exception message, before the Connection constructor can finish.
+TEST(FailureSweepTest, CxxFailedOpenReleasesHandleOnBadAlloc) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
+  const std::string filename = ":memory:";
+  sqlio_db* db = nullptr;
+  watch_next = true;
+  const int rc = sqlio_open_v2(filename.c_str(), &db, SQLIO_OPEN_EXRESCODE, nullptr);
+  EXPECT_EQ(rc, SQLIO_MISUSE);
+  EXPECT_NE(db, nullptr);
+  EXPECT_EQ(watched, db);
+  sqlio_close(db);
+  ASSERT_EQ(watched, nullptr);
+
+  bool failed = false;
+  {
+    AllocationFailure failure(2);
+    watch_next = true;
+    try {
+      cxx::Connection connection(filename, 0);
+    } catch (const std::bad_alloc&) {
+      failed = true;
+    }
+  }
+  EXPECT_TRUE(failed);
+  EXPECT_EQ(watched, nullptr);
+}
 
 const char* const kPath = "/db/test.db";  // where test_support::copy_out looks
 

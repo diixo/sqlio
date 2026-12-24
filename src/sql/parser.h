@@ -46,7 +46,7 @@ struct ParseLimits {
   std::int32_t max_expression_depth = 1000;         // SQLITE_LIMIT_EXPR_DEPTH
   std::int32_t max_parameter_number = 32766;        // SQLITE_LIMIT_VARIABLE_NUMBER
   std::int32_t max_function_arguments = 1000;       // SQLITE_LIMIT_FUNCTION_ARG
-  std::int32_t max_columns = 2000;                  // SQLITE_LIMIT_COLUMN (UPDATE's set list)
+  std::int32_t max_columns = 2000;                  // SQLITE_LIMIT_COLUMN (UPDATE, multi-row VALUES, DDL, SELECT)
   std::int32_t max_nesting = 200;                   // sqlio's own (see above)
 };
 
