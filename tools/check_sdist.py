@@ -34,7 +34,8 @@ def main(argv):
         path = m.name.split("/", 1)[1] if "/" in m.name else m.name
         if not ALLOWED.fullmatch(path) or any(p in path.split("/") for p in FORBIDDEN_PARTS):
             problems.append(f"not part of the package's source: {path}")
-    for required in ("pyproject.toml", "CMakeLists.txt", "LICENSE", "README.md", "python/CMakeLists.txt"):
+    for required in ("pyproject.toml", "CMakeLists.txt", "LICENSE", "README.md", "python/CMakeLists.txt",
+                     "python/README.md"):  # the PyPI page
         if not any(m.name.endswith("/" + required) and m.name.count("/") == required.count("/") + 1
                    for m in members):
             problems.append(f"missing {required}")

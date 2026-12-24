@@ -12,12 +12,23 @@ build-backend = "scikit_build_core.build"
 name = "sqlio"
 dynamic = ["version"]
 description = "Embedded SQL database engine with concurrent write transactions, a DB-API driver"
-readme = "README.md"
+readme = "python/README.md"          # the PyPI page (the repository README links into the repository)
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: C++",
   "Topic :: Database :: Database Engines/Servers",
 ]

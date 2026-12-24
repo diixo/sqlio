@@ -23,8 +23,8 @@
 
 - The Python package is built by **scikit-build-core** from the project's CMake build: `pyproject.toml` at the repository root, `wheel.py-api = "cp311"` (limited API, one `abi3` wheel per platform covering Python 3.11+), the native module as a CMake target that links the engine statically.
 - **cibuildwheel** in GitHub Actions builds wheels for Windows x64, Linux manylinux x86_64 and aarch64, and macOS arm64 and x86_64, and runs the Python test suite against each installed wheel.
-- Wheels are published to **GitHub Releases** for tagged versions first. Publishing to **PyPI** is a later, separate owner decision (needs the name check below and a release policy).
-- Distribution name **`sqlio`**, import name **`sqlio`** (FR-PY-01: `import sqlio as sqlite3`). *Amended 2026-12-23 by the owner: the project, its library, C ABI and Python package were renamed from sqlite-mt (import `sqlite_mt`) to sqlio, to keep the SQLite trademark out of the product's name.* If `sqlio` is taken on PyPI when publishing is decided, the distribution name is chosen again then; the import name stays.
+- Wheels are published to **GitHub Releases** for tagged versions first. Publishing to **PyPI** is a later, separate owner decision (needs the name check below and a release policy). *Amended 2026-12-24 by the owner (M5-8b): the name `sqlio` was free on PyPI, and a tag the owner pushes (`v<version>`, the version in CMakeLists.txt) also uploads the release's wheels and sdist to PyPI, after the GitHub Release, by trusted publishing: PyPI accepts the workflow `wheels.yml` of `diixo/sqlio` in the GitHub environment `pypi` as the project's publisher, so no token is stored; the package is marked alpha. A version on PyPI can never be uploaded again, even after deletion.*
+- Distribution name **`sqlio`**, import name **`sqlio`** (FR-PY-01: `import sqlio as sqlite3`). *Amended 2026-12-23 by the owner: the project, its library, C ABI and Python package were renamed from sqlite-mt (import `sqlite_mt`) to sqlio, to keep the SQLite trademark out of the product's name.* The name `sqlio` was free on PyPI when publishing was decided (2026-12-24, below); a pending trusted publisher does not reserve it, the first upload does.
 - scikit-build-core and cibuildwheel are build-time tools only. Nothing from them is linked into the engine or the module (NFR-DEP-01, CON-04).
 
 ## Consequences
@@ -32,7 +32,7 @@
 - One build system (CMake) for the engine, the tests and the Python module.
 - Supported platforms get wheels and never compile; others can still `pip install` from source with a C++17 compiler and CMake.
 - Free-threaded CPython builds cannot load `abi3` wheels (ADR-0004); they would need separate non-limited builds and stay out of scope until tested.
-- Until PyPI publishing is decided, dependent projects pin a wheel URL or a git reference instead of a version range.
+- Until the first tagged release reaches PyPI, dependent projects pin a wheel URL or a git reference instead of a version range; after it, `pip install sqlio`.
 
 ## Verification
 
@@ -44,4 +44,4 @@
 
 - scikit-build-core or cibuildwheel stops supporting a target platform or the limited API.
 - Free-threaded CPython support is required (needs non-`abi3` wheels).
-- The owner decides on PyPI publishing, or the name `sqlio` is unavailable there.
+- The name `sqlio` is taken on PyPI before the first upload (the distribution name is then chosen again; the import name stays), or PyPI publishing has to stop.
