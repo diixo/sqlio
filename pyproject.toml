@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/diixo/sqlite-mt"
+Repository = "https://github.com/diixo/sqlio"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

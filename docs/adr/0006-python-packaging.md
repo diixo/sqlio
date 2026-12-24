@@ -16,7 +16,7 @@
    - **cibuildwheel** in GitHub Actions builds and tests wheels for every platform from one configuration (manylinux and musllinux containers, macOS and Windows runners), and installs each wheel into a clean environment to run the tests.
    - Hand-written per-platform jobs: the same work, repeated and easier to get subtly wrong (manylinux tags, repairing with auditwheel or delocate).
 3. **Distribution:**
-   - **GitHub Releases** first: wheels attached to a tagged release; other projects install them with `pip install <wheel URL>` (or `pip install git+https://github.com/diixo/sqlite-mt`, which needs a C++ compiler).
+   - **GitHub Releases** first: wheels attached to a tagged release; other projects install them with `pip install <wheel URL>` (or `pip install git+https://github.com/diixo/sqlio`, which needs a C++ compiler).
    - **PyPI** from the start: the usual `pip install sqlio`, but publishing is public and hard to take back, and needs the name settled first.
 
 ## Decision
