@@ -155,7 +155,3 @@ Cost depends on the assistant, the model, the context size, and the tools used. 
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). Third-party components and their licenses are listed in [`docs/dependencies.md`](docs/dependencies.md).
-
-## Credits
-
-The development process comes from the [sdlc template](https://github.com/diixo/sdlc).
