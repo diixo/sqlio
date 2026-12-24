@@ -2,7 +2,10 @@
 # limited-API module over the engine's C ABI, built from this CMake project
 # by scikit-build-core. One abi3 wheel per platform serves Python 3.11+.
 [build-system]
-requires = ["scikit-build-core>=0.11"]  # PEP 639 license fields
+# Pinned, so a release builds with the versions it was tested with (M5-8);
+# update deliberately. CMake and Ninja come from the build machine, or from
+# PyPI when it has none new enough.
+requires = ["scikit-build-core==1.2.1"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -26,13 +29,22 @@ Repository = "https://github.com/diixo/sqlite-mt"
 test = ["pytest>=8"]
 
 [tool.scikit-build]
-minimum-version = "build-system.requires"
+minimum-version = "0.11"             # the defaults it was written for (requires is pinned above)
 cmake.version = ">=3.26"            # FindPython's SABIModule; an older CMake on PATH makes it fetch one
 build.targets = ["_sqlio"]          # only the module (and the engine it links)
 wheel.py-api = "cp311"              # limited API: one cp311-abi3 wheel per platform
 wheel.packages = ["python/sqlio"]
 cmake.build-type = "Release"
 build-dir = "build/python/{wheel_tag}"
+# The sdist holds what builds and tests the package: the engine, the module,
+# its tests. Not the engine's own test suites, corpora, benchmarks, docs or
+# the repository's tooling (gitignore patterns, so `!` keeps tests/python;
+# sdist.include would also take its ignored __pycache__).
+sdist.exclude = [
+  "/.*", "/AGENT_GUIDE.md", "/AGENTS.md", "/CLAUDE.md",
+  "/bench", "/docs", "/tools", "/tests/*", "!/tests/python",
+  "*.db", "/conformance_corpus_report.txt",
+]
 
 [tool.scikit-build.cmake.define]
 SQLIO_BUILD_PYTHON = "ON"
@@ -45,6 +57,35 @@ SQLIO_TEST_POINTS = "OFF"
 provider = "scikit_build_core.metadata.regex"
 input = "CMakeLists.txt"
 regex = 'project\(sqlio\s+VERSION\s+(?P<value>[0-9]+\.[0-9]+\.[0-9]+)'
+
+# Wheels (roadmap M5-8, ADR-0006), built by .github/workflows/wheels.yml.
+# One cp311-abi3 wheel per platform: cibuildwheel builds it for 3.11, sees
+# that it is abi3 and installs that same wheel for 3.12 to 3.14, each time
+# into a clean environment, and runs the tests there; abi3audit checks it
+# uses only the stable ABI. Free-threaded builds cannot load abi3 (ADR-0004),
+# and musllinux and 32-bit targets are not supported platforms.
+[tool.cibuildwheel]
+build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-musllinux_*"]
+archs = ["native"]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+test-requires = ["pytest==9.2.0"]
+test-sources = ["tests/python", "CMakeLists.txt"]  # test_package reads the version there
+test-command = "python -m pytest tests/python -q -p no:cacheprovider"
+test-environment = { SQLIO_RELEASE_WHEEL = "1" }  # the wheel has no test hooks
+
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]
+
+# std::filesystem needs macOS 10.15; arm64 starts at 11.0.
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_x86_64"
+environment = { MACOSX_DEPLOYMENT_TARGET = "10.15" }
+
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_arm64"
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]

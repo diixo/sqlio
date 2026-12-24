@@ -2,8 +2,11 @@
 
 import importlib.machinery
 import importlib.metadata
+import os
 import pathlib
 import re
+
+import pytest
 
 import sqlio
 from sqlio import _sqlio
@@ -33,3 +36,12 @@ def test_the_native_module_uses_the_stable_abi():
     else:
         assert path.name.endswith(".abi3.so"), path.name
     assert any(path.name.endswith(s) for s in importlib.machinery.EXTENSION_SUFFIXES)
+
+
+def test_a_release_wheel_has_no_test_hooks():
+    # The wheel workflow (M5-8) sets SQLIO_RELEASE_WHEEL: what it ships is
+    # built without the engine's test points, so without _test_fail_syncs.
+    if not os.environ.get("SQLIO_RELEASE_WHEEL"):
+        pytest.skip("not testing a release wheel")
+    assert not hasattr(_sqlio, "_test_fail_syncs")
+    assert "site-packages" in pathlib.Path(_sqlio.__file__).parts  # the installed wheel, not a source tree
