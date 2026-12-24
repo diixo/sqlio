@@ -49,7 +49,7 @@ Concurrent writers on disjoint rows scale where SQLite's single writer does not:
 | [Specification](docs/SQLITE_CPP17_SDLC.md) | Original product and SDLC brief |
 | [Requirements](docs/requirements.md) | Requirement IDs, ambiguities and proposed resolutions |
 | [Architecture](docs/architecture.md) | Modules, transaction lifecycle, invariants |
-| [ADRs](docs/adr/) | Concurrency control, storage, SQL front end, Python bindings, toolchain and CI, packaging, SQLite format 3, SQLite API equivalents and exclusive transactions, the conformance toolset, the C ABI |
+| [ADRs](docs/adr/) | Concurrency control, storage, SQL front end, Python bindings, toolchain and CI, packaging, SQLite format 3, SQLite API equivalents and exclusive transactions, the conformance toolset, the C ABI, indexes and constraints under optimistic transactions, the Django backend |
 | [Python](docs/python.md) | The `sqlio` package: install, transactions, conflicts and retries, threads, the shell, the differences from `sqlite3` |
 | [SQL subset](docs/sql/spec.md) | The M4 SQL subset, value semantics and the differences from SQLite |
 | [Compatibility matrix](docs/compatibility/matrix.md) | What is implemented, partial, unsupported or planned |
