@@ -16,11 +16,11 @@
 | Expressions | 🟡 | M4 | Arithmetic, comparison, logical, bitwise and `\|\|` operators; CAST; CASE; IN lists; BETWEEN; LIKE/ESCAPE; `IS [NOT] DISTINCT FROM`; integer overflow to REAL; NULL logic, as SQLite. ❌: GLOB, REGEXP, MATCH, `->`/`->>`, `IN (SELECT ...)`, `EXISTS` |
 | Functions | 🟡 | M4 | `abs`, `coalesce`, `ifnull`, `length`, `lower`, `upper`, `nullif`, `round`, `substr`/`substring`, `typeof` (LIKE only as an operator); any other function is ❌ until M6 |
 | Collations BINARY, NOCASE, RTRIM | ✅ | M4 | Other collations ❌ |
-| Bound parameters `?`, `?NNN` | ✅ | M4 | Named parameters (`:name`, `@name`, `$name`) ❌ until M5 |
+| Bound parameters `?`, `?NNN`, `:name`, `@name`, `$name`, `#name` | ✅ | M4, M5-5 | Named parameters numbered and named as SQLite (`bind_parameter_name`, `_index`) |
 | INTEGER, REAL, TEXT, BLOB, NULL with SQLite affinity rules | ✅ | M4 | SQL on a UTF-16 database is ❌ in M4; such files open read-only |
 | BEGIN [DEFERRED / IMMEDIATE / EXCLUSIVE], COMMIT/END, ROLLBACK | ✅ | M4 | `BEGIN IMMEDIATE`/`EXCLUSIVE`: an exclusive transaction that never conflicts; other writers' commits wait while it runs, readers are not blocked (ADR-0008) |
 | Tables SQLite wrote | 🟡 | M4 | Read, except `WITHOUT ROWID` and `STRICT` tables, tables with generated columns, `sqlite_sequence` and `sqlite_stat*` (❌ until M6). INSERT and UPDATE refused (M6) for tables with indexes, `NOT NULL` beyond the rowid or `CHECK`, and an INSERT that leaves out a column with a `DEFAULT`; writes to `sqlite_sequence` and `sqlite_stat*` refused. `WITHOUT ROWID`, `STRICT`, generated columns, virtual tables, views and triggers make the whole file read-only (`SQLITE_READONLY`) |
-| Limits | ✅ | M4 | `SQLITE_LIMIT_LENGTH` checked where SQLite checks it; lower defaults than SQLite (SQL text 16 MiB, values 64 MiB, parser nesting 200 levels); a statement's buffers bounded by `max_result_buffer` (1 GiB) |
+| Limits | ✅ | M4 | `SQLITE_LIMIT_LENGTH` checked where SQLite checks it; SQLite's defaults for the SQL text and a value (1,000,000,000 bytes, since M5-5), a lower parser nesting (200 levels); a statement's buffers bounded by `max_result_buffer` (1 GiB) |
 | C ABI (`sqlio_*`) and C++ façade | ✅ | M4 | 42 functions mirroring SQLite's (ADR-0010); result codes per ADR-0008 |
 | Joins, subqueries, compound selects, aggregates, GROUP BY/HAVING, DISTINCT, window functions, `VALUES` as a select | ❌ | M6 | |
 | Secondary indexes, UNIQUE, NOT NULL, CHECK, FOREIGN KEY, DEFAULT, COLLATE on a column, a PRIMARY KEY that is not the rowid | ❌ | M6 | |

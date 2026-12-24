@@ -166,6 +166,24 @@ class Statement {
 
   // ?NNN numbers go up to this.
   std::int32_t parameter_count() const noexcept { return parsed_.statement.parameter_count; }
+  // The name of parameter `index` (from 1) as SQLite gives it (":a", "@a",
+  // "$a", "#a" or "?NNN"), or null for one numbered only by "?" or out of
+  // range (sqlite3_bind_parameter_name).
+  const char* parameter_name(std::int32_t index) const noexcept {
+    const std::vector<std::string>& names = parsed_.statement.parameter_names;
+    if (index < 1 || static_cast<std::size_t>(index) > names.size()) return nullptr;
+    const std::string& name = names[static_cast<std::size_t>(index) - 1];
+    return name.empty() ? nullptr : name.c_str();
+  }
+  // The number of the parameter named `name`, prefix included; 0 if none
+  // (sqlite3_bind_parameter_index).
+  std::int32_t parameter_index(std::string_view name) const noexcept {
+    const std::vector<std::string>& names = parsed_.statement.parameter_names;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (!names[i].empty() && names[i] == name) return static_cast<std::int32_t>(i) + 1;
+    }
+    return 0;
+  }
   // `index` from 1: LIMIT_EXCEEDED (SQLITE_RANGE) outside 1..parameter_count().
   // MISUSE while the statement runs.
   Status bind(std::int32_t index, Value value);

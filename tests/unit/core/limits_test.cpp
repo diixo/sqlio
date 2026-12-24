@@ -17,9 +17,9 @@ TEST(LimitsTest, DefaultsAreValid) {
 
 TEST(LimitsTest, DefaultsAreDocumentedValues) {
   const Limits limits;
-  EXPECT_EQ(limits.max_sql_length, 16u * 1024 * 1024);
+  EXPECT_EQ(limits.max_sql_length, 1000000000u);  // SQLite's
   EXPECT_EQ(limits.max_bind_parameters, 32766u);
-  EXPECT_EQ(limits.max_value_size, 64u * 1024 * 1024);
+  EXPECT_EQ(limits.max_value_size, 1000000000u);  // SQLite's
   EXPECT_EQ(limits.max_expression_depth, 1000u);
   EXPECT_EQ(limits.page_size, 4096u);
   EXPECT_EQ(limits.max_cache_memory, 256u * 1024 * 1024);

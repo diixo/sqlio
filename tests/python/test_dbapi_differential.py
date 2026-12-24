@@ -492,6 +492,90 @@ def threads_autocommit(db, t, path):
 
 
 @scenario
+def named_parameters(db, t, path):
+    con = db.connect(":memory:")
+    con.execute("CREATE TABLE t(a, b)")
+    t.call("dict", lambda: con.execute("SELECT :a, @b, $c, :a", {"a": 1, "b": "x", "c": None}).fetchall())
+    t.call("numbered names", lambda: con.execute("SELECT ?2, ?1, :x", {"1": "one", "2": "two", "x": 3}).fetchall())
+    t.call("extra keys", lambda: con.execute("SELECT :a", {"a": 1, "unused": 2}).fetchall())
+    t.call("missing", con.execute, "SELECT :a, :b", {"a": 1})
+    t.call("nameless", con.execute, "SELECT :a, ?", {"a": 1})
+    t.call("qmark with dict", con.execute, "SELECT ?", {"a": 1})
+
+    class Defaulting(dict):
+        def __missing__(self, key):
+            return key.upper()
+
+    t.call("dict subclass", lambda: con.execute("SELECT :a, :zz", Defaulting(a=1)).fetchall())
+
+    class Raising(dict):
+        def __missing__(self, key):
+            raise LookupError("no " + key)
+
+    if sys.version_info >= (3, 13):  # before, any LookupError became "did not supply"
+        t.call("raising subclass", con.execute, "SELECT :a", Raising())
+    t.call("unsupported value", con.execute, "SELECT :a", {"a": [1]})
+    t.call("unsupported before missing", con.execute, "SELECT :a, :b", {"a": [1]})
+    t.call("unsupported before short", con.execute, "SELECT ?, ?", ([1], 2))
+    import types
+
+    t.call("mappingproxy", con.execute, "SELECT :a", types.MappingProxyType({"a": 1}))
+    t.call("mappingproxy qmark", con.execute, "SELECT ?", types.MappingProxyType({"a": 1}))
+    t.call("range as sequence", lambda: con.execute("SELECT ?, ?", range(2)).fetchall())
+    cur = con.executemany("INSERT INTO t VALUES (:x, :y)", [{"x": 1, "y": 2}, {"x": 3, "y": 4}])
+    t.value("executemany rowcount", cur.rowcount)
+    t.call("rows", lambda: con.execute("SELECT a, b FROM t ORDER BY a").fetchall())
+    t.call("positional numbered", lambda: con.execute("SELECT ?2, ?1", (1, 2)).fetchall())
+    con.close()
+
+
+@scenario(since=(3, 14))
+def named_parameters_with_a_sequence(db, t, path):
+    # 3.12 and 3.13 warned and bound by position; 3.14 refuses.
+    con = db.connect(":memory:")
+    t.call("sequence for names", con.execute, "SELECT :a, :b", (1, 2))
+    t.call("sequence for mixed", con.execute, "SELECT ?, :b", (1, 2))
+    con.close()
+
+
+@scenario
+def limits(db, t, path):
+    con = db.connect(":memory:")
+    for category in (db.SQLITE_LIMIT_LENGTH, db.SQLITE_LIMIT_VARIABLE_NUMBER, db.SQLITE_LIMIT_COLUMN):
+        con.setlimit(category, 500)
+        t.value(f"set {category}", (con.getlimit(category), con.setlimit(category, 600), con.getlimit(category)))
+        t.value(f"negative {category}", (con.setlimit(category, -1), con.getlimit(category)))
+    con.setlimit(db.SQLITE_LIMIT_LENGTH, 100)
+    t.call("over the length limit", con.execute, "SELECT ?", ("x" * 200,))
+    con.setlimit(db.SQLITE_LIMIT_VARIABLE_NUMBER, 2)
+    t.call("over the variable limit", con.execute, "SELECT ?, ?, ?", (1, 2, 3))
+    t.call("names over the variable limit", con.execute, "SELECT :a, :b, :c", {"a": 1, "b": 2, "c": 3})
+    for bad in (-1, 99, "x", 1.5, 2**40, None):
+        t.call(f"getlimit {bad!r}", con.getlimit, bad)
+    t.call("setlimit bad", con.setlimit, db.SQLITE_LIMIT_LENGTH, "x")
+    t.value("constants", [getattr(db, name) for name in sorted(n for n in dir(db) if n.startswith("SQLITE_LIMIT_"))])
+    con.close()
+    t.call("closed", con.getlimit, db.SQLITE_LIMIT_LENGTH)
+
+
+@scenario
+def complete_statements(db, t, path):
+    for sql in ("", ";", "SELECT 1", "SELECT 1;", "SELECT 1; SELECT", "SELECT ';'", "SELECT ';';",
+                "SELECT 1 -- c;", "SELECT 1; /* c */", "SELECT 1 /* ; */", "SELECT [a;];",
+                "CREATE TRIGGER x AFTER INSERT ON t BEGIN SELECT 1; END;",
+                "CREATE TRIGGER x AFTER INSERT ON t BEGIN SELECT 1;", "EXPLAIN SELECT 1;", "-- c\n;"):
+        t.call(repr(sql), db.complete_statement, sql)
+    t.call("not str", db.complete_statement, b"SELECT 1;")
+    t.call("unencodable before nul", db.complete_statement, "\ud800\0")
+    con = db.connect(":memory:")
+    t.call("script unencodable before nul", con.executescript, "\ud800\0")
+    t.call("query unencodable before nul", con.execute, "SELECT '\ud800'\0")
+    con.close()
+    t.call("nul", db.complete_statement, "SELECT 1;\0")
+    t.call("keyword", lambda: db.complete_statement(statement="SELECT 1;"))
+
+
+@scenario
 def context_manager(db, t, path):
     con = db.connect(path)
     con.execute("CREATE TABLE t(a)")
@@ -519,7 +603,7 @@ def threads(db, t, path):
 
     def other():
         for fn in (lambda: con.execute("SELECT 1"), con.cursor, con.commit, con.close,
-                   lambda: con.total_changes):
+                   lambda: con.total_changes, lambda: con.getlimit(0), lambda: con.setlimit(0, 5)):
             try:
                 fn()
                 errors.append("ok")

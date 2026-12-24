@@ -8,14 +8,14 @@ Anything outside this subset fails with `UNSUPPORTED` and a message naming the c
 
 ## 1. Text and tokens (tokenizer in `src/tokenize.c`, grammar in `src/parse.y`)
 
-- SQL text is UTF-8. **Length:** if the caller passes a length that does not include a terminating NUL, the whole buffer must fit `Limits::max_sql_length` (default 16 MiB); otherwise the first statement, leading spaces and comments included, must fit. Both are `LIMIT_EXCEEDED` (`SQLITE_TOOBIG`), as in SQLite.
+- SQL text is UTF-8. **Length:** if the caller passes a length that does not include a terminating NUL, the whole buffer must fit `Limits::max_sql_length` (default 1,000,000,000 bytes, as SQLite); otherwise the first statement, leading spaces and comments included, must fit. Both are `LIMIT_EXCEEDED` (`SQLITE_TOOBIG`), as in SQLite.
 - Keywords are case-insensitive. A keyword is accepted as a name exactly where SQLite's fallback rules accept it (`%fallback ID` in `parse.y`); other keywords are refused as names.
 - **Names:** plain (letters, digits, `_`, `$` not first, and bytes ≥ 0x80), or quoted with `"..."` or `` `...` `` (the quote doubled inside), or `[...]` (ends at the first `]`; no doubling). A single-quoted string is also accepted as a name where the grammar allows (`nm ::= STRING`). Names compare case-insensitively for ASCII letters only.
 - **Double-quoted strings are names only** (SQLite built with `SQLITE_DQS=0`, as the test oracle is): `"abc"` that names no column is an error, not the string `'abc'`.
 - **String literals:** `'...'` with `''` for a quote. **BLOB literals:** `X'...'` with an even number of hex digits.
 - **Numbers:** decimal integers become REAL when they do not fit 64 bits; reals with a point and/or exponent; hexadecimal `0x...` read as a two's-complement 64-bit integer, an error ("hex literal too big") with more than 16 significant digits, and `-0x8000000000000000` is an error too. `_` between digits is a digit separator (`1_000`, `0xFF_FF`). A number followed directly by letters (`123abc`) is an unrecognized token.
 - **Comments:** `-- ...` to the end of the line; `/* ... */`, an unterminated one ending at the end of the text, except that `/*` as the last two characters of the text is the operator `/` followed by `*`.
-- **Parameters:** `?` (the next number) and `?NNN` (1 to `Limits::max_bind_parameters`; outside it, `SQLITE_ERROR`, "variable number must be between ?1 and ?N"). Named parameters (`:name`, `@name`, `$name`, and `#name` where `#` is not followed by a digit) are `UNSUPPORTED` until M5.
+- **Parameters:** `?` (the next number), `?NNN` (1 to `Limits::max_bind_parameters`; outside it, `SQLITE_ERROR`, "variable number must be between ?1 and the limit", where SQLite names the limit), and since M5-5 the named `:name`, `@name`, `$name` (with Tcl's `::` and `(...)` suffixes) and `#name` where `#` is not followed by a digit (`#NNN` is a syntax error, as outside SQLite's nested parses), numbered as `sqlite3ExprAssignVarNumber` does: a name takes the number of its earlier appearance, else the next one; `?NNN` names its number `"?NNN"` when it had no name; a number keeps its first name. `sqlio_bind_parameter_name` and `_index` give these names and numbers as SQLite does.
 - A text holds statements separated by `;`. Preparing returns the first one and the rest of the text after its `;` (the prepare tail, ADR-0008); empty statements are skipped; a text with no statement gives OK and no statement.
 
 ## 2. Statements
@@ -218,9 +218,9 @@ The C ABI (M4-10) returns these codes, the primary code unless extended codes ar
 
 | Limit | Default | SQLite's default | Error |
 |---|---|---|---|
-| SQL text (§1) | 16 MiB | 1,000,000,000 bytes | `SQLITE_TOOBIG` |
+| SQL text (§1) | 1,000,000,000 bytes (16 MiB until M5-5) | 1,000,000,000 bytes | `SQLITE_TOOBIG` |
 | Bound parameters | 32766 | 32766 | `SQLITE_ERROR` |
-| TEXT or BLOB value | 64 MiB | 1,000,000,000 bytes | `SQLITE_TOOBIG` |
+| TEXT or BLOB value | 1,000,000,000 bytes (64 MiB until M5-5) | 1,000,000,000 bytes | `SQLITE_TOOBIG` |
 | Expression nesting depth | 1000 | 1000 | `SQLITE_ERROR` ("Expression tree is too large") |
 | Parser nesting (constructs waiting for an expression: operators, parentheses, calls, CASE, ...) | 200 levels | 2500 entries of the parser stack (`SQLITE_LIMIT_PARSER_DEPTH`) | `SQLITE_ERROR` |
 | Columns per table and per result | 2000 | 2000 | `SQLITE_ERROR` ("too many columns") |
@@ -240,7 +240,7 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
 - `SQLITE_LIMIT_LENGTH` set low (below the SQL text limit), §3.1: SQLite computes constants once before the first row (operands and arguments it factors out, `INSERT` values), so an oversized constant is TOOBIG even where no row reaches it or a branch is not taken; sqlio computes a value when it is reached. SQLite's `UPDATE` reads the unchanged columns and computes the new values interleaved by column, sqlio computes the new values first, so of two errors in one row the first reported can differ. A column used only by `typeof()`, `length()` of a blob or `IS NULL` is checked by SQLite when its value fits in its page, sqlio never checks it (§3.1). The declared types of result columns (`sqlite3_column_decltype`, not in the C ABI) are not checked. sqlio also bounds what one statement buffers (`max_result_buffer`, §3.9), which SQLite does not.
 
 - **New rowids.** SQLite gives a new row `max(rowid) + 1` (1 in an empty table), and random free rowids once `INT64_MAX` is used (`SQLITE_FULL` with AUTOINCREMENT). sqlio allocates from a per-table counter outside validation, so concurrent inserts do not conflict (file format spec §13; compatibility matrix): after the highest row is deleted, or after a rollback or retry, its next rowid is higher than SQLite's. Once the counter has handed out `INT64_MAX` an insert without an explicit rowid fails with `SQLITE_FULL`, also without AUTOINCREMENT. The differential tests therefore compare rows by their explicit columns and do not compare automatically allocated rowids or `last_insert_rowid`.
-- **Lower default limits** for the SQL text (16 MiB) and for a value (64 MiB) than SQLite's 1,000,000,000 bytes (§7): longer ones are `SQLITE_TOOBIG` here. The tests set the oracle's limits to sqlio's with `sqlite3_limit`.
+- **Default limits:** the SQL text and a value have SQLite's 1,000,000,000 bytes since M5-5 (owner, 2026-12-24; 16 MiB and 64 MiB before). The tests set the oracle's limits to sqlio's with `sqlite3_limit`.
 - **Parser nesting** (§7): sqlio refuses a text nested more than 200 levels deep (operators waiting for an operand, parentheses, function calls, CASE, CAST, ...), where SQLite's limit is 2500 entries of its LALR parser stack, which a recursive-descent parser cannot count. Each level takes at most a few entries of SQLite's stack, so every text within sqlio's limit is within SQLite's, and every text SQLite refuses for depth sqlio refuses too; texts between the two limits (such as 300 nested parentheses) are refused only by sqlio.
 - **Statement-level rollback** on `SQLITE_TOOBIG`, `SQLITE_FULL` and `SQLITE_NOMEM` (§2.6), where SQLite rolls the transaction back unless the statement uses a statement journal.
 - **The snapshot of a deferred transaction** is taken at `BEGIN`, not at the first read (ADR-0008).

@@ -208,6 +208,11 @@ SQLIO_API int sqlio_bind_text(sqlio_stmt* stmt, int index, const char* value, in
 SQLIO_API int sqlio_bind_blob(sqlio_stmt* stmt, int index, const void* value, int n,
                                       sqlio_destructor_type destructor);
 SQLIO_API int sqlio_bind_parameter_count(sqlio_stmt* stmt);
+/* A parameter's name with its prefix (":a", "@a", "$a", "#a", "?NNN"), or
+** NULL for one numbered only by "?" or out of range; valid while the
+** statement lives. Its number from its name (prefix included), 0 if none. */
+SQLIO_API const char* sqlio_bind_parameter_name(sqlio_stmt* stmt, int index);
+SQLIO_API int sqlio_bind_parameter_index(sqlio_stmt* stmt, const char* name);
 SQLIO_API int sqlio_clear_bindings(sqlio_stmt* stmt);
 
 /* Result columns, from 0. Pointers stay valid until the next step, reset
@@ -240,6 +245,11 @@ SQLIO_API int sqlio_errcode(sqlio_db* db);
 SQLIO_API int sqlio_extended_errcode(sqlio_db* db);
 SQLIO_API const char* sqlio_errmsg(sqlio_db* db);
 SQLIO_API const char* sqlio_errstr(int code);
+
+/* 1 if `sql` (NUL-terminated) ends with a complete statement, as
+** sqlite3_complete answers (a semicolon outside strings and comments; after
+** CREATE TRIGGER, the one after END), else 0; NULL gives 0. */
+SQLIO_API int sqlio_complete(const char* sql);
 
 /* sqlio's own version (not the SQLite version it follows, 3.55.0). */
 SQLIO_API const char* sqlio_libversion(void);

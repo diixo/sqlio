@@ -167,6 +167,9 @@ class Statement {
     return *this;
   }
   int parameter_count() const noexcept { return sqlio_bind_parameter_count(stmt_); }
+  // A parameter's name (":a", "?3"), or null; its number from its name, 0 if none.
+  const char* parameter_name(int index) const noexcept { return sqlio_bind_parameter_name(stmt_, index); }
+  int parameter_index(const char* name) const noexcept { return sqlio_bind_parameter_index(stmt_, name); }
 
   // True with a row, false once done.
   bool step() {

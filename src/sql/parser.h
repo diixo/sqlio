@@ -42,7 +42,7 @@ inline constexpr std::uint64_t kMaxSqlLength = std::uint64_t{1} << 30;  // core/
 inline constexpr std::int32_t kMaxNesting = 200;
 
 struct ParseLimits {
-  std::uint64_t max_sql_length = 16 * 1024 * 1024;  // SQLITE_LIMIT_SQL_LENGTH
+  std::uint64_t max_sql_length = 1000000000;        // SQLITE_LIMIT_SQL_LENGTH, as SQLite
   std::int32_t max_expression_depth = 1000;         // SQLITE_LIMIT_EXPR_DEPTH
   std::int32_t max_parameter_number = 32766;        // SQLITE_LIMIT_VARIABLE_NUMBER
   std::int32_t max_function_arguments = 1000;       // SQLITE_LIMIT_FUNCTION_ARG

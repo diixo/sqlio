@@ -850,21 +850,22 @@ class Parser {
     return literal(real ? ExprKind::kFloat : ExprKind::kInteger, std::move(out), start);
   }
 
-  // ? and ?NNN (sqlite3ExprAssignVarNumber); named parameters are M5's.
+  // ?, ?NNN and the named :aaa, @aaa, $aaa and #aaa, numbered as
+  // sqlite3ExprAssignVarNumber does: "?" takes the next number; "?NNN" is
+  // NNN, named "?NNN" if the number had no name; a name takes the number of
+  // its earlier appearance, else the next number. A number keeps its first
+  // name (SQLite's VList), for bind_parameter_name and _index.
   ExprId variable(std::uint32_t start) {
     const std::string_view t = token_text();
     if (t[0] == '#' && t.size() > 1 && t[1] >= '0' && t[1] <= '9') {
-      syntax_error();
-      return kNoExpr;
-    }
-    if (t[0] != '?') {
-      unsupported("named parameters are not supported");
+      syntax_error();  // #NNN is for SQLite's nested parses only
       return kNoExpr;
     }
     std::int64_t number = 0;
+    bool add_name = false;
     if (t.size() == 1) {
       number = ++nvar_;
-    } else {
+    } else if (t[0] == '?') {
       bool ok = false;
       if (t.size() == 2) {
         number = t[1] - '0';
@@ -876,8 +877,20 @@ class Parser {
         fail(StatusCode::kError, "variable number must be between ?1 and the limit", tok_.offset);
         return kNoExpr;
       }
-      if (number > nvar_) nvar_ = static_cast<std::int32_t>(number);
+      if (number > nvar_) {
+        nvar_ = static_cast<std::int32_t>(number);
+        add_name = true;
+      } else {
+        add_name = name_of(number).empty();
+      }
+    } else {
+      number = number_of(t);
+      if (number == 0) {
+        number = ++nvar_;
+        add_name = true;
+      }
     }
+    if (add_name && number <= limits_.max_parameter_number) set_name(number, t);
     if (number > limits_.max_parameter_number) {
       fail(StatusCode::kError, "too many SQL variables", tok_.offset);
       return kNoExpr;
@@ -1933,6 +1946,25 @@ class Parser {
   bool failed_ = false;
   int depth_ = 0;
   std::int32_t nvar_ = 0;
+
+  const std::string& name_of(std::int64_t number) const {
+    static const std::string kNone;
+    const auto i = static_cast<std::size_t>(number - 1);
+    return i < st_->parameter_names.size() ? st_->parameter_names[i] : kNone;
+  }
+  std::int64_t number_of(std::string_view name) const {
+    const std::vector<std::string>& names = st_->parameter_names;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (names[i] == name) return static_cast<std::int64_t>(i) + 1;
+    }
+    return 0;
+  }
+  void set_name(std::int64_t number, std::string_view name) {
+    std::vector<std::string>& names = st_->parameter_names;
+    const auto i = static_cast<std::size_t>(number - 1);
+    if (names.size() <= i) names.resize(i + 1);
+    names[i] = std::string(name);
+  }
 };
 
 }  // namespace

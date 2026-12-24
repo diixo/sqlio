@@ -651,6 +651,22 @@ PyObject* statement_clear_bindings(PyObject* self, PyObject* /*unused*/) {
   Py_RETURN_NONE;
 }
 
+// parameter_name(index) -> str or None: the parameter's name with its
+// prefix (":a", "?3"), None for one numbered only by "?" or out of range.
+PyObject* statement_parameter_name(PyObject* self, PyObject* arg) {
+  StatementObject* s = as_statement(self);
+  int overflow = 0;
+  const long long index = PyLong_AsLongLongAndOverflow(arg, &overflow);
+  if (index == -1 && PyErr_Occurred()) return nullptr;
+  Enter enter(s->connection);
+  if (!enter) return enter.refuse();
+  if (!usable(s)) return nullptr;
+  if (overflow != 0 || index < INT_MIN || index > INT_MAX) Py_RETURN_NONE;  // no such parameter
+  const char* name = sqlio_bind_parameter_name(s->stmt, static_cast<int>(index));
+  if (name == nullptr) Py_RETURN_NONE;
+  return PyUnicode_DecodeUTF8(name, static_cast<Py_ssize_t>(std::strlen(name)), "strict");
+}
+
 PyObject* statement_parameter_count(PyObject* self, PyObject* /*unused*/) {
   StatementObject* s = as_statement(self);
   if (s->stmt == nullptr) return raise_finalized();
@@ -805,6 +821,7 @@ PyMethodDef kStatementMethods[] = {
     {"bind", statement_bind, METH_VARARGS, "bind(index, value): None, int, float, str or a buffer."},
     {"clear_bindings", statement_clear_bindings, METH_NOARGS, "Set every parameter to NULL."},
     {"parameter_count", statement_parameter_count, METH_NOARGS, "How many parameters it has."},
+    {"parameter_name", statement_parameter_name, METH_O, "parameter_name(index) -> its name, or None."},
     {"step", statement_step, METH_NOARGS, "step() -> True with a row, False when done."},
     {"row", statement_row, METH_VARARGS, "row(raw_text=False): the current row as a tuple (TEXT as bytes if raw_text)."},
     {"column_types", statement_column_types, METH_NOARGS, "The current row's value types (SQLIO_INTEGER ... SQLIO_NULL)."},
@@ -841,6 +858,19 @@ PyObject* sourceid(PyObject* /*module*/, PyObject* /*unused*/) {
   return PyUnicode_FromString(sqlio_sourceid());
 }
 
+// is_sequence(obj) -> bool: PySequence_Check, as CPython's bind_parameters
+// tells a sequence of parameters from a mapping.
+PyObject* is_sequence(PyObject* /*module*/, PyObject* arg) { return PyBool_FromLong(PySequence_Check(arg)); }
+
+// complete(sql: str) -> bool, as sqlite3_complete.
+PyObject* complete(PyObject* /*module*/, PyObject* arg) {
+  if (!PyUnicode_Check(arg)) return PyErr_Format(PyExc_TypeError, "sql must be str");
+  Py_ssize_t size = 0;
+  const char* utf8 = PyUnicode_AsUTF8AndSize(arg, &size);
+  if (utf8 == nullptr) return nullptr;
+  return PyBool_FromLong(sqlio_complete(utf8));  // stops at a NUL, as the C string does
+}
+
 PyObject* errstr(PyObject* /*module*/, PyObject* arg) {
   const long code = PyLong_AsLong(arg);
   if (code == -1 && PyErr_Occurred()) return nullptr;
@@ -853,6 +883,8 @@ PyMethodDef kMethods[] = {
     {"libversion", libversion, METH_NOARGS, "The engine's version, as sqlio_libversion()."},
     {"sourceid", sourceid, METH_NOARGS, "The engine's source id, as sqlio_sourceid()."},
     {"errstr", errstr, METH_O, "The English text of a result code (sqlio_errstr)."},
+    {"complete", complete, METH_O, "complete(sql) -> whether it ends with a complete statement."},
+    {"is_sequence", is_sequence, METH_O, "is_sequence(obj) -> PySequence_Check(obj)."},
     {nullptr, nullptr, 0, nullptr},
 };
 

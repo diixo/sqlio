@@ -452,3 +452,55 @@ def test_executemany_keeps_its_statement_reserved_while_user_code_runs():
     assert not con._cache[sql].busy  # released at the end
     assert sorted(r[0] for r in con.execute("SELECT a FROM t").fetchall()) == [0, 1, 2, 100, 101, 102]
     con.close()
+
+
+@pytest.mark.parametrize(
+    ("sql", "complete"),
+    [
+        ("SELECT 1; -- a comment to the end", False),  # SQLite 3.55: an open comment is incomplete
+        ("SELECT 1; -- a comment\n", True),
+        ("SELECT 1; /* open", False),
+        ("SELECT 'open;", False),
+        ("CREATE TRIGGER x AFTER INSERT ON t BEGIN SELECT 1; END; ", True),
+    ],
+)
+def test_complete_statement_follows_sqlite_3_55(sql, complete):
+    assert sqlio.complete_statement(sql) is complete
+
+
+def test_native_parameter_names():
+    con = sqlio.connect(":memory:")
+    stmt, _ = con._native.prepare("SELECT :a, ?, @b, :a, ?5")
+    assert stmt.parameter_count() == 5
+    assert [stmt.parameter_name(i) for i in range(0, 7)] == [None, ":a", None, "@b", None, "?5", None]
+    assert stmt.parameter_name(2**40) is None
+    stmt.finalize()
+    with pytest.raises(_sqlio.Error, match="finalized"):
+        stmt.parameter_name(1)
+    assert _sqlio.complete("SELECT 1;") is True and _sqlio.complete("SELECT 1") is False
+    con.close()
+
+
+def test_parameter_lookup_runs_without_the_connection_lock():
+    # A __missing__ that needs the connection from another thread: CPython
+    # holds SQLite's mutex only inside each bind, so this works there.
+    con = sqlio.connect(":memory:", check_same_thread=False)
+
+    class FromAnotherThread(dict):
+        def __missing__(self, key):
+            out = []
+            worker = threading.Thread(target=lambda: out.append(con.execute("SELECT 41 + 1").fetchone()[0]))
+            worker.start()
+            worker.join(10)
+            assert not worker.is_alive(), "deadlocked on the connection"
+            return out[0]
+
+    result = []
+    runner = threading.Thread(  # a deadlock fails the test instead of hanging it
+        target=lambda: result.append(con.execute("SELECT :answer", FromAnotherThread()).fetchall()),
+        daemon=True)
+    runner.start()
+    runner.join(20)
+    assert not runner.is_alive(), "deadlocked on the connection"
+    assert result == [[(42,)]]
+    con.close()

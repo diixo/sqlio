@@ -229,6 +229,10 @@ struct Statement {
   Delete del;
   std::vector<Expr> exprs;        // every expression node of the statement
   std::int32_t parameter_count = 0;  // the highest parameter number used
+  // The name of each parameter number (index number - 1), as SQLite keeps
+  // them (its VList): a number's first name (":a", "@a", "$a", "#a" or
+  // "?NNN"); empty for a number given only by "?".
+  std::vector<std::string> parameter_names;
 };
 
 }  // namespace sql

@@ -72,6 +72,9 @@ int main(int argc, char** argv) {
   CHECK(stmt != NULL && tail != NULL && strcmp(tail, " SELECT 1") == 0);
   CHECK(sqlio_stmt_readonly(stmt) == 0);
   CHECK(sqlio_bind_parameter_count(stmt) == 2);
+  CHECK(sqlio_bind_parameter_name(stmt, 1) == NULL);
+  CHECK(sqlio_bind_parameter_index(stmt, ":v") == 0);
+  CHECK(sqlio_complete("SELECT 1;") == 1 && sqlio_complete("SELECT 1") == 0);
   CHECK(sqlio_bind_text(stmt, 1, text, -1, count_destructor) == SQLIO_OK);
   CHECK(destructor_calls == 1);
   CHECK(sqlio_bind_blob(stmt, 2, "\x01\x02", 2, SQLIO_TRANSIENT) == SQLIO_OK);

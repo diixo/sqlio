@@ -25,9 +25,12 @@ struct Limits {
   static constexpr std::uint32_t kMinPageSize = 512;
   static constexpr std::uint32_t kMaxPageSize = 65536;
 
-  std::uint64_t max_sql_length = 16 * 1024 * 1024;  // bytes of SQL text per statement
+  // SQLite's defaults for the two lengths (owner, 2026-12-24: compatibility
+  // with SQLite over the lower 16 MiB and 64 MiB of M4); a connection may set
+  // lower ones (sqlio_limit, Python's setlimit).
+  std::uint64_t max_sql_length = 1000000000;        // bytes of SQL text per statement, as SQLite
   std::uint32_t max_bind_parameters = 32766;        // same default as SQLite
-  std::uint64_t max_value_size = 64 * 1024 * 1024;  // bytes per TEXT/BLOB value
+  std::uint64_t max_value_size = 1000000000;        // bytes per TEXT/BLOB value, as SQLite
   std::uint32_t max_expression_depth = 1000;        // parser nesting depth
   std::uint32_t page_size = 4096;                   // power of two, 512..65536 (M3)
   std::uint64_t max_cache_memory = 256 * 1024 * 1024;  // buffer pool bytes (M3)

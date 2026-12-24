@@ -15,6 +15,7 @@
 #include "sql/value.h"
 #include "sqlio/version.h"
 #include "transaction/database.h"
+#include "sql/complete.h"
 #include "vfs/memory_vfs.h"
 
 #include <atomic>
@@ -488,6 +489,20 @@ int sqlio_bind_parameter_count(sqlio_stmt* stmt) {
   return stmt->statement->parameter_count();
 }
 
+const char* sqlio_bind_parameter_name(sqlio_stmt* stmt, int index) {
+  if (stmt == nullptr) return nullptr;
+  Entered entered(stmt->db);
+  if (!entered.ok()) return nullptr;
+  return stmt->statement->parameter_name(index);
+}
+
+int sqlio_bind_parameter_index(sqlio_stmt* stmt, const char* name) {
+  if (stmt == nullptr || name == nullptr) return 0;
+  Entered entered(stmt->db);
+  if (!entered.ok()) return 0;
+  return stmt->statement->parameter_index(name);
+}
+
 int sqlio_clear_bindings(sqlio_stmt* stmt) {
   if (stmt == nullptr) return SQLIO_OK;
   Entered entered(stmt->db);
@@ -718,6 +733,8 @@ int sqlio_libversion_number(void) {
 }
 
 const char* sqlio_sourceid(void) { return SQLIO_SOURCE_ID; }
+
+int sqlio_complete(const char* sql) { return sql != nullptr && sqlio::sql::complete(sql) ? 1 : 0; }
 
 void sqlio_free(void* memory) { std::free(memory); }
 

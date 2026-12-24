@@ -35,6 +35,7 @@ add_library(sqlio
   exec/planner.cpp
   scheduler/thread_pool.cpp
   sql/binder.cpp
+  sql/complete.cpp
   sql/functions.cpp
   sql/lexer.cpp
   sql/number.cpp

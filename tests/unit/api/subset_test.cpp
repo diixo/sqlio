@@ -25,8 +25,6 @@ const char* const kSchema2 = "CREATE TABLE s(id INTEGER PRIMARY KEY AUTOINCREMEN
 
 // The statements, by the section of the spec that names them.
 const std::vector<std::string> kOutsideTheSubset = {
-    // §1 named parameters (M5)
-    "SELECT :a", "SELECT @a", "SELECT $a",
     // §2.1 CREATE TABLE
     "CREATE TABLE c1(a INTEGER PRIMARY KEY DESC)", "CREATE TABLE c2(a TEXT PRIMARY KEY)",
     "CREATE TABLE c3(a, b, PRIMARY KEY(a, b))", "CREATE TABLE c4(a UNIQUE)", "CREATE TABLE c5(a NOT NULL)",

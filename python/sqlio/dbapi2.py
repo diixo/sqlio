@@ -7,8 +7,7 @@ same: the same implicit transactions (the legacy ``isolation_level`` mode and
 order and the same messages for the errors this layer raises itself. Errors
 from the engine carry its message and extended result code.
 
-Not yet here: named parameters (M5-5), adapters and converters
-(``detect_types``), user functions.
+Not yet here: adapters and converters (``detect_types``), user functions.
 """
 
 import collections.abc
@@ -33,7 +32,7 @@ __all__ = [
     "OperationalError", "IntegrityError", "InternalError", "ProgrammingError",
     "NotSupportedError",
     "Date", "Time", "Timestamp", "DateFromTicks", "TimeFromTicks",
-    "TimestampFromTicks", "Binary",
+    "TimestampFromTicks", "Binary", "complete_statement",
 ]
 
 apilevel = "2.0"
@@ -64,6 +63,17 @@ def TimestampFromTicks(ticks):
 
 
 Binary = memoryview
+
+# The limit categories CPython exports (module.c, add_integer_constants), for
+# Connection.setlimit and getlimit.
+_LIMITS = {
+    "SQLITE_LIMIT_LENGTH": 0, "SQLITE_LIMIT_SQL_LENGTH": 1, "SQLITE_LIMIT_COLUMN": 2,
+    "SQLITE_LIMIT_EXPR_DEPTH": 3, "SQLITE_LIMIT_COMPOUND_SELECT": 4, "SQLITE_LIMIT_VDBE_OP": 5,
+    "SQLITE_LIMIT_FUNCTION_ARG": 6, "SQLITE_LIMIT_ATTACHED": 7, "SQLITE_LIMIT_LIKE_PATTERN_LENGTH": 8,
+    "SQLITE_LIMIT_VARIABLE_NUMBER": 9, "SQLITE_LIMIT_TRIGGER_DEPTH": 10, "SQLITE_LIMIT_WORKER_THREADS": 11,
+}
+globals().update(_LIMITS)
+__all__ += list(_LIMITS)
 
 # The SQLITE_* result codes, as module constants (module.c, add_error_constants).
 globals().update(_ERROR_CODES)
@@ -213,13 +223,18 @@ def _type_name(obj):
 class _Statement:
     """A prepared statement of a connection, cached by its SQL text."""
 
-    __slots__ = ("native", "is_dml", "readonly", "busy", "orphaned")
+    __slots__ = ("native", "is_dml", "readonly", "busy", "orphaned", "names", "named")
 
     def __init__(self, native, is_dml):
         self.native = native  # None for a text with no statement
         self.is_dml = is_dml
         with _translate:
             self.readonly = native is None or native.readonly()
+            count = 0 if native is None else native.parameter_count()
+            # Each parameter's name (":a", "?3") or None, as
+            # sqlite3_bind_parameter_name gives them; fixed at prepare.
+            self.names = tuple(native.parameter_name(i) for i in range(1, count + 1))
+        self.named = any(name is not None and name[0] != "?" for name in self.names)
         self.busy = False  # stepping or stepped to a row, and not reset since
         self.orphaned = False  # busy, but its cursor is gone: reset at next use
 
@@ -242,32 +257,59 @@ class _Statement:
             except _sqlio.Error:
                 pass
 
-    def parameter_count(self):
-        if self.native is None:
-            return 0
-        with _translate:
-            return self.native.parameter_count()
-
-    def bind(self, parameters):
-        """Binds a sequence (or a dict) of parameters (cursor.c, bind_parameters)."""
-        needed = self.parameter_count()
+    def resolve(self, parameters):
+        """The parameters' values, in order, looked up from a sequence or a
+        dict (cursor.c, bind_parameters, as CPython 3.14: a sequence for named
+        placeholders is an error). This runs user code (len, __getitem__,
+        __missing__), so the caller holds no lock. Returns (values, error):
+        CPython binds each value before it looks up the next, so an error met
+        while looking up is raised after the values before it are bound."""
+        needed = len(self.names)
         if type(parameters) in (tuple, list) or (
-                not isinstance(parameters, dict) and _is_sequence(parameters)):
+                not isinstance(parameters, dict) and _sqlio.is_sequence(parameters)):
             supplied = len(parameters)
             if supplied != needed:
                 raise ProgrammingError(
                     "Incorrect number of bindings supplied. The current statement uses "
                     f"{needed}, and there are {supplied} supplied.")
+            values = []
             for i in range(supplied):
-                self._bind_one(i + 1, parameters[i])
-        elif isinstance(parameters, dict):
-            if needed > 0:
-                # Every parameter is nameless (named ones come with M5-5).
-                raise ProgrammingError(
-                    "Binding 1 has no name, but you supplied a dictionary "
-                    "(which has only names).")
-        else:
-            raise ProgrammingError("parameters are of unsupported type")
+                if self.named:
+                    name = self.names[i]
+                    if name is not None and name[0] != "?":
+                        return values, ProgrammingError(
+                            f"Binding {i + 1} ('{name}') is a named parameter, but you supplied a "
+                            "sequence which requires nameless (qmark) placeholders.")
+                try:
+                    values.append(parameters[i])
+                except Exception as e:  # noqa: BLE001 - raised after the binds before it
+                    return values, e
+            return values, None
+        if isinstance(parameters, dict):
+            values = []
+            for i, name in enumerate(self.names, start=1):
+                if name is None:
+                    return values, ProgrammingError(
+                        f"Binding {i} has no name, but you supplied a dictionary "
+                        "(which has only names).")
+                key = name[1:]  # without its prefix
+                try:
+                    values.append(parameters[key])
+                except KeyError:
+                    return values, ProgrammingError(
+                        f"You did not supply a value for binding parameter :{key}.")
+                except Exception as e:  # noqa: BLE001
+                    return values, e
+            return values, None
+        raise ProgrammingError("parameters are of unsupported type")
+
+    def bind(self, values, error):
+        """Binds what resolve() gave (under the connection's lock), then
+        raises the error it met, if any."""
+        for i, value in enumerate(values, start=1):
+            self._bind_one(i, value)
+        if error is not None:
+            raise error
 
     def _bind_one(self, index, value):
         try:
@@ -277,11 +319,6 @@ class _Statement:
             raise ProgrammingError(
                 f"Error binding parameter {index}: type '{_type_name(value)}' "
                 "is not supported") from None
-
-
-def _is_sequence(obj):
-    """PySequence_Check: a type with __getitem__ that is not a dict."""
-    return hasattr(type(obj), "__getitem__") and not isinstance(obj, dict)
 
 
 class _NoLock:
@@ -513,8 +550,9 @@ class Cursor:
                     conn._exec("BEGIN " + conn._isolation_level)
             pending = False  # whether the last run stopped at a row
             for parameters in parameters_iter:
+                values, error = stmt.resolve(parameters)  # user code: no lock
                 with lock:
-                    stmt.bind(parameters)
+                    stmt.bind(values, error)
                     if stmt.native is None:
                         break  # stepping no statement reports no error (sqlite3_step(NULL))
                     with _translate:
@@ -551,6 +589,7 @@ class Cursor:
         # cursor.c, pysqlite_cursor_executescript_impl.
         if not isinstance(sql_script, str):
             raise TypeError(f"executescript() argument must be str, not {_type_name(sql_script)}")
+        sql_script.encode("utf-8")  # as the str converter: an unencodable text fails first
         if "\0" in sql_script:
             raise ValueError("embedded null character")
         self._check_unlocked()
@@ -671,6 +710,25 @@ class Cursor:
 
 
 Cursor.__module__ = "sqlio"
+
+
+def _c_int(value):
+    """Argument Clinic's int converter: an int that fits a C int."""
+    value = operator.index(value)
+    if not -0x80000000 <= value <= 0x7FFFFFFF:
+        raise OverflowError("Python int too large to convert to C int")
+    return value
+
+
+def complete_statement(statement):
+    """Whether the text ends with a complete SQL statement (a semicolon
+    outside strings and comments), as sqlite3.complete_statement."""
+    if not isinstance(statement, str):
+        raise TypeError(f"complete_statement() argument 'statement' must be str, not {_type_name(statement)}")
+    statement.encode("utf-8")  # as the str converter: an unencodable text fails first
+    if "\0" in statement:
+        raise ValueError("embedded null character")
+    return _sqlio.complete(statement)
 
 
 def _uint32(value):
@@ -818,15 +876,18 @@ class Connection:
         with _translate:
             return self._native.last_insert_rowid()
 
-    def _check_length(self, sql):
+    def _check_length(self, sql, size=None):
+        """DataError past SQLITE_LIMIT_SQL_LENGTH; `size`: the text's UTF-8 bytes."""
         with _translate:
             limit = self._native.limit(_sqlio.LIMIT_SQL_LENGTH, -1)
-        if len(sql) > limit // 4 and len(sql.encode("utf-8", "surrogatepass")) > limit:
+        if len(sql) > limit // 4 and (size if size is not None else len(sql.encode("utf-8"))) > limit:
             raise DataError("query string is too large")
 
     def _statement(self, sql):
-        """A new statement (statement.c, pysqlite_statement_create)."""
-        self._check_length(sql)
+        """A new statement (statement.c, pysqlite_statement_create, in its
+        order: the text encoded, its length, a NUL, then prepare)."""
+        size = len(sql.encode("utf-8"))  # UnicodeEncodeError first, as PyUnicode_AsUTF8AndSize
+        self._check_length(sql, size)
         if "\0" in sql:
             raise ProgrammingError("the query contains a null character")
         with _translate:
@@ -968,6 +1029,23 @@ class Connection:
                 native.close()
             except _sqlio.Error:
                 pass  # in use by another thread: closes with its last reference
+
+    def setlimit(self, category, limit, /):
+        """Sets a run-time limit; returns its previous value (connection.c,
+        setlimit_impl). A negative limit only reads it."""
+        category, limit = _c_int(category), _c_int(limit)
+        self._check_thread()
+        with self._lock:
+            self._check_open()
+            with _translate:
+                old = self._native.limit(category, limit)
+        if old < 0:
+            raise ProgrammingError("'category' is out of bounds")
+        return old
+
+    def getlimit(self, category, /):
+        """A run-time limit's value (connection.c, getlimit_impl)."""
+        return self.setlimit(category, -1)
 
     def interrupt(self):
         # No lock: it must reach a statement running in another thread.
