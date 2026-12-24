@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-**Status:** M4 (SQL MVP), checked against the pinned SQLite 3.55.0 by the differential tests (ADR-0009; [`../sql/spec.md`](../sql/spec.md) is the full subset). Python and Django come in M5–M6.
+**Status:** M4 (SQL MVP) and M5 (the Python driver), checked against the pinned SQLite 3.55.0 and CPython's `sqlite3` by the differential tests (ADR-0009; [`../sql/spec.md`](../sql/spec.md) is the full subset, [`../python.md`](../python.md) the Python guide). Django comes in M6.
 **Levels:** ✅ implemented and tested · 🟡 partial (limits listed) · ❌ unsupported (fails with a clear error, `UNSUPPORTED`) · ⏳ planned for the milestone shown.
 **Reference versions:** SQLite 3.55.0 for the differential tests (pinned, ADR-0009), Python 3.11–3.14, Django 5.2 LTS.
 
@@ -61,12 +61,26 @@ Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its
 
 | Feature | Status | Milestone |
 |---|---|---|
-| `apilevel = "2.0"`, `threadsafety = 1`, `paramstyle = "qmark"` | ⏳ | M5 |
-| `connect`, `Connection`, `Cursor`, `execute`, `executemany`, `fetch*`, `description`, `rowcount`, `lastrowid` | ⏳ | M5 |
-| DB-API exception hierarchy, conflict/timeout codes | ⏳ | M5 |
-| Context manager, `isolation_level`, `in_transaction` | ⏳ | M5 |
-| `autocommit` attribute (Python 3.12 semantics) | ⏳ | M5 |
-| `row_factory`, adapters/converters | ⏳ | M6 |
+| `apilevel = "2.0"`, `threadsafety = 1`, `paramstyle = "qmark"` | ✅ | M5-3 |
+| `connect` (`timeout`, `isolation_level`, `autocommit`, `uri`, `check_same_thread`, `factory`, `cached_statements`), `Connection`, `Cursor`, `execute`, `executemany`, `executescript`, `fetch*`, iteration, `description`, `rowcount`, `lastrowid`, `arraysize`, `interrupt`, `total_changes` | ✅ | M5-3 |
+| `Row`, `row_factory`, `text_factory` | ✅ | M5-3 |
+| Context manager, `isolation_level` (legacy implicit transactions), `in_transaction`, `autocommit` (3.12 semantics, on 3.11 too) | ✅ | M5-3 |
+| Exception hierarchy with `sqlite_errorcode`/`sqlite_errorname`, the `SQLITE_*` result codes; a conflict is `OperationalError` with `SQLITE_BUSY_SNAPSHOT` | ✅ | M5-4 |
+| Named parameters, `complete_statement`, `setlimit`/`getlimit` and the `SQLITE_LIMIT_*` constants | ✅ | M5-5 |
+| Threads with their own connections writing at once; the GIL released during engine work; an unknown commit outcome never a success | ✅ | M5-7 |
+| `python -m sqlio` shell | ✅ | M5-9 |
+| Wheels (`cp311-abi3`: Windows x64, manylinux x86_64/aarch64, macOS arm64/x86_64), built and tested in CI | ✅ | M5-8 |
+| Publishing on GitHub Releases and PyPI for a tag | 🟡 | M5-8, M5-8b |
+| A connection shared by threads (`check_same_thread=False`), calls waiting their turn | ✅ | M5-3, M5-10 |
+| `sqlite_version`, `sqlite_version_info` | ❌ | — |
+| `datetime` values, `detect_types`, adapters and converters | ❌ | — |
+| `create_function`, `create_aggregate`, `create_window_function`, `set_progress_handler`, `set_trace_callback` | ❌ | M6 |
+| `create_collation`, `set_authorizer` | ❌ | — |
+| `backup`, `serialize`/`deserialize`, `blobopen` | ❌ | M9 |
+| `iterdump` | ❌ | — |
+| `load_extension`, `getconfig`/`setconfig` | ❌ | — |
+
+Notes: the publishing path runs at the first tag, so it is partial until then; `threadsafety` is 1 where `sqlite3` reports 3 with the usual builds; there is `sqlio_version` instead of `sqlite_version`; `datetime.date`/`datetime.datetime` are refused (`sqlite3`'s default adapters for them are deprecated since 3.12); `create_collation` and `set_authorizer` (and its action constants) have no milestone yet. The full list, with the conflict retry loop, is in the [Python guide](../python.md#differences-from-sqlite3).
 
 ## Django
 
@@ -82,7 +96,8 @@ Behaviour kept deliberately the same as SQLite: an open cursor keeps reading its
 
 | Platform | Build | Tests | Wheels |
 |---|---|---|---|
-| Windows x64, MSVC | ✅ CI | ✅ CI (Debug, Release, conformance) | ⏳ M5 |
-| Linux x64, GCC and Clang | ✅ CI | ✅ CI (ASan+UBSan, TSan, conformance, fuzzing, CMake 3.20) | ⏳ M5 |
-| macOS ARM64, AppleClang | ✅ manual workflow | 🟡 run by hand (hosted runners often unavailable; ADR-0005 amendment) | ⏳ M5 |
-| Linux ARM64, Windows ARM64 | ⏳ when CI runners are available | | |
+| Windows x64, MSVC | ✅ CI | ✅ CI (Debug, Release, conformance) | ✅ CI (M5-8) |
+| Linux x64, GCC and Clang | ✅ CI | ✅ CI (ASan+UBSan, TSan, conformance, fuzzing, CMake 3.20) | ✅ CI, manylinux (M5-8) |
+| macOS ARM64 and x64, AppleClang | ✅ manual workflow | 🟡 run by hand (hosted runners often unavailable; ADR-0005 amendment) | ✅ for a tag, by hand or with `[macos]` (M5-8) |
+| Linux ARM64 | 🟡 the Python package only | 🟡 the Python tests, in the wheel job | ✅ CI, manylinux (M5-8) |
+| Windows ARM64 | ⏳ when CI runners are available | | |

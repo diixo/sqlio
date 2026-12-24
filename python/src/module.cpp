@@ -141,7 +141,8 @@ struct ConnectionObject {
 // Finalizes the queued statements and lets their values go; the caller holds
 // the GIL and the connection's lock, or the connection's last reference.
 // Releasing a value may run Python code that queues more: they are taken too.
-void drain(ConnectionObject* c) {
+// keep_gil: finalize without releasing the GIL (see statement_dealloc).
+void drain(ConnectionObject* c, bool keep_gil = false) {
   if (c->pending == nullptr || c->pending->empty()) return;
   PyObject* type = nullptr;
   PyObject* value = nullptr;
@@ -151,9 +152,13 @@ void drain(ConnectionObject* c) {
     const Pending p = c->pending->back();
     c->pending->pop_back();
     if (p.stmt != nullptr) {
-      Py_BEGIN_ALLOW_THREADS
-      sqlio_finalize(p.stmt);
-      Py_END_ALLOW_THREADS
+      if (keep_gil) {
+        sqlio_finalize(p.stmt);
+      } else {
+        Py_BEGIN_ALLOW_THREADS
+        sqlio_finalize(p.stmt);
+        Py_END_ALLOW_THREADS
+      }
     }
     if (p.held != nullptr) {
       for (Held& h : *p.held) release(h);
@@ -168,7 +173,9 @@ void drain(ConnectionObject* c) {
 // queued meanwhile.
 class Enter {
  public:
-  explicit Enter(ConnectionObject* c) : c_(c) {
+  // keep_gil: what it finalizes on leaving is finalized without releasing
+  // the GIL (see statement_dealloc).
+  explicit Enter(ConnectionObject* c, bool keep_gil = false) : c_(c), keep_gil_(keep_gil) {
     const unsigned long me = PyThread_get_thread_ident();
     if (c->owner->load() == me) {
       state_ = State::kRecursive;  // try_lock by the holder would be undefined
@@ -181,7 +188,7 @@ class Enter {
   }
   ~Enter() {
     if (state_ != State::kHeld) return;
-    drain(c_);
+    drain(c_, keep_gil_);
     c_->owner->store(0);
     c_->lock->unlock();
   }
@@ -194,6 +201,7 @@ class Enter {
  private:
   enum class State { kHeld, kBusy, kRecursive };
   ConnectionObject* c_;
+  bool keep_gil_;
   State state_ = State::kBusy;
 };
 
@@ -499,14 +507,19 @@ void release_all(StatementObject* s) {
 }
 
 // Finalizes the engine statement, then lets its pinned values go; the caller
-// holds the connection's lock or the last reference.
-void finalize(StatementObject* s) {
+// holds the connection's lock or the last reference. keep_gil: without
+// releasing the GIL (see statement_dealloc).
+void finalize(StatementObject* s, bool keep_gil = false) {
   if (s->stmt != nullptr) {
     sqlio_stmt* stmt = s->stmt;
     s->stmt = nullptr;
-    Py_BEGIN_ALLOW_THREADS
-    sqlio_finalize(stmt);
-    Py_END_ALLOW_THREADS
+    if (keep_gil) {
+      sqlio_finalize(stmt);
+    } else {
+      Py_BEGIN_ALLOW_THREADS
+      sqlio_finalize(stmt);
+      Py_END_ALLOW_THREADS
+    }
   }
   release_all(s);
 }
@@ -517,10 +530,19 @@ void statement_dealloc(PyObject* self) {
   // No other reference to this statement exists, but its connection may be
   // in use (another thread inside another of its statements, or this thread
   // further up its stack): then it is queued, never waited for.
+  //
+  // A dealloc runs wherever the last reference goes, outside the DB-API
+  // layer's lock: another thread holding that lock may be about to call into
+  // the connection. So the finalize keeps the GIL while it holds the
+  // connection's lock; were the GIL released, that thread would find the
+  // lock taken and fail with "the connection is in use by another thread"
+  // where it should only have waited for its own lock. (Keeping the GIL
+  // cannot deadlock: no engine call waits for the GIL while it holds an
+  // engine lock, as the GIL is taken back only after a call returns.)
   if (c != nullptr) {
-    Enter enter(c);
+    Enter enter(c, /*keep_gil=*/true);
     if (enter) {
-      finalize(s);
+      finalize(s, /*keep_gil=*/true);
     } else {
       try {
         c->pending->push_back(Pending{s->stmt, s->held});

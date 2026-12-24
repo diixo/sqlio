@@ -5,13 +5,32 @@
 
 # sqlio
 
-An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. Python (DB-API) and Django integration are planned.
+An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. It has a C ABI, a C++ façade and a Python DB-API driver modelled on `sqlite3`; Django integration is planned.
 
 Databases are stored in SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written, and sqlio's files open in SQLite ([ADR-0007](docs/adr/0007-sqlite-format-3-compatibility.md)); content outside the supported subset opens read-only.
 
 sqlio is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
 
-**Status: milestones M0–M4.5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23); the current milestone is M5, the Python driver.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlio_*`) and a C++ façade, with concurrent writers, checked by differential tests against the pinned SQLite; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). There is no Python driver yet (M5). Do not use this for data you cannot lose.
+**Status: milestones M0–M4.5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23); the current milestone is M5, the Python driver, before its gate.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlio_*`), a C++ façade and the Python package `sqlio`, with concurrent writers, checked by differential tests against the pinned SQLite and CPython's `sqlite3`; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). It is alpha: do not use it for data you cannot lose.
+
+## Python
+
+```
+pip install sqlio        # once the first tagged release is published; until then: pip install . from a checkout
+```
+
+```python
+import sqlio as sqlite3
+
+con = sqlite3.connect("example.db")
+con.execute("CREATE TABLE IF NOT EXISTS t(a INTEGER PRIMARY KEY, b TEXT)")
+with con:
+    con.execute("INSERT INTO t(b) VALUES (?)", ("hello",))
+print(con.execute("SELECT a, b FROM t").fetchall())
+con.close()
+```
+
+One `cp311-abi3` wheel per platform serves CPython 3.11 to 3.14 on Windows x64, Linux x86_64 and aarch64 and macOS arm64 and x86_64, published by each tagged version on GitHub Releases and PyPI (none yet); `python -m sqlio` is a small SQL shell like `python -m sqlite3`. What differs from `sqlite3`: connections write at once, so a commit can fail with a conflict (`OperationalError`, `SQLITE_BUSY_SNAPSHOT`) that the application retries, as SQLite applications retry `SQLITE_BUSY`; statements in autocommit are retried by the engine; `threadsafety = 1` (connections are not meant to be shared, though `check_same_thread=False` works); user functions, adapters and converters, backup and extensions are not there yet. The [Python guide](docs/python.md) has the transaction modes, a retry loop and the full list of differences.
 
 ## Performance
 
@@ -31,6 +50,7 @@ Concurrent writers on disjoint rows scale where SQLite's single writer does not:
 | [Requirements](docs/requirements.md) | Requirement IDs, ambiguities and proposed resolutions |
 | [Architecture](docs/architecture.md) | Modules, transaction lifecycle, invariants |
 | [ADRs](docs/adr/) | Concurrency control, storage, SQL front end, Python bindings, toolchain and CI, packaging, SQLite format 3, SQLite API equivalents and exclusive transactions, the conformance toolset, the C ABI |
+| [Python](docs/python.md) | The `sqlio` package: install, transactions, conflicts and retries, threads, the shell, the differences from `sqlite3` |
 | [SQL subset](docs/sql/spec.md) | The M4 SQL subset, value semantics and the differences from SQLite |
 | [Compatibility matrix](docs/compatibility/matrix.md) | What is implemented, partial, unsupported or planned |
 | [Testing strategy](docs/testing/strategy.md) | Test families and rules |

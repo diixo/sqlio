@@ -258,6 +258,37 @@ def test_another_thread_waits_for_a_shared_connection(shared):
     assert [e.sqlite_errorcode for e in errors] in ([], [9])
 
 
+@pytest.mark.parametrize("cached_statements", [128, 0])
+def test_threads_sharing_a_connection_wait_for_each_other(cached_statements):
+    # Statements dropped in one thread (a cursor's, or one the cache cannot
+    # keep) are finalized there, outside the layer's lock; the finalize used
+    # to release the GIL while it held the connection, so another thread,
+    # holding the layer's lock, entered and failed with "the connection is in
+    # use by another thread" (found in M5-10). Every call now waits its turn.
+    con = sqlio.connect(":memory:", check_same_thread=False, cached_statements=cached_statements)
+    try:
+        con.execute("CREATE TABLE v(x)")
+        errors = []
+
+        def use(k):
+            try:
+                for i in range(300):
+                    con.execute("INSERT INTO v VALUES (?)", (k * 1000 + i,))
+                    con.execute("SELECT x FROM v WHERE x = ?", (i,)).fetchall()
+            except Exception as e:  # noqa: BLE001 - reported below
+                errors.append(repr(e))
+
+        threads = [threading.Thread(target=use, args=(k,)) for k in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(120)
+        assert errors == []
+        assert len(con.execute("SELECT x FROM v").fetchall()) == 4 * 300
+    finally:
+        con.close()
+
+
 def test_a_wrong_thread_fails_at_once_while_the_owner_works(shared):
     # The owner (this thread) runs a long statement on a connection with
     # check_same_thread=True; another thread's calls fail at once with the
