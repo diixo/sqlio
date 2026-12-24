@@ -38,7 +38,7 @@ A user-defined function registered as deterministic or innocuous (`SQLITE_DETERM
 
 ### Error codes
 
-The C ABI reports each `StatusCode` together with the SQLite result code an application expects. Python exceptions carry `sqlite_errorcode` and `sqlite_errorname`, as CPython 3.11+ does. The Python column follows CPython's mapping of SQLite codes to exceptions (`Modules/_sqlite/util.c`); it is checked against CPython before M5.
+The C ABI reports each `StatusCode` together with the SQLite result code an application expects. Python exceptions carry `sqlite_errorcode` and `sqlite_errorname`, as CPython 3.11+ does. The Python column follows CPython's mapping of SQLite codes to exceptions (`Modules/_sqlite/util.c`); it was checked against CPython 3.14's sources in M5-4 (2026-12-24), and `sqlite_errorname` is the name CPython's `module.c` gives the extended code (`"unknown"` for one it does not name).
 
 | sqlio | SQLite code | Python exception |
 |---|---|---|
@@ -46,7 +46,7 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `BUSY_TIMEOUT` | `SQLITE_BUSY` | `OperationalError` |
 | `SNAPSHOT_TOO_OLD` | `SQLITE_ABORT` | `OperationalError` |
 | `CONSTRAINT` | `SQLITE_CONSTRAINT_UNIQUE`, `_PRIMARYKEY`, `_ROWID` (a duplicate rowid in a table without an INTEGER PRIMARY KEY), `_NOTNULL`, ... | `IntegrityError` |
-| `MISMATCH` (added in M4-1: `datatype mismatch`) | `SQLITE_MISMATCH` | `IntegrityError` (CPython maps `SQLITE_MISMATCH` with the constraint codes; to verify before M5) |
+| `MISMATCH` (added in M4-1: `datatype mismatch`) | `SQLITE_MISMATCH` | `IntegrityError` (CPython maps `SQLITE_MISMATCH` with the constraint codes; verified in M5-4) |
 | `ERROR` (added in M4-1: a syntax error, an unknown table, column or function, a wrong argument count, a function error such as `abs` overflow, and the limits SQLite reports this way) | `SQLITE_ERROR` | `OperationalError` |
 | `FULL` (added in M4-1: no rowid left) | `SQLITE_FULL` | `OperationalError` |
 | `INTERRUPTED` | `SQLITE_INTERRUPT` | `OperationalError` |
@@ -55,7 +55,7 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
 | `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` | `DatabaseError` |
 | `UNSUPPORTED` on a file that is read-only for sqlio | `SQLITE_READONLY` | `OperationalError` |
-| `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` or `NotSupportedError` |
+| `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` (M5-4: SQLite reports a statement it cannot run as `SQLITE_ERROR`, which CPython raises as `OperationalError`; `NotSupportedError` is for what the Python layer itself refuses, such as `detect_types`) |
 | `LIMIT_EXCEEDED` | `SQLITE_TOOBIG` for an SQL text or a value that is too long; `SQLITE_RANGE` for a bind index out of range; `SQLITE_ERROR` for the limits SQLite reports so (too many columns, a `?NNN` out of range, an expression too deep; M4-1) | `DataError` for `SQLITE_TOOBIG`, `InterfaceError` for `SQLITE_RANGE` (as CPython), `OperationalError` for `SQLITE_ERROR` |
 | `MISUSE` | `SQLITE_MISUSE` | `InterfaceError` (as CPython maps `SQLITE_MISUSE`; misuse the Python layer detects itself, such as a closed cursor, stays `ProgrammingError`) |
 | `NO_MEMORY` | `SQLITE_NOMEM` | `MemoryError` |

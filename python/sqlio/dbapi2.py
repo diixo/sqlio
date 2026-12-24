@@ -8,7 +8,7 @@ order and the same messages for the errors this layer raises itself. Errors
 from the engine carry its message and extended result code.
 
 Not yet here: named parameters (M5-5), adapters and converters
-(``detect_types``), user functions, ``sqlite_errorname`` (M5-4).
+(``detect_types``), user functions.
 """
 
 import collections.abc
@@ -23,6 +23,7 @@ import warnings
 from collections import OrderedDict
 
 from . import _sqlio
+from ._codes import _ERROR_CODES
 
 __all__ = [
     "apilevel", "threadsafety", "paramstyle", "LEGACY_TRANSACTION_CONTROL",
@@ -63,6 +64,14 @@ def TimestampFromTicks(ticks):
 
 
 Binary = memoryview
+
+# The SQLITE_* result codes, as module constants (module.c, add_error_constants).
+globals().update(_ERROR_CODES)
+__all__ += list(_ERROR_CODES)
+_ERROR_NAMES = {}
+for _name, _value in _ERROR_CODES.items():
+    _ERROR_NAMES.setdefault(_value, _name)  # the first name of a value, as pysqlite_error_name
+del _name, _value
 
 
 # --- Exceptions (PEP 249) --------------------------------------------------------
@@ -129,12 +138,14 @@ _CLASS_OF_CODE = {
 
 
 def _db_error(e):
-    """The DB-API exception for an engine error (_sqlio.Error)."""
+    """The DB-API exception for an engine error (_sqlio.Error), with its
+    extended result code and that code's name (util.c, raise_exception)."""
     code = e.sqlite_errorcode
     if code & 0xFF == 7:
         return MemoryError()
     exc = _CLASS_OF_CODE.get(code & 0xFF, DatabaseError)(str(e))
     exc.sqlite_errorcode = code
+    exc.sqlite_errorname = _ERROR_NAMES.get(code, "unknown")
     return exc
 
 
