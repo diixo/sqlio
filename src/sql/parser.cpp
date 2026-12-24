@@ -1729,6 +1729,12 @@ class Parser {
         fail(StatusCode::kError, "all VALUES must have the same number of terms", row_offset);
         return false;
       }
+      // SQLite treats multiple VALUES rows as a SELECT result. A single
+      // row may still fill a table wider than the current column limit.
+      if (!rows->empty() && static_cast<std::int64_t>(row.size()) > limits_.max_columns) {
+        fail(StatusCode::kError, "too many columns in result set", row_offset);
+        return false;
+      }
       rows->push_back(std::move(row));
     } while (accept(Tk::kComma));
     return !failed_;

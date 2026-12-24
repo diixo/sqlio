@@ -101,6 +101,18 @@ TEST(CxxFacadeTest, PrepareBindStepAndRead) {
   EXPECT_EQ(values.column_text(1), std::string_view("a\0b", 3));
 }
 
+// FR-API-02: an empty blob, SQL NULL and a missing buffer are distinct.
+TEST(CxxFacadeTest, NonemptyBlobNeedsABuffer) {
+  Connection db(":memory:");
+  Statement s = db.prepare("SELECT ?1, ?2");
+  s.bind_blob(1, nullptr, 0).bind(2, nullptr);
+  EXPECT_EQ(error_of([&] { s.bind_blob(1, nullptr, 1); }).code(), SQLIO_MISUSE);
+  ASSERT_TRUE(s.step());
+  EXPECT_EQ(s.column_type(0), SQLIO_BLOB);
+  EXPECT_TRUE(s.column_blob(0).empty());
+  EXPECT_TRUE(s.column_is_null(1));
+}
+
 // Whether `bind(1, value)` compiles for a T.
 template <typename T, typename = void>
 struct Bindable : std::false_type {};
@@ -269,6 +281,45 @@ TEST(CxxFacadeTest, TransactionsCommitOrRollBack) {
   EXPECT_TRUE(db.autocommit());
   Statement nine = db.prepare("SELECT a FROM t WHERE a = 9");
   EXPECT_FALSE(nine.step()) << "rolled back";
+}
+
+// FR-API-02: leaving the scope must undo the write and release the writer
+// token, even when preparing new SQL would fail during stack unwinding.
+TEST(CxxFacadeTest, RollbackSurvivesAShorterSqlLimit) {
+  TempDir dir;
+  const std::string path = dir.file("a.db");
+  Connection db(path);
+  Connection next(path);
+  next.busy_timeout(std::chrono::milliseconds(0));
+  db.exec("CREATE TABLE t(a)");
+  const int limit = db.limit(SQLIO_LIMIT_SQL_LENGTH);
+  struct LeaveScope {};
+  try {
+    Transaction txn(db, TransactionMode::kImmediate);
+    db.exec("INSERT INTO t VALUES (1)");
+    db.limit(SQLIO_LIMIT_SQL_LENGTH, 6);
+    Transaction moved(std::move(txn));
+    throw LeaveScope{};
+  } catch (const LeaveScope&) {
+  }
+  db.limit(SQLIO_LIMIT_SQL_LENGTH, limit);
+  EXPECT_TRUE(db.autocommit());
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_NONE);
+  EXPECT_EQ(next.try_exec("BEGIN IMMEDIATE; ROLLBACK"), SQLIO_OK);
+  EXPECT_FALSE(db.prepare("SELECT a FROM t").step());
+
+  Transaction explicit_rollback(db);
+  db.limit(SQLIO_LIMIT_SQL_LENGTH, 0);
+  explicit_rollback.rollback();
+  EXPECT_TRUE(db.autocommit());
+  db.close();  // no statement held after rollback
+}
+
+TEST(CxxFacadeTest, TransactionNeedsAWayToRollBackBeforeBegin) {
+  Connection db(":memory:");
+  db.limit(SQLIO_LIMIT_SQL_LENGTH, 6);  // BEGIN fits, ROLLBACK does not
+  EXPECT_EQ(error_of([&] { Transaction t(db); }).code(), SQLIO_TOOBIG);
+  EXPECT_TRUE(db.autocommit());
 }
 
 // A plain transaction whose COMMIT conflicts throws BUSY_SNAPSHOT and is

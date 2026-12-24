@@ -227,6 +227,8 @@ The C ABI (M4-10) returns these codes, the primary code unless extended codes ar
 
 Each is set per connection within the ceilings of `core/limits.h` (the `limit` function of ADR-0008).
 
+`SQLITE_LIMIT_COLUMN` covers the columns of a new table, result columns, ORDER BY terms, UPDATE assignments and the width of a multi-row VALUES list. A single VALUES row can still fill an existing table wider than the limit. As in SQLite 3.55.0, preparing CREATE TABLE also needs room for the five assignments to `sqlite_schema` and preparing DROP TABLE needs one for the root page. An existing table skipped by IF NOT EXISTS and a missing table skipped by IF EXISTS require no schema update.
+
 ## 8. Verification
 
 - M4-2: every rule of §3 and §4 has rows in a table of cases run on both engines, and a fuzz target compares random expressions.
@@ -260,7 +262,8 @@ Each is set per connection within the ceilings of `core/limits.h` (the `limit` f
   - A connection read-only by its flags, or on a file that cannot be written, refuses writes, DDL and BEGIN IMMEDIATE when they run (`SQLITE_READONLY`), as SQLite does.
   - A file that cannot be opened (missing without CREATE, a directory, no access) is `SQLITE_CANTOPEN`; a read-write open of a file that may only be read fails so too, where SQLite falls back to a read-only connection.
   - The default limits are sqlio's (§7); `sqlio_limit` clamps to SQLite's hard limits. COMPOUND_SELECT, VDBE_OP, ATTACHED, LIKE_PATTERN_LENGTH, TRIGGER_DEPTH, WORKER_THREADS, PARSER_DEPTH, SCHEMA, TRIGGER_STEPS and CTES are kept and reported but bound nothing yet.
-  - `txn_state` and `db_readonly` know only `main` (and NULL); other names, `temp` included, give -1.
+  - `txn_state` and `db_readonly` know only `main` (and NULL). Other names, `temp` included, give -1. In autocommit, `txn_state` reports READ while a SELECT with FROM is returning rows, including after a successful COMMIT or a ROLLBACK that kept the cursor open. A SELECT without FROM does not start a database read.
+  - A nonpositive `busy_timeout` disables waiting, including when the setting precedes completion of a deferred open.
   - A call that enters a connection while another thread is inside a call on it returns `SQLITE_MISUSE` and changes nothing (functions that return a value give 0, NULL or -1; `errcode` and `errmsg` always answer); SQLite serializes such calls with its mutex (ADR-0010).
   - Result rows and column names stay valid until the statement's own next step, reset or finalize; a ROLLBACK by another statement leaves the row readable, and the next step reads on, or fails with `SQLITE_ABORT_ROLLBACK` if the transaction changed the schema (§4).
   - Error messages are fixed texts without names, values or paths (NFR-SEC-03).

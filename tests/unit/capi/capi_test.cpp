@@ -9,6 +9,7 @@
 //   with MISUSE, interrupt from another thread.
 
 #include "sqlio/sqlio.h"
+#include "sqlio/sqlio.hpp"
 
 #include "capi/testing.h"
 #include "core/test_points.h"
@@ -23,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cmath>
 #include <cstdint>
@@ -365,6 +367,57 @@ TEST(CApiTest, ScenarioMatchesSqlite) {
   for (std::size_t i = 0; i < theirs.size(); ++i) EXPECT_EQ(ours[i], theirs[i]) << "call " << i;
 }
 
+// FR-API-01, NFR-SEC-02: compare both the preparation and execution of
+// DDL and VALUES. Check the effects of a refused statement as well.
+template <typename Api>
+std::vector<std::string> column_limit_scenario() {
+  typename Api::Db* db = nullptr;
+  Log log;
+  log("open", Api::open(":memory:", &db, kRwc));
+  const auto run = [&](const char* sql) {
+    typename Api::Stmt* s = nullptr;
+    const int rc = Api::prepare(db, sql, -1, &s, nullptr);
+    log(sql, rc);
+    if (rc != SQLIO_OK) return;
+    int step;
+    while ((step = Api::step(s)) == SQLIO_ROW) log("value", Api::column_int64(s, 0));
+    log("step", step);
+    Api::finalize(s);
+  };
+  run("CREATE TABLE t(a,b)");
+  Api::limit(db, SQLIO_LIMIT_COLUMN, 1);
+  run("CREATE TABLE q(a,b)");
+  run("CREATE TABLE IF NOT EXISTS t(x,y)");
+  run("INSERT INTO t VALUES(1,2)");
+  run("INSERT INTO t VALUES(3,4),(5,6)");
+  run("INSERT INTO t(a) VALUES(7),(8)");
+  run("SELECT a FROM t ORDER BY a");
+  Api::limit(db, SQLIO_LIMIT_COLUMN, 4);
+  run("CREATE TABLE short_table(x)");  // SQLite updates five sqlite_schema columns
+  Api::limit(db, SQLIO_LIMIT_COLUMN, 5);
+  run("CREATE TABLE five(a,b,c,d,e)");
+  run("CREATE TABLE six(a,b,c,d,e,f)");
+  run("CREATE TABLE q(a,b)");  // the first CREATE must have left no table
+  typename Api::Stmt* pending = nullptr;
+  log("prepare DROP", Api::prepare(db, "DROP TABLE five", -1, &pending, nullptr));
+  Api::limit(db, SQLIO_LIMIT_COLUMN, 0);
+  if (pending != nullptr) {
+    log("step prepared DROP", Api::step(pending));
+    Api::finalize(pending);
+  }
+  run("DROP TABLE IF EXISTS missing");
+  run("DROP TABLE q");
+  Api::limit(db, SQLIO_LIMIT_COLUMN, 2);
+  run("DROP TABLE q");
+  run("INSERT INTO t VALUES(9,10),(11,12)");
+  log("close", Api::close(db));
+  return log.lines();
+}
+
+TEST(CApiTest, ColumnLimitMatchesSqlite) {
+  EXPECT_EQ(column_limit_scenario<Ours>(), column_limit_scenario<Theirs>());
+}
+
 // SQLITE_LIMIT_LENGTH during execution (NFR-SEC-02, spec §3.1): every TEXT
 // or BLOB a statement makes or reads, and every row it writes, as SQLite's
 // VDBE checks them (OP_String8, OP_Concat, function results, OP_Column,
@@ -524,6 +577,39 @@ class Connection {
   sqlio_db* db_ = nullptr;
   int rc_ = SQLIO_ERROR;
 };
+
+// FR-API-01: a table cursor holds a read transaction until done, reset
+// or finalized. A constant SELECT alone has no database to read.
+TEST(CApiTest, TransactionStateIncludesActiveTableReads) {
+  cxx::Connection db(":memory:");
+  db.exec("CREATE TABLE t(a); INSERT INTO t VALUES (2),(1)");
+  auto constant = db.prepare("SELECT 1");
+  auto first = db.prepare("SELECT a FROM t");
+  auto second = db.prepare("SELECT a FROM t ORDER BY a LIMIT 1");
+  ASSERT_TRUE(constant.step());
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_NONE);
+  ASSERT_TRUE(first.step());
+  EXPECT_TRUE(db.autocommit());
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_READ);
+  ASSERT_TRUE(second.step());
+  first.reset();
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_READ);
+  EXPECT_FALSE(second.step());
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_NONE);
+  db.exec("BEGIN IMMEDIATE");
+  ASSERT_TRUE(first.step());
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_WRITE);
+  db.exec("COMMIT");
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_READ);
+  first = cxx::Statement();
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_NONE);
+  db.exec("BEGIN");
+  ASSERT_TRUE(second.step());
+  db.exec("ROLLBACK");
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_READ);
+  second.reset();
+  EXPECT_EQ(db.txn_state(), SQLIO_TXN_NONE);
+}
 
 // A ":memory:" database keeps nothing for a crash (roadmap M5-3b): its
 // MemoryVfs does not track durability, so a commit does not copy the whole
@@ -931,6 +1017,38 @@ TEST(CApiCodeTableTest, CorruptAndNotADatabase) {
     out << in.rdbuf();
   }
   EXPECT_EQ(j.integer("SELECT a FROM t"), 7);
+}
+
+// FR-API-01: inspect the applied setting without depending on elapsed time.
+TEST(CApiTest, DeferredOpenPreservesBusyTimeout) {
+  TempDir dir;
+  const std::string path = dir.file("deferred.db");
+  for (const int timeout : {5000, 0, 100, -1}) {
+    SCOPED_TRACE(timeout);
+    {
+      std::ofstream out(path, std::ios::binary | std::ios::trunc);
+      out << std::string(4096, 'x');
+    }
+    Connection db(path);
+    ASSERT_EQ(db.open_rc(), SQLIO_OK);
+    ASSERT_EQ(db.exec("SELECT 1"), SQLIO_NOTADB);
+    ASSERT_EQ(capi::busy_timeout_ms(db.db()), -1);
+    if (timeout != 5000) {
+      ASSERT_EQ(sqlio_busy_timeout(db.db(), timeout), SQLIO_OK);
+    }
+    std::filesystem::resize_file(path, 0);
+    ASSERT_EQ(db.exec("SELECT 1"), SQLIO_OK);
+    EXPECT_EQ(capi::busy_timeout_ms(db.db()), timeout < 0 ? 0 : timeout);
+  }
+}
+
+// FR-API-02: the sign must survive the conversion to the C API's int.
+TEST(CApiTest, CxxBusyTimeoutClampsBeforeNarrowing) {
+  cxx::Connection db(":memory:");
+  for (const auto ms : {-4294967096LL, -1LL, 0LL, 17LL, 2147483648LL}) {
+    db.busy_timeout(std::chrono::milliseconds(ms));
+    EXPECT_EQ(capi::busy_timeout_ms(db.handle()), ms <= 0 ? 0 : (ms > INT_MAX ? INT_MAX : ms)) << ms;
+  }
 }
 
 TEST(CApiCodeTableTest, ReadOnlyConnection) {

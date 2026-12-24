@@ -32,10 +32,12 @@
 #include "sqlio/config.h"
 #include "sqlio/sqlio.h"
 
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -157,6 +159,7 @@ class Statement {
   }
   Statement& bind(int index, const std::string& text) { return bind(index, std::string_view(text)); }
   Statement& bind_blob(int index, const void* data, std::size_t size) {
+    if (data == nullptr && size != 0) throw Error(SQLIO_MISUSE, "a nonempty blob needs a buffer");
     // A null pointer would bind NULL; an empty blob is still a blob.
     static const unsigned char kEmpty = 0;
     return check(sqlio_bind_blob(stmt_, index, data != nullptr ? data : &kEmpty, detail::checked_length(size),
@@ -229,11 +232,10 @@ class Connection {
                       int flags = SQLIO_OPEN_READWRITE | SQLIO_OPEN_CREATE) {
     const int rc = sqlio_open_v2(filename.c_str(), &db_, flags | SQLIO_OPEN_EXRESCODE, nullptr);
     if (rc != SQLIO_OK) {
-      const Error error(db_ != nullptr ? sqlio_extended_errcode(db_) : rc,
-                        db_ != nullptr ? sqlio_errmsg(db_) : sqlio_errstr(rc));
-      sqlio_close(db_);
-      db_ = nullptr;
-      throw error;
+      // Even copying the error message can throw before this object exists.
+      const std::unique_ptr<sqlio_db, decltype(&sqlio_close)> failed(db_, &sqlio_close);
+      throw Error(db_ != nullptr ? sqlio_extended_errcode(db_) : rc,
+                  db_ != nullptr ? sqlio_errmsg(db_) : sqlio_errstr(rc));
     }
   }
   ~Connection() { sqlio_close_v2(db_); }
@@ -288,8 +290,8 @@ class Connection {
   bool readonly() const noexcept { return sqlio_db_readonly(db_, nullptr) == 1; }
 
   void busy_timeout(std::chrono::milliseconds timeout) {
-    const auto ms = timeout.count();
-    const int rc = sqlio_busy_timeout(db_, ms > INT_MAX ? INT_MAX : static_cast<int>(ms));
+    const auto ms = std::clamp<std::chrono::milliseconds::rep>(timeout.count(), 0, INT_MAX);
+    const int rc = sqlio_busy_timeout(db_, static_cast<int>(ms));
     if (rc != SQLIO_OK) detail::throw_error(db_, rc);
   }
   // The limit's old value; a negative new value changes nothing.
@@ -303,8 +305,9 @@ class Connection {
 
 enum class TransactionMode { kDeferred, kImmediate, kExclusive };
 
-// BEGIN at construction; COMMIT with commit(); ROLLBACK at destruction if
-// it is still open (an exception left the scope, say). It holds the
+// Prepare ROLLBACK before BEGIN so that reducing a limit later cannot
+// prevent rollback during stack unwinding. If preparation fails the
+// transaction never starts. Commit with commit(). It holds the
 // connection's handle, so the Connection object may move; the connection
 // must outlive it. If the transaction ends other than through this object
 // (a COMMIT run directly, a rollback by the engine) and the caller begins
@@ -313,23 +316,22 @@ enum class TransactionMode { kDeferred, kImmediate, kExclusive };
 class Transaction {
  public:
   explicit Transaction(Connection& connection, TransactionMode mode = TransactionMode::kDeferred)
-      : db_(connection.handle()) {
+      : db_(connection.handle()), rollback_(connection.prepare("ROLLBACK")) {
     connection.exec(mode == TransactionMode::kImmediate   ? "BEGIN IMMEDIATE"
                     : mode == TransactionMode::kExclusive ? "BEGIN EXCLUSIVE"
                                                           : "BEGIN");
-    open_ = true;
   }
   ~Transaction() {
-    if (open_ && sqlio_get_autocommit(db_) == 0) detail::try_exec(db_, "ROLLBACK");
+    if (rollback_ && sqlio_get_autocommit(db_) == 0) rollback_.try_step();
   }
   Transaction(Transaction&& other) noexcept
-      : db_(std::exchange(other.db_, nullptr)), open_(std::exchange(other.open_, false)) {}
+      : db_(std::exchange(other.db_, nullptr)), rollback_(std::move(other.rollback_)) {}
   Transaction& operator=(Transaction&&) = delete;
   Transaction(const Transaction&) = delete;
   Transaction& operator=(const Transaction&) = delete;
 
   void commit() {
-    if (!open_) throw Error(SQLIO_MISUSE, "the transaction has ended");
+    if (!rollback_) throw Error(SQLIO_MISUSE, "the transaction has ended");
     const int rc = try_commit();
     if (rc != SQLIO_OK) detail::throw_error(db_, rc);
   }
@@ -338,25 +340,20 @@ class Transaction {
   // SQLIO_BUSY (a timeout waiting for an exclusive transaction) it is
   // still open and COMMIT may run again.
   int try_commit() noexcept {
-    if (!open_) return SQLIO_MISUSE;
+    if (!rollback_) return SQLIO_MISUSE;
     const int rc = detail::try_exec(db_, "COMMIT");
-    open_ = sqlio_get_autocommit(db_) == 0;
+    if (sqlio_get_autocommit(db_) != 0) rollback_ = Statement();
     return rc;
   }
   // Nothing to do if it has ended, also when the engine rolled it back.
   void rollback() {
-    if (!open_ || sqlio_get_autocommit(db_) != 0) {
-      open_ = false;
-      return;
-    }
-    const int rc = detail::try_exec(db_, "ROLLBACK");
-    open_ = sqlio_get_autocommit(db_) == 0;
-    if (rc != SQLIO_OK) detail::throw_error(db_, rc);
+    if (rollback_ && sqlio_get_autocommit(db_) == 0) rollback_.step();
+    rollback_ = Statement();
   }
 
  private:
   sqlio_db* db_;
-  bool open_ = false;
+  Statement rollback_;  // empty after the transaction ends or moves
 };
 
 }  // namespace cxx

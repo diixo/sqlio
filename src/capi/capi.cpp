@@ -85,7 +85,7 @@ struct sqlio_db {
   bool deferred = false;
   std::string deferred_path;
   sqlio::api::SharedOpenOptions deferred_options;
-  int timeout_ms = 0;  // the busy timeout, kept for a session made later
+  std::chrono::milliseconds timeout = sqlio::api::SessionOptions{}.timeout;
   sqlio::Status deferred_error;  // the open's NOTADB
 
   std::atomic<bool> entered{false};
@@ -215,6 +215,7 @@ void start_session(sqlio_db* db, Database& engine, bool read_only) {
   db->read_only = read_only;
   sqlio::api::SessionOptions options;
   options.read_only = read_only;
+  options.timeout = db->timeout;  // a deferred open can have an explicit zero
   options.limits = parse_limits(db->limits);
   options.max_value_size = static_cast<std::uint64_t>(db->limits[SQLIO_LIMIT_LENGTH]);
   db->session = std::make_unique<sqlio::api::Session>(engine, options);
@@ -335,7 +336,6 @@ int sqlio_prepare_v2(sqlio_db* db, const char* sql, int nbyte, sqlio_stmt** out,
       db->shared = std::move(opened).value();
       db->deferred = false;
       start_session(db, *db->shared, db->read_only);
-      if (db->timeout_ms > 0) db->session->set_timeout(std::chrono::milliseconds(db->timeout_ms));
     }
     if (db->session == nullptr) return SQLIO_MISUSE;
     std::size_t length = 0;
@@ -701,9 +701,9 @@ int sqlio_busy_timeout(sqlio_db* db, int milliseconds) {
   if (db == nullptr) return SQLIO_MISUSE;
   Entered entered(db);
   if (!entered.ok()) return SQLIO_MISUSE;
-  db->timeout_ms = milliseconds > 0 ? milliseconds : 0;
+  db->timeout = std::chrono::milliseconds(milliseconds > 0 ? milliseconds : 0);
   if (db->session == nullptr) return db->deferred ? SQLIO_OK : SQLIO_MISUSE;
-  db->session->set_timeout(std::chrono::milliseconds(milliseconds > 0 ? milliseconds : 0));
+  db->session->set_timeout(db->timeout);
   return SQLIO_OK;
 }
 
@@ -801,6 +801,10 @@ int open_over(Database& engine, int flags, sqlio_db** out) {
 }
 
 const sqlio::MemoryVfs* memory_vfs_of(const sqlio_db* db) { return db->memory_vfs.get(); }
+
+int busy_timeout_ms(const sqlio_db* db) {
+  return db->session == nullptr ? -1 : static_cast<int>(db->session->options().timeout.count());
+}
 
 }  // namespace capi
 }  // namespace sqlio

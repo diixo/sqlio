@@ -19,6 +19,9 @@ int open_over(Database& engine, int flags, sqlio_db** db);
 // The MemoryVfs under a ":memory:" connection, or null for a file's.
 const sqlio::MemoryVfs* memory_vfs_of(const sqlio_db* db);
 
+// The live session's timeout, or -1 before a deferred open completes.
+int busy_timeout_ms(const sqlio_db* db);
+
 }  // namespace capi
 }  // namespace sqlio
 
