@@ -2,9 +2,9 @@
 
 Actual status, evidence and known limitations. Update at the end of every task. A gate is "passed" only with a CI run link or an owner-approved waiver.
 
-## Next milestone: M6 — Django
+## Current milestone: M6 — Django
 
-Not started: its plan is to be refined from the [roadmap](roadmap.md) and approved by the owner.
+Planned and approved by the owner (2026-12-24): two stages, M6a (the backend, migrate, CRUD, transactions) and M6b (queries and conformance), each with its gate and a release; tasks in the [roadmap](roadmap.md#m6--django). Next: M6-0, the decisions.
 
 ## M5 — Python driver (done)
 
@@ -244,6 +244,8 @@ Beyond the gate, M3 also brought the race audit (M3-13: nine races fixed, each w
 2026-12-24: the owner decided to publish on PyPI (ADR-0006 amendment, task M5-8b) and registered the trusted publisher (project `sqlio`, repository `diixo/sqlio`, workflow `wheels.yml`, environment `pypi`); renamed the GitHub repository to `diixo/sqlio`; asked the assistant to set the first tag once main was green (v0.0.1, set on 38a8d88); kept Python 3.10 unsupported (it reached end of life in October 2026, and the buffer protocol joined the stable ABI only in 3.11; ADR-0004); asked for the README's Credits section to be removed.
 
 2026-12-24: the owner accepted Gate M5 as passed on the gate's results (record above); the next milestone is M6, Django, its plan to be approved.
+
+2026-12-24: the owner approved the M6 plan with every recommendation: two stages with their own gates and releases (M6a: the backend, migrate, CRUD, relations, `atomic()`, savepoints; M6b: joins, subqueries, aggregates, window functions, conformance); an exclusive transaction makes another connection's first write wait and then fail with `SQLITE_BUSY`, as SQLite (ADR-0008 amendment); DROP TABLE while the connection reads fails with `SQLITE_LOCKED`, as SQLite; JSON1 deferred; window functions in M6b only if the census shows Django needs them often; SQLite's TCL tests and `threadtest3` in M6b; a retry helper for `atomic()` in `sqlio_django`.
 
 ## Waivers
 
