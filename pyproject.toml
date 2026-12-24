@@ -11,7 +11,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "sqlio"
 dynamic = ["version"]
-description = "Embedded SQL database engine with concurrent write transactions, a DB-API driver"
+description = "Experimental SQLite-compatible, multithreaded database engine with concurrent write transactions, and a DB-API driver modelled on sqlite3"
 readme = "python/README.md"          # the PyPI page (the repository README links into the repository)
 license = "Apache-2.0"
 license-files = ["LICENSE"]

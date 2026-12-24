@@ -1,6 +1,6 @@
 # sqlio
 
-An embedded SQL database engine in C++17 whose defining goal is **concurrent write transactions** on one database, with committed transactions serializable and durable, and a DB-API 2.0 driver modelled on CPython's `sqlite3`:
+**sqlio is an experimental project: a from-scratch reimplementation of a SQLite-compatible database engine** in C++17, built for multithreaded applications: many threads, each with its own connection, can write to one database at once (concurrent write transactions, serializable and durable). It reads and writes SQLite's file format (format 3 with WAL), and its Python driver follows CPython's `sqlite3` API, so `import sqlio as sqlite3` works for the supported SQL subset:
 
 ```python
 import sqlio as sqlite3

@@ -5,7 +5,7 @@
 
 # sqlio
 
-An embedded relational database engine in strict C++17, inspired by SQLite, whose defining goal is **concurrent write transactions** on the same database while committed transactions stay serializable and durable. It has a C ABI, a C++ façade and a Python DB-API driver modelled on `sqlite3`; Django integration is planned.
+An experimental project: a from-scratch reimplementation of a SQLite-compatible relational database engine in strict C++17, built for multithreaded applications. Its defining goal is **concurrent write transactions**: many threads, each with its own connection, write to the same database at once while committed transactions stay serializable and durable. It has a C ABI, a C++ façade and a Python DB-API driver modelled on `sqlite3`; Django integration is planned.
 
 Databases are stored in SQLite format 3 and SQLite's WAL format: files created by SQLite 3 open and can be written, and sqlio's files open in SQLite ([ADR-0007](docs/adr/0007-sqlite-format-3-compatibility.md)); content outside the supported subset opens read-only.
 
