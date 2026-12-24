@@ -307,7 +307,10 @@ enum class TransactionMode { kDeferred, kImmediate, kExclusive };
 
 // Prepare ROLLBACK before BEGIN so that reducing a limit later cannot
 // prevent rollback during stack unwinding. If preparation fails the
-// transaction never starts. Commit with commit(). It holds the
+// transaction never starts. Commit with commit(). The prepared ROLLBACK is
+// held until the transaction ends through this object (commit, rollback or
+// destruction), so sqlio_close (not _v2) on the connection fails with BUSY
+// meanwhile. It holds the
 // connection's handle, so the Connection object may move; the connection
 // must outlive it. If the transaction ends other than through this object
 // (a COMMIT run directly, a rollback by the engine) and the caller begins
