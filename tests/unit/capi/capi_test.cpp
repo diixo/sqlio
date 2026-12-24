@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -613,11 +614,36 @@ TEST(CApiCodeTableTest, MismatchErrorAndUnsupported) {
   EXPECT_CODES(c, SQLIO_ERROR, SQLIO_ERROR);
 }
 
+// AUTOINCREMENT: FULL as soon as the largest rowid is taken (OP_NewRowid
+// with P3), as in SQLite.
 TEST(CApiCodeTableTest, NoRowidLeftIsFull) {
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE f(a); INSERT INTO f(rowid, a) VALUES (9223372036854775807, 1)"), SQLIO_OK);
+  ASSERT_EQ(c.exec("CREATE TABLE f(id INTEGER PRIMARY KEY AUTOINCREMENT, a);"
+                   "INSERT INTO f VALUES (9223372036854775807, 1)"),
+            SQLIO_OK);
   EXPECT_EQ(c.exec("INSERT INTO f(a) VALUES (2)"), SQLIO_FULL);
   EXPECT_CODES(c, SQLIO_FULL, SQLIO_FULL);
+}
+
+// Without AUTOINCREMENT, a taken largest rowid makes SQLite try random
+// positive rowids up to 2^62 (OP_NewRowid's useRandomRowid; M5-6), FULL only
+// after 100 taken ones: inserts go on, each with a new rowid in that range.
+TEST(CApiTest, ATakenLargestRowidGivesRandomRowids) {
+  Connection c(":memory:");
+  ASSERT_EQ(c.exec("CREATE TABLE f(a); INSERT INTO f(rowid, a) VALUES (9223372036854775807, 1)"), SQLIO_OK);
+  const auto rows = [&c](const char* sql) {  // count() is outside the subset
+    sqlio_stmt* s = nullptr;
+    EXPECT_EQ(sqlio_prepare_v2(c.db(), sql, -1, &s, nullptr), SQLIO_OK);
+    int n = 0;
+    while (sqlio_step(s) == SQLIO_ROW) ++n;
+    sqlio_finalize(s);
+    return n;
+  };
+  for (int i = 0; i < 20; ++i) ASSERT_EQ(c.exec("INSERT INTO f(a) VALUES (2)"), SQLIO_OK);
+  EXPECT_EQ(rows("SELECT rowid FROM f WHERE rowid BETWEEN 1 AND 4611686018427387904"), 20);
+  EXPECT_EQ(rows("SELECT rowid FROM f"), 21);
+  ASSERT_EQ(c.exec("BEGIN; INSERT INTO f(a) VALUES (3); INSERT INTO f(a) VALUES (4); COMMIT"), SQLIO_OK);
+  EXPECT_EQ(rows("SELECT rowid FROM f"), 23);
 }
 
 TEST(CApiCodeTableTest, InterruptFromAnotherThread) {
@@ -635,18 +661,190 @@ TEST(CApiCodeTableTest, InterruptFromAnotherThread) {
   EXPECT_EQ(c.exec("SELECT a FROM t"), SQLIO_OK) << "cleared when a statement starts";
 }
 
-TEST(CApiCodeTableTest, ASelectWhoseTransactionRollsBackIsAbortRollback) {
+// The transaction wrote before the SELECT began: after the ROLLBACK the rest
+// of the SELECT is the snapshot's, none of the rolled-back inserts, updates
+// or deletes, also with more rows than one buffered batch (M5-6).
+TEST(CApiTest, ASelectAfterRollbackShowsNoneOfTheRolledBackWrites) {
+  const std::string setup = [] {
+    std::string sql = "CREATE TABLE t(v); BEGIN;";
+    for (int i = 1; i <= 200; ++i) sql += "INSERT INTO t VALUES ('old" + std::to_string(i) + "');";
+    return sql + "COMMIT; BEGIN; INSERT INTO t VALUES ('new'); UPDATE t SET v = 'changed' WHERE rowid = 3;"
+                 "UPDATE t SET v = 'changed' WHERE rowid = 150; DELETE FROM t WHERE rowid = 2;"
+                 "DELETE FROM t WHERE rowid = 120;";
+  }();
   Connection c(":memory:");
-  ASSERT_EQ(c.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2)"), SQLIO_OK);
-  ASSERT_EQ(c.exec("BEGIN"), SQLIO_OK);
+  ASSERT_EQ(c.exec(setup.c_str()), SQLIO_OK);
+  sqlite3* db = nullptr;
+  ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+  ASSERT_EQ(sqlite3_exec(db, setup.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
   sqlio_stmt* s = nullptr;
-  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLIO_OK);
+  sqlite3_stmt* theirs = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT rowid, v FROM t", -1, &s, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT rowid, v FROM t", -1, &theirs, nullptr), SQLITE_OK);
   ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  ASSERT_EQ(sqlite3_step(theirs), SQLITE_ROW);
   ASSERT_EQ(c.exec("ROLLBACK"), SQLIO_OK);
-  EXPECT_EQ(sqlio_step(s), SQLIO_ABORT);
-  EXPECT_CODES(c, SQLIO_ABORT, SQLIO_ABORT_ROLLBACK);
-  EXPECT_STREQ(sqlio_errstr(sqlio_extended_errcode(c.db())), "abort due to ROLLBACK");
+  ASSERT_EQ(sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr), SQLITE_OK);
+  std::vector<std::string> ours;
+  std::vector<std::string> expected;
+  int rc = 0;
+  while ((rc = sqlio_step(s)) == SQLIO_ROW) {
+    ours.push_back(std::to_string(sqlio_column_int64(s, 0)) + "|" +
+                   reinterpret_cast<const char*>(sqlio_column_text(s, 1)));
+  }
+  EXPECT_EQ(rc, SQLIO_DONE);
+  while ((rc = sqlite3_step(theirs)) == SQLITE_ROW) {
+    expected.push_back(std::to_string(sqlite3_column_int64(theirs, 0)) + "|" +
+                       reinterpret_cast<const char*>(sqlite3_column_text(theirs, 1)));
+  }
+  EXPECT_EQ(rc, SQLITE_DONE);
+  EXPECT_EQ(ours.size(), 199u);
+  EXPECT_EQ(ours, expected);
+  sqlite3_finalize(theirs);
+  sqlite3_close(db);
   sqlio_finalize(s);
+}
+
+// An interrupted write; a SELECT still pending then fails with INTERRUPT
+// too, the flag staying set while a statement runs, as in SQLite (M5-6).
+TEST(CApiTest, AnInterruptedWriteAndAPendingSelect) {
+  Connection c(":memory:");
+  ASSERT_EQ(c.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1), (2), (3); BEGIN; INSERT INTO t VALUES (4)"), SQLIO_OK);
+  sqlite3* db = nullptr;
+  ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+  ASSERT_EQ(sqlite3_exec(db, "CREATE TABLE t(a); INSERT INTO t VALUES (1), (2), (3); BEGIN; INSERT INTO t VALUES (4)",
+                         nullptr, nullptr, nullptr),
+            SQLITE_OK);
+  sqlio_stmt* s = nullptr;
+  sqlite3_stmt* theirs = nullptr;
+  ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLIO_OK);
+  ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT a FROM t", -1, &theirs, nullptr), SQLITE_OK);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+  ASSERT_EQ(sqlite3_step(theirs), SQLITE_ROW);
+  sqlio_interrupt(c.db());
+  sqlite3_interrupt(db);
+  EXPECT_EQ(c.exec("INSERT INTO t VALUES (5)"), sqlite3_exec(db, "INSERT INTO t VALUES (5)", nullptr, nullptr, nullptr));
+  // (SQLite keeps the transaction when the interrupt comes before the write
+  // starts, sqlio rolls it back: SQL spec §9.)
+  EXPECT_EQ(sqlio_step(s), sqlite3_step(theirs));
+  sqlite3_finalize(theirs);
+  sqlite3_close(db);
+  sqlio_finalize(s);
+}
+
+// The same with own inserts the committed rows do not bound, the ROLLBACK
+// coming after every number of rows read, to the very end: SQLite re-seeks
+// in the rolled-back tree, so none of the inserts ever comes (M5-6).
+TEST(CApiTest, ASelectAfterRollbackShowsNoneOfTheRolledBackInserts) {
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"CREATE TABLE t(v)", "INSERT INTO t VALUES (1), (2), (3)"},  // an empty table
+      {"CREATE TABLE t(v); INSERT INTO t(rowid, v) VALUES (1, 1), (2, 2), (3, 3)",
+       "INSERT INTO t(rowid, v) VALUES (10, 10), (11, 11), (12, 12)"},  // after the last committed row
+      {"CREATE TABLE t(v); INSERT INTO t(rowid, v) VALUES (1, 1), (100, 100), (101, 101)",
+       "INSERT INTO t(rowid, v) VALUES (2, 2), (3, 3), (50, 50), (99, 99); DELETE FROM t WHERE rowid = 100"},  // a gap
+  };
+  for (const auto& one_case : cases) {
+    const std::string& setup = one_case.first;  // not bindings: lambdas capture them only from C++20
+    const std::string& writes = one_case.second;
+    for (const char* order : {"", " ORDER BY rowid DESC"}) {
+      for (int read = 1; read <= 7; ++read) {
+        SCOPED_TRACE(writes + order + " after " + std::to_string(read) + " rows");
+        const std::string select = std::string("SELECT rowid, v FROM t") + order;
+        const auto run = [&](auto exec, auto prepare, auto step, auto column, auto finalize, int row_code) {
+          std::vector<std::int64_t> rows;
+          exec(setup);
+          exec("BEGIN; " + writes);
+          auto* s = prepare(select);
+          int n = 0;
+          while (n < read && step(s) == row_code) ++n;
+          exec("ROLLBACK");
+          while (step(s) == row_code) rows.push_back(column(s));
+          finalize(s);
+          return rows;
+        };
+        Connection c(":memory:");
+        const std::vector<std::int64_t> ours = run(
+            [&](const std::string& sql) { ASSERT_EQ(c.exec(sql.c_str()), SQLIO_OK) << sql; },
+            [&](const std::string& sql) {
+              sqlio_stmt* st = nullptr;
+              EXPECT_EQ(sqlio_prepare_v2(c.db(), sql.c_str(), -1, &st, nullptr), SQLIO_OK);
+              return st;
+            },
+            [](sqlio_stmt* st) { return sqlio_step(st); }, [](sqlio_stmt* st) { return sqlio_column_int64(st, 0); },
+            [](sqlio_stmt* st) { sqlio_finalize(st); }, SQLIO_ROW);
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+        const std::vector<std::int64_t> theirs = run(
+            [&](const std::string& sql) {
+              ASSERT_EQ(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK) << sql;
+            },
+            [&](const std::string& sql) {
+              sqlite3_stmt* st = nullptr;
+              EXPECT_EQ(sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr), SQLITE_OK);
+              return st;
+            },
+            [](sqlite3_stmt* st) { return sqlite3_step(st); },
+            [](sqlite3_stmt* st) { return sqlite3_column_int64(st, 0); },
+            [](sqlite3_stmt* st) { sqlite3_finalize(st); }, SQLITE_ROW);
+        sqlite3_close(db);
+        EXPECT_EQ(ours, theirs);
+      }
+    }
+  }
+}
+
+// A SELECT pending at a ROLLBACK: it reads on unless the transaction changed
+// the schema, then ABORT_ROLLBACK, as SQLite's sqlite3RollbackAll (M5-6).
+TEST(CApiCodeTableTest, ASelectWhoseTransactionRollsBackIsAbortRollback) {
+  // DDL that finds nothing to do changes no schema, as in SQLite.
+  for (const char* const work : {"INSERT INTO t VALUES (3)", "CREATE TABLE z(a)", "DROP TABLE y",
+                                 "DROP TABLE IF EXISTS nosuch", "CREATE TABLE IF NOT EXISTS y(b)"}) {
+    SCOPED_TRACE(work);
+    const bool ddl = std::string(work) == "CREATE TABLE z(a)" || std::string(work) == "DROP TABLE y";
+    Connection c(":memory:");
+    ASSERT_EQ(c.exec("CREATE TABLE t(a); CREATE TABLE y(b); INSERT INTO t VALUES (1), (2)"), SQLIO_OK);
+    ASSERT_EQ(c.exec("BEGIN"), SQLIO_OK);
+    sqlio_stmt* s = nullptr;
+    ASSERT_EQ(sqlio_prepare_v2(c.db(), "SELECT a FROM t", -1, &s, nullptr), SQLIO_OK);
+    ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+    ASSERT_EQ(c.exec(work), SQLIO_OK);
+    ASSERT_EQ(c.exec("ROLLBACK"), SQLIO_OK);
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
+    sqlite3_extended_result_codes(db, 1);
+    ASSERT_EQ(sqlite3_exec(db, "CREATE TABLE t(a); CREATE TABLE y(b); INSERT INTO t VALUES (1), (2); BEGIN", nullptr,
+                           nullptr, nullptr),
+              SQLITE_OK);
+    sqlite3_stmt* theirs = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT a FROM t", -1, &theirs, nullptr), SQLITE_OK);
+    ASSERT_EQ(sqlite3_step(theirs), SQLITE_ROW);
+    // SQLite refuses a DROP while a statement reads (SQLITE_LOCKED, OP_Destroy;
+    // sqlio lets it run, SQL spec §9): its outcome is checked on sqlio alone.
+    const bool compared = std::string(work) != "DROP TABLE y";
+    if (compared) {
+      ASSERT_EQ(sqlite3_exec(db, work, nullptr, nullptr, nullptr), SQLITE_OK);
+    }
+    ASSERT_EQ(sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr), SQLITE_OK);
+    const int their_step = compared ? sqlite3_step(theirs) : SQLITE_ABORT_ROLLBACK;
+
+    if (ddl) {
+      EXPECT_EQ(sqlio_step(s), SQLIO_ABORT);
+      EXPECT_CODES(c, SQLIO_ABORT, SQLIO_ABORT_ROLLBACK);
+      EXPECT_STREQ(sqlio_errstr(sqlio_extended_errcode(c.db())), "abort due to ROLLBACK");
+      EXPECT_EQ(their_step, SQLITE_ABORT_ROLLBACK);
+    } else {
+      ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
+      EXPECT_EQ(sqlio_column_int64(s, 0), 2);
+      EXPECT_EQ(sqlio_step(s), SQLIO_DONE) << "not the rolled-back row";
+      ASSERT_EQ(their_step, SQLITE_ROW);
+      EXPECT_EQ(sqlite3_column_int64(theirs, 0), 2);
+      EXPECT_EQ(sqlite3_step(theirs), SQLITE_DONE);
+    }
+    sqlite3_finalize(theirs);
+    sqlite3_close(db);
+    sqlio_finalize(s);
+  }
 }
 
 // I/O through a MemoryVfs with fault injection: a commit whose WAL write
@@ -702,9 +900,37 @@ TEST(CApiCodeTableTest, CorruptAndNotADatabase) {
     std::ofstream out(junk, std::ios::binary);
     out << std::string(4096, 'x');
   }
+  // As SQLite, which opens lazily (M5-6): the open succeeds, every statement
+  // reads the file again and fails with NOTADB.
   Connection j(junk);
-  EXPECT_EQ(j.open_rc(), SQLIO_NOTADB);
+  ASSERT_EQ(j.open_rc(), SQLIO_OK);
+  EXPECT_EQ(sqlio_busy_timeout(j.db(), 100), SQLIO_OK);
+  EXPECT_EQ(sqlio_txn_state(j.db(), "main"), SQLIO_TXN_NONE);
+  EXPECT_EQ(sqlio_db_readonly(j.db(), "main"), 0);
+  EXPECT_EQ(sqlio_get_autocommit(j.db()), 1);
+  EXPECT_EQ(j.exec("SELECT 1"), SQLIO_NOTADB);
   EXPECT_CODES(j, SQLIO_NOTADB, SQLIO_NOTADB);
+  EXPECT_EQ(j.exec("CREATE TABLE t(a)"), SQLIO_NOTADB);
+  sqlite3* theirs = nullptr;
+  ASSERT_EQ(sqlite3_open_v2(junk.c_str(), &theirs, SQLITE_OPEN_READWRITE, nullptr), SQLITE_OK);
+  EXPECT_EQ(sqlite3_exec(theirs, "SELECT 1", nullptr, nullptr, nullptr), SQLITE_NOTADB);
+  sqlite3_close(theirs);
+  // Gone meanwhile: still NOTADB, and nothing made in its place.
+  std::filesystem::remove(junk);
+  EXPECT_EQ(j.exec("SELECT 1"), SQLIO_NOTADB);
+  EXPECT_FALSE(std::filesystem::exists(junk));
+  // Once the file is a database, the same connection opens it.
+  const std::string good = dir.file("good.db");
+  {
+    test_support::OracleDb oracle(good);
+    oracle.exec("PRAGMA journal_mode=DELETE; CREATE TABLE t(a); INSERT INTO t VALUES (7)");
+  }
+  {
+    std::ifstream in(good, std::ios::binary);
+    std::ofstream out(junk, std::ios::binary | std::ios::trunc);
+    out << in.rdbuf();
+  }
+  EXPECT_EQ(j.integer("SELECT a FROM t"), 7);
 }
 
 TEST(CApiCodeTableTest, ReadOnlyConnection) {
@@ -875,8 +1101,10 @@ TEST(CApiTest, RowsAndNamesOutliveOtherStatementsAndRuns) {
   ASSERT_EQ(c.exec("ROLLBACK"), SQLIO_OK);
   EXPECT_STREQ(reinterpret_cast<const char*>(text), "first") << "the row survives the rollback";
   EXPECT_EQ(sqlio_column_type(s, 0), SQLIO_TEXT);
-  EXPECT_EQ(sqlio_step(s), SQLIO_ABORT);
-  EXPECT_EQ(sqlio_reset(s), SQLIO_ABORT);
+  ASSERT_EQ(sqlio_step(s), SQLIO_ROW) << "reads on after a ROLLBACK that changed no schema (M5-6)";
+  EXPECT_STREQ(reinterpret_cast<const char*>(sqlio_column_text(s, 0)), "second");
+  EXPECT_EQ(sqlio_step(s), SQLIO_DONE);
+  EXPECT_EQ(sqlio_reset(s), SQLIO_OK);
   ASSERT_EQ(sqlio_step(s), SQLIO_ROW);
   EXPECT_STREQ(name, "name");
   sqlio_finalize(s);

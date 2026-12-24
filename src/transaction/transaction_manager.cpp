@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <new>
 #include <optional>
+#include <random>
 #include <thread>
 #include <utility>
 
@@ -139,6 +140,10 @@ Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
   frozen.reserve(cursors_.size());
   for (Cursor* cursor : cursors_) {
     SQLIO_TEST_POINT("transaction.transaction.extend_open_cursors");
+    if (cursor->drained_) {  // nothing unread: no extension, no frozen copy
+      frozen.emplace_back();
+      continue;
+    }
     // Read the unread range at the snapshot; scan() records each batch.
     KeyRange range = cursor->remaining_;
     bool expired = false;
@@ -177,9 +182,11 @@ Status Transaction::extend_open_cursors(std::vector<StagedWrites>& frozen) {
   return Status::Ok();
 }
 
-Status Transaction::too_old() const {
+Status Transaction::too_old() const { return too_old(kSnapshotTooOld); }
+
+Status Transaction::too_old(Status status) const {
   metrics_->add(Counter::kReadsTooOld);
-  return kSnapshotTooOld;
+  return status;
 }
 
 void Transaction::check_active() const {
@@ -201,7 +208,9 @@ Result<Lookup> Transaction::get(VersionedTable& table, std::string_view key) {
   Lookup lookup = staged == nullptr ? table.get(key, snapshot(), expired)
                                     : table.get(key, snapshot(), *staged, expired);
   if (lookup.expired) return too_old();
-  if (!lookup.error.ok()) return lookup.error;
+  if (!lookup.error.ok()) {
+    return lookup.error.code() == StatusCode::kSnapshotTooOld ? too_old(lookup.error) : lookup.error;
+  }
   if (!lookup.from_own_writes) {
     reads_.push_back(ReadEntry{&table, std::string(key), lookup.found, lookup.cts});
   }
@@ -341,7 +350,7 @@ std::vector<const VersionedTable*> Transaction::written_tables() const {
 Result<VersionedTable::ScanBatch> Transaction::scan(VersionedTable& table, const KeyRange& range,
                                                     std::size_t max_rows) {
   Result<VersionedTable::ScanBatch> batch = scan_uncounted(table, range, max_rows);
-  if (!batch.ok() && batch.status().code() == StatusCode::kSnapshotTooOld) return too_old();
+  if (!batch.ok() && batch.status().code() == StatusCode::kSnapshotTooOld) return too_old(batch.status());
   return batch;
 }
 
@@ -413,7 +422,10 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
 
   const Lookup at_snapshot = table.get(key, snapshot(), snapshot_.expiry_flag());
   if (at_snapshot.expired) return too_old();
-  if (!at_snapshot.error.ok()) return at_snapshot.error;
+  if (!at_snapshot.error.ok()) {
+    return at_snapshot.error.code() == StatusCode::kSnapshotTooOld ? too_old(at_snapshot.error)
+                                                                    : at_snapshot.error;
+  }
   if (at_snapshot.found) {
     if (staged != nullptr) {  // we deleted a committed row: a replacement
       put(table, std::move(key), std::move(value));
@@ -459,11 +471,27 @@ Status Transaction::insert_key(VersionedTable& table, std::string key, std::stri
   return Status::Ok();
 }
 
-Result<std::int64_t> Transaction::insert_with_new_rowid(VersionedTable& table, std::string value) {
+Result<std::int64_t> Transaction::insert_with_new_rowid(VersionedTable& table, std::string value,
+                                                        bool random_when_full) {
   check_active();
   for (;;) {
     const Result<std::int64_t> rowid = table.rowids().allocate();
-    if (!rowid.ok()) return rowid.status();
+    if (!rowid.ok()) {
+      if (rowid.status().code() != StatusCode::kFull || !random_when_full) return rowid.status();
+      // OP_NewRowid once the largest rowid is taken: random positive
+      // candidates (v & (MAX_ROWID >> 1)) + 1, up to 100, then FULL.
+      thread_local std::mt19937_64 random{std::random_device{}()};
+      for (int tries = 0; tries < 100; ++tries) {
+        const auto candidate = static_cast<std::int64_t>(random() & (std::uint64_t{INT64_MAX} >> 1)) + 1;
+        const Status status = insert_key(table, encode_rowid(candidate), value, /*record_existing=*/false);
+        if (status.ok()) {
+          note_inserted_rowid(table, candidate);
+          return candidate;
+        }
+        if (status.code() != StatusCode::kConstraint) return status;
+      }
+      return rowid.status();
+    }
     // A skipped id was never shown to the caller: no read to record.
     const Status status = insert_key(table, encode_rowid(rowid.value()), value,
                                      /*record_existing=*/false);
@@ -495,14 +523,20 @@ std::unique_ptr<Transaction> TransactionManager::begin() {
   return txn;
 }
 
-void TransactionManager::finish(Transaction& txn, Transaction::State state) noexcept {
+void TransactionManager::finish(Transaction& txn, Transaction::State state, bool keep_reads) noexcept {
   // Open cursors outlive a commit (reading their snapshot and frozen copy)
-  // but not a rollback.
+  // and a rollback that keeps reads (their snapshot alone); else they end.
   for (Cursor* cursor : txn.cursors_) {
     if (cursor->state_ != Cursor::State::kAttached) continue;  // ended at commit (expired)
-    if (state == Transaction::State::kCommitted) {
+    if (state == Transaction::State::kCommitted && cursor->drained_) {
+      cursor->end(Cursor::State::kExhausted);  // read to its end: nothing to read on
+    } else if (state == Transaction::State::kCommitted || keep_reads) {
+      // An attached cursor has no frozen copy yet (commit makes it), so after
+      // a rollback it reads its snapshot alone, none of the transaction's
+      // writes; its reader restarts it past what it returned (rollbacks()).
       cursor->txn_ = nullptr;
       cursor->state_ = Cursor::State::kDetached;
+      if (state != Transaction::State::kCommitted) ++cursor->rollbacks_;
     } else {
       cursor->end(Cursor::State::kAborted);
     }
@@ -525,10 +559,10 @@ void TransactionManager::finish(Transaction& txn, Transaction::State state) noex
   txn.snapshot_.release();
 }
 
-void TransactionManager::rollback(Transaction& txn) {
+void TransactionManager::rollback(Transaction& txn, bool keep_reads) {
   if (txn.state_ == Transaction::State::kAborted) return;  // e.g. after a failed commit
   SQLIO_CHECK(txn.state_ == Transaction::State::kActive, "rollback after commit");
-  finish(txn, Transaction::State::kAborted);
+  finish(txn, Transaction::State::kAborted, keep_reads);
   metrics_.add(Counter::kRollbacks);
   if (txn.exclusive_) release_token(txn);
 }
@@ -970,6 +1004,9 @@ Result<bool> TransactionManager::scan_still_current(const Transaction& txn,
     if (not_own(pair.first)) recorded.push_back(pair);
   }
 
+  // A table a later commit dropped holds nothing the scan saw: a conflict
+  // with that commit (SQL spec §4), not an error of this one.
+  if (scan.table->dropped()) return false;
   std::vector<std::pair<std::string, Timestamp>> current;
   KeyRange range = scan.covered;
   for (;;) {
@@ -1097,8 +1134,17 @@ void Cursor::advance(const VersionedTable::ScanBatch& batch) {
     remaining_ = remaining_.resume_after(batch.resume_key);
     return;
   }
-  if (state_ == State::kAttached) txn_->detach_cursor(this);
+  if (state_ == State::kAttached) {
+    drained_ = true;  // kept registered until its transaction ends (see drained_)
+    return;
+  }
   end(State::kExhausted);  // releases the registration
+}
+
+void Cursor::restart(KeyRange range) {
+  if (state_ != State::kDetached) return;
+  remaining_ = std::move(range);
+  drained_ = false;
 }
 
 Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
@@ -1113,17 +1159,28 @@ Result<VersionedTable::ScanBatch> Cursor::next(std::size_t max_rows) {
       metrics_->add(Counter::kReadsTooOld);
       return kSnapshotTooOld;
     case State::kAttached: {
+      if (drained_) return VersionedTable::ScanBatch();
       Result<VersionedTable::ScanBatch> batch = txn_->scan(*table_, remaining_, max_rows);
       if (batch.ok()) advance(batch.value());
       return batch;
     }
     case State::kDetached:
+      if (drained_) {  // read to its end before a rollback, and not restarted
+        end(State::kExhausted);
+        return VersionedTable::ScanBatch();
+      }
       break;
   }
   // After commit: the snapshot overlaid with the frozen copy of our writes.
   VersionedTable::ScanBatch batch = scan_committed(*table_, remaining_, registration_.timestamp(), max_rows,
                                                   registration_.expiry_flag(), &frozen_);
-  if (!batch.error.ok()) return batch.error;
+  if (!batch.error.ok()) {
+    if (batch.error.code() == StatusCode::kSnapshotTooOld) {  // a table a later commit dropped
+      end(State::kExpired);
+      metrics_->add(Counter::kReadsTooOld);
+    }
+    return batch.error;
+  }
   if (batch.expired) {
     end(State::kExpired);  // frees the frozen copy; later calls fail the same way
     metrics_->add(Counter::kReadsTooOld);

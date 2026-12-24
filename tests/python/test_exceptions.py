@@ -78,7 +78,8 @@ def test_snapshot_too_old_is_abort(table, path):
     assert table.execute("SELECT v FROM t").fetchall() == [("x",)]
     other = sqlio.connect(path, isolation_level=None)
     other.execute("DROP TABLE t")
-    raises(sqlio.OperationalError, 4, "SQLITE_ABORT", table.execute, "SELECT v FROM t")
+    exc = raises(sqlio.OperationalError, 4, "SQLITE_ABORT", table.execute, "SELECT v FROM t")
+    assert str(exc) == "the table was dropped by a later commit"  # its cause, not the long-reader limit
     table.execute("ROLLBACK")
     other.close()
 
@@ -105,11 +106,15 @@ def test_errors_are_operational(table):
 
 
 def test_full_when_no_rowid_is_left(table):
-    # sqlio's FULL comes as soon as the largest rowid is taken; SQLite then
-    # tries random unused rowids first (a difference for M5-6).
-    table.execute("CREATE TABLE r(v)")
-    table.execute("INSERT INTO r(rowid, v) VALUES (9223372036854775807, 1)")
+    # With AUTOINCREMENT, FULL as soon as the largest rowid is taken; without
+    # it, random free rowids first, as SQLite (M5-6).
+    table.execute("CREATE TABLE r(id INTEGER PRIMARY KEY AUTOINCREMENT, v)")
+    table.execute("INSERT INTO r VALUES (9223372036854775807, 1)")
     raises(sqlio.OperationalError, 13, "SQLITE_FULL", table.execute, "INSERT INTO r(v) VALUES (2)")
+    table.execute("CREATE TABLE p(v)")
+    table.execute("INSERT INTO p(rowid, v) VALUES (9223372036854775807, 1)")
+    assert table.execute("INSERT INTO p(v) VALUES (2)").rowcount == 1
+    assert 1 <= table.execute("SELECT rowid FROM p WHERE v = 2").fetchone()[0] <= 2**62
 
 
 def test_interrupted():
@@ -143,7 +148,10 @@ def test_interrupted():
 
 
 def test_a_read_rolled_back_under_it_is_abort_rollback(table):
+    # Only when the rolled-back transaction changed the schema; otherwise it
+    # reads on, as SQLite (M5-6).
     table.execute("INSERT INTO t VALUES (2, 'y')")  # opens the transaction
+    table.execute("CREATE TABLE z(a)")
     cur = table.execute("SELECT v FROM t")
     cur.fetchone()
     table.rollback()
@@ -184,17 +192,12 @@ def test_corrupt_is_a_database_error(path):
 def test_not_a_database_is_a_database_error(path):
     with open(path, "w") as f:
         f.write("not a database file, only text" * 20)
-    # sqlio reads the file at connect(); SQLite opens lazily and fails at the
-    # first statement (a difference for M5-6).
-    opened = []
-
-    def use():
-        opened.append(sqlio.connect(path))
-        opened[-1].execute("SELECT 1 FROM sqlite_schema")
-
-    raises(sqlio.DatabaseError, 26, "SQLITE_NOTADB", use)
-    for con in opened:
-        con.close()
+    # As SQLite, which opens lazily (M5-6): connect() succeeds, every
+    # statement fails.
+    con = sqlio.connect(path)
+    raises(sqlio.DatabaseError, 26, "SQLITE_NOTADB", con.execute, "SELECT 1 FROM sqlite_schema")
+    raises(sqlio.DatabaseError, 26, "SQLITE_NOTADB", con.execute, "CREATE TABLE t(a)")
+    con.close()
 
 
 def test_a_file_read_only_for_sqlio_is_readonly(path):
@@ -301,7 +304,8 @@ def test_an_unknown_code_is_named_unknown():
 
 @pytest.mark.parametrize(
     "case",
-    ["syntax", "no table", "primary key", "rowid", "mismatch", "cannot open", "not a database", "too big"],
+    ["syntax", "no table", "primary key", "rowid", "mismatch", "cannot open", "not a database", "too big",
+     "full"],
 )
 def test_same_code_and_name_as_sqlite3(case, tmp_path):
     opened = []
@@ -322,6 +326,8 @@ def test_same_code_and_name_as_sqlite3(case, tmp_path):
         con = connect(db, p)
         con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v)")
         con.execute("CREATE TABLE r(v)")
+        con.execute("CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT, v)")
+        con.execute("INSERT INTO a VALUES (9223372036854775807, 1)")
         con.execute("INSERT INTO t VALUES (1, 'x')")
         con.execute("INSERT INTO r(rowid, v) VALUES (9223372036854775807, 1)")
         sql = {
@@ -330,6 +336,7 @@ def test_same_code_and_name_as_sqlite3(case, tmp_path):
             "primary key": "INSERT INTO t VALUES (1, 'y')",
             "rowid": "INSERT INTO r(rowid, v) VALUES (9223372036854775807, 2)",
             "mismatch": "INSERT INTO t(id) VALUES ('abc')",
+            "full": "INSERT INTO a(v) VALUES (2)",
         }.get(case)
         if case == "too big":
             if hasattr(con, "setlimit"):

@@ -18,7 +18,7 @@ On open, sqlio classifies the file into one of three outcomes:
 |---|---|---|
 | **Read-write** | Everything in the file is in the supported subset (sections 2–7). | Normal use. |
 | **Read-only** | The file is a valid SQLite 3 database but uses something outside the supported subset (section 8). | Opens; every write fails with `UNSUPPORTED` naming the feature. Nothing is written to the file, its WAL or its journal, except the recovery in section 10 when SQLite itself would do it. |
-| **Rejected** | The file is not a valid SQLite 3 database, or is corrupt in a way detected on open (section 9). | Open fails with `INCOMPATIBLE_FORMAT` or `CORRUPT`; the file is not modified. |
+| **Rejected** | The file is not a valid SQLite 3 database, or is corrupt in a way detected on open (section 9). | Open fails with `INCOMPATIBLE_FORMAT` or `CORRUPT`; the file is not modified. Through the C ABI (since M5-6), `INCOMPATIBLE_FORMAT` comes at the first statement, not at `sqlio_open_v2`, as SQLite opens lazily; every statement opens the file again until it is a database. |
 
 A database created by sqlio is always read-write for sqlio and a valid database for SQLite 3.
 

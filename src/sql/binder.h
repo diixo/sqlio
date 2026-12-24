@@ -61,6 +61,7 @@ struct BindTable {
   std::string name;  // as stored (sqlite_master for the schema table)
   std::vector<BindColumn> columns;
   std::int32_t rowid_alias = -1;  // the INTEGER PRIMARY KEY's column, or -1
+  bool autoincrement = false;     // AUTOINCREMENT: FULL at once when the largest rowid is taken
   bool schema_table = false;      // sqlite_schema: read only, and named as both
   Status unusable;                // not OK: every statement on it fails so
   Status unwritable;              // not OK: INSERT and UPDATE fail so

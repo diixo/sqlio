@@ -47,7 +47,7 @@ def error_signature(e):
     name = type(e).__name__
     code = getattr(e, "sqlite_errorcode", None)
     if code is not None:
-        return (name, code)
+        return (name, code, getattr(e, "sqlite_errorname", None))
     return (name, re.sub(r"\d{3,}", "N", str(e)).replace("sqlio.", "sqlite3."))
 
 
@@ -573,6 +573,70 @@ def complete_statements(db, t, path):
     con.close()
     t.call("nul", db.complete_statement, "SELECT 1;\0")
     t.call("keyword", lambda: db.complete_statement(statement="SELECT 1;"))
+
+
+@scenario
+def rollback_with_a_pending_read(db, t, path):
+    con = db.connect(":memory:", isolation_level=None)
+    con.execute("CREATE TABLE t(a)")
+    con.executemany("INSERT INTO t VALUES (?)", [(1,), (2,), (3,)])
+    con.execute("BEGIN")
+    cur = con.execute("SELECT a FROM t ORDER BY a")
+    t.call("first", cur.fetchone)
+    con.execute("INSERT INTO t VALUES (4)")
+    con.execute("ROLLBACK")
+    t.call("reads on", cur.fetchall)
+    con.execute("BEGIN")
+    # No ORDER BY: SQLite's rows of a sort are already in its sorter, which a
+    # schema change does not trip (SQL spec §9).
+    cur = con.execute("SELECT a FROM t")
+    t.call("first again", cur.fetchone)
+    con.execute("CREATE TABLE z(b)")
+    con.execute("ROLLBACK")
+    t.call("schema changed", cur.fetchall)
+    # The writes came before the SELECT: none of them shows after ROLLBACK.
+    con.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(10, 210)])
+    con.execute("BEGIN")
+    con.execute("INSERT INTO t VALUES (999)")
+    con.execute("UPDATE t SET a = -a WHERE a IN (3, 150)")
+    con.execute("DELETE FROM t WHERE a IN (2, 120)")
+    cur = con.execute("SELECT a FROM t")  # automatic rowids differ by design (SQL spec §9)
+    t.call("first of many", cur.fetchone)
+    con.execute("ROLLBACK")
+    t.call("rest without the writes", cur.fetchall)
+    # Own inserts no committed row bounds (an empty table).
+    con.execute("CREATE TABLE e(a)")
+    con.execute("BEGIN")
+    con.executemany("INSERT INTO e VALUES (?)", [(1,), (2,), (3,), (4,)])
+    cur = con.execute("SELECT a FROM e")
+    t.call("first insert", cur.fetchone)
+    con.execute("ROLLBACK")
+    t.call("none of the inserts", cur.fetchall)
+    con.close()
+
+
+@scenario
+def not_a_database(db, t, path):
+    with open(path, "w") as f:
+        f.write("not a database " * 50)
+    con = db.connect(path)
+    t.value("connected", True)
+    t.call("first statement", con.execute, "SELECT 1 FROM sqlite_schema")
+    t.call("again", con.execute, "CREATE TABLE t(a)")
+    con.close()
+
+
+@scenario
+def largest_rowid_taken(db, t, path):
+    con = db.connect(":memory:")
+    con.execute("CREATE TABLE r(v)")
+    con.execute("INSERT INTO r(rowid, v) VALUES (9223372036854775807, 1)")
+    t.call("random rowid", lambda: con.execute("INSERT INTO r(v) VALUES (2)").rowcount)
+    t.call("in range", lambda: 1 <= con.execute("SELECT rowid FROM r WHERE v = 2").fetchone()[0] <= 2**62)
+    con.execute("CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT, v)")
+    con.execute("INSERT INTO a VALUES (9223372036854775807, 1)")
+    t.call("autoincrement", con.execute, "INSERT INTO a(v) VALUES (2)")
+    con.close()
 
 
 @scenario

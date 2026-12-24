@@ -133,8 +133,12 @@ class Transaction {
   void rollback_statement();
 
   // Inserts with the next implicit row id from the table's counter (keys are
-  // encode_rowid(id)); ids already live are skipped. Returns the id.
-  Result<std::int64_t> insert_with_new_rowid(VersionedTable& table, std::string value);
+  // encode_rowid(id)); ids already live are skipped. Returns the id. Once
+  // the counter is exhausted (INT64_MAX taken), `random_when_full` (a table
+  // without AUTOINCREMENT) tries up to 100 random ids from 1 to 2^62, as
+  // SQLite's OP_NewRowid does, before FULL.
+  Result<std::int64_t> insert_with_new_rowid(VersionedTable& table, std::string value,
+                                             bool random_when_full = false);
 
   // Inserts with an explicit row id; the counter moves past it.
   // `counts_for_sequence` false for a row an UPDATE moves (see below).
@@ -201,11 +205,21 @@ class Transaction {
   Transaction(Snapshot snapshot, Metrics* metrics, TransactionManager* manager)
       : snapshot_(std::move(snapshot)), metrics_(metrics), manager_(manager) {}
   Status too_old() const;  // counts and returns kSnapshotTooOld
+  Status too_old(Status status) const;  // counts a SNAPSHOT_TOO_OLD and returns `status`
   // scan() without counting an expiry (for the commit-time extension, whose
   // failure is counted as the commit's outcome).
   Result<VersionedTable::ScanBatch> scan_uncounted(VersionedTable& table, const KeyRange& range,
                                                    std::size_t max_rows);
   const StagedWrites* own_writes(const VersionedTable* table) const;
+
+ public:
+  // Whether it has written to the table (staged writes, not yet committed).
+  bool wrote(const VersionedTable& table) const {
+    const StagedWrites* own = own_writes(&table);
+    return own != nullptr && own->size() > 0;  // a statement rollback may leave it empty
+  }
+
+ private:
   bool has_writes() const;
   void check_active() const;
 
@@ -310,7 +324,14 @@ class Cursor {
   // empty batch with `more` false.
   Result<VersionedTable::ScanBatch> next(std::size_t max_rows);
 
-  bool exhausted() const noexcept { return state_ == State::kExhausted; }
+  bool exhausted() const noexcept { return state_ == State::kExhausted || drained_; }
+  // How many rollbacks that kept reads it has been through (0 or 1): rows a
+  // reader buffered before one may hold the transaction's own writes, so it
+  // drops them and restarts the cursor after the last row it returned (M5-6).
+  std::uint64_t rollbacks() const noexcept { return rollbacks_; }
+  // After such a rollback: read `range` (the unread rest, as the reader
+  // knows it) from the snapshot. Nothing in any other state.
+  void restart(KeyRange range);
   // Releases the registration; harmless when repeated.
   void close() noexcept;
 
@@ -327,6 +348,11 @@ class Cursor {
   void end(State state) noexcept;
 
   State state_ = State::kAttached;
+  // Its last batch came while attached: no more rows, but the registration is
+  // kept until the transaction ends, so a rollback that keeps reads can still
+  // read the snapshot for rows a reader buffered and must drop.
+  bool drained_ = false;
+  std::uint64_t rollbacks_ = 0;
   Transaction* txn_;  // while attached
   VersionedTable* table_;
   std::shared_ptr<const VersionedTable> kept_;  // the table, alive while the cursor is (see VersionedTable)
@@ -438,7 +464,11 @@ class TransactionManager {
   // Rolls back an active transaction. Rolling back one that a failed
   // commit already rolled back does nothing, so `if (!commit(t).ok())
   // rollback(t);` is safe; rolling back a committed one aborts.
-  void rollback(Transaction& txn);
+  // `keep_reads`: its open cursors read on from their snapshots, without
+  // the transaction's writes (SQLite 3.7.11+ trips only the write cursors at
+  // a ROLLBACK that changed no schema, sqlite3RollbackAll); otherwise they
+  // fail from their next fetch.
+  void rollback(Transaction& txn, bool keep_reads = false);
 
   Timestamp visible_ts() const { return snapshots_.visible_ts(); }
   SnapshotRegistry& snapshots() { return snapshots_; }
@@ -485,7 +515,7 @@ class TransactionManager {
                                   std::chrono::steady_clock::time_point::max());
 
  private:
-  void finish(Transaction& txn, Transaction::State state) noexcept;
+  void finish(Transaction& txn, Transaction::State state, bool keep_reads = false) noexcept;
   Status validate_and_install(Transaction& txn, Timestamp snapshot);
   static Result<bool> scan_still_current(const Transaction& txn, const Transaction::ScanEntry& scan);
   void install_and_publish(Transaction& txn) noexcept;

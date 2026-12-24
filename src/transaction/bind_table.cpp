@@ -33,6 +33,7 @@ sql::BindTable bind_table_of(const ResolvedTable& r) {
   sql::BindTable t;
   t.name = r.entry.name;
   t.rowid_alias = schema.rowid_alias;
+  t.autoincrement = schema.autoincrement;
   t.schema_table = r.entry.root_page == 1;
   bool not_null = false;
   bool generated = false;

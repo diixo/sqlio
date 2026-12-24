@@ -156,9 +156,21 @@ class Scanner {
 
   // The next row: true, or false at the end.
   Result<bool> next(Row* row) {
+    // A ROLLBACK that kept reads since the batch came: its unread rows may hold
+    // the transaction's own writes. Drop them and read the snapshot on from
+    // right after the last row returned, as SQLite re-seeks its cursor in the
+    // rolled-back tree (sqlite3BtreeTripAllCursors; M5-6).
+    if (cursor_ && cursor_->rollbacks() != rollbacks_seen_) {
+      rollbacks_seen_ = cursor_->rollbacks();
+      rows_.clear();
+      index_ = 0;
+      done_ = false;
+      cursor_->restart(last_key_ ? range_.resume_after(*last_key_) : range_);
+    }
     for (;;) {
       if (index_ < rows_.size()) {
         const VersionedTable::Row& r = rows_[index_++];
+        last_key_ = r.key;
         if (t_.rows == nullptr) {
           const Result<catalog::CatalogEntry> entry = catalog::decode_entry(r.value);
           if (!entry.ok()) return entry.status();
@@ -227,6 +239,8 @@ class Scanner {
   Access access_;
   const std::vector<bool>* wanted_;
   KeyRange range_;
+  std::optional<std::string> last_key_;  // the key of the last row returned
+  std::uint64_t rollbacks_seen_ = 0;     // cursor_->rollbacks() when the batch came
   std::size_t batch_size_ = kBatch;
   catalog::Catalog* catalog_ = nullptr;
   std::unique_ptr<Cursor> cursor_;
@@ -585,7 +599,8 @@ Status insert_row(const Context& c, const TableRows& t, const std::vector<Value>
     out->last_rowid = *rowid;
   } else {
     if (too_long) return kValueTooBig;
-    Result<std::int64_t> id = c.txn->insert_with_new_rowid(*t.rows, std::move(record));
+    Result<std::int64_t> id = c.txn->insert_with_new_rowid(*t.rows, std::move(record),
+                                                           /*random_when_full=*/!t.table->autoincrement);
     if (!id.ok()) return id.status();
     out->last_rowid = id.value();
   }

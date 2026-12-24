@@ -25,8 +25,10 @@
 //   IMMEDIATE and EXCLUSIVE take the exclusive-writer token (ADR-0008,
 //   M4-9): such a transaction never conflicts. Autocommit DDL that keeps
 //   conflicting runs once more as an exclusive transaction. A SELECT still reading when its transaction
-//   commits reads on (a cursor, ADR-0001); one whose transaction rolls
-//   back fails with ABORT (SQLITE_ABORT_ROLLBACK).
+//   commits reads on (a cursor, ADR-0001); one whose transaction is rolled
+//   back (ROLLBACK, an interrupted write) reads on from its snapshot unless
+//   the transaction changed the schema, else, and after a failed commit, it
+//   fails with ABORT (SQLITE_ABORT_ROLLBACK).
 // - A failed statement takes back only its own writes (spec §2.6); an
 //   interrupted INSERT, UPDATE or DELETE also rolls back the explicit
 //   transaction it ran in, as SQLite does.
@@ -141,7 +143,8 @@ class Session {
   friend class Statement;
 
   // Ends the explicit transaction: committed (statements reading in it read
-  // on through their cursors) or rolled back (they fail with ABORT).
+  // on through their cursors) or rolled back (they read on from their
+  // snapshots, or fail with ABORT if the transaction changed the schema).
   Status commit();
   void rollback();
   void count(const exec::WriteResult& result);
@@ -150,6 +153,9 @@ class Session {
   Database& db_;
   SessionOptions options_;
   std::unique_ptr<Transaction> txn_;
+  // A CREATE or DROP ran in txn_: its rollback ends the statements reading
+  // in it (SQLite trips every cursor when the schema changed).
+  bool schema_changed_ = false;
   std::set<Statement*> statements_;  // alive
   std::atomic<bool> interrupted_{false};
   std::int64_t changes_ = 0;

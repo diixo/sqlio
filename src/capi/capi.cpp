@@ -75,6 +75,18 @@ struct sqlio_db {
   std::unique_ptr<Database> memory_db;
   std::shared_ptr<Database> shared;
   std::unique_ptr<sqlio::api::Session> session;  // null after a failed open
+  // The session, for sqlio_interrupt and _is_interrupted, which take no
+  // guard: published once made (a deferred open makes it in a later call).
+  std::atomic<sqlio::api::Session*> live_session{nullptr};
+
+  // A file that is not a database opens all the same, as SQLite opens
+  // lazily: every prepare reads it again (it may have become one) and fails
+  // with NOTADB until it opens (M5-6). The path and options for that.
+  bool deferred = false;
+  std::string deferred_path;
+  sqlio::api::SharedOpenOptions deferred_options;
+  int timeout_ms = 0;  // the busy timeout, kept for a session made later
+  sqlio::Status deferred_error;  // the open's NOTADB
 
   std::atomic<bool> entered{false};
   // Extended code of the last call and its fixed text (null: errstr). Atomic
@@ -206,6 +218,7 @@ void start_session(sqlio_db* db, Database& engine, bool read_only) {
   options.limits = parse_limits(db->limits);
   options.max_value_size = static_cast<std::uint64_t>(db->limits[SQLIO_LIMIT_LENGTH]);
   db->session = std::make_unique<sqlio::api::Session>(engine, options);
+  db->live_session.store(db->session.get(), std::memory_order_release);
 }
 
 // The old row's texts go (before a step, and at reset).
@@ -258,6 +271,15 @@ int sqlio_open_v2(const char* filename, sqlio_db** out, int flags, const char* v
       options.create = target.create;
       sqlio::Result<std::shared_ptr<Database>> opened =
           sqlio::api::process_registry().open(target.path, options);
+      if (!opened.ok() && opened.status().code() == sqlio::StatusCode::kIncompatibleFormat) {
+        db->deferred = true;  // as SQLite: the first statement reports it
+        db->deferred_path = target.path;
+        db->deferred_options = options;
+        db->deferred_options.create = false;  // read again, never made anew (SQLite keeps its handle)
+        db->deferred_error = opened.status();
+        db->read_only = target.read_only;
+        return set_error(db, SQLIO_OK, nullptr);
+      }
       if (!opened.ok()) return fail(db, opened.status());
       db->shared = std::move(opened).value();
       engine = db->shared.get();
@@ -301,8 +323,21 @@ int sqlio_prepare_v2(sqlio_db* db, const char* sql, int nbyte, sqlio_stmt** out,
   if (out != nullptr) *out = nullptr;
   if (db == nullptr || out == nullptr || sql == nullptr) return SQLIO_MISUSE;
   Entered entered(db);
-  if (!entered.ok() || db->session == nullptr || db->zombie) return SQLIO_MISUSE;
+  if (!entered.ok() || db->zombie) return SQLIO_MISUSE;
   try {
+    if (db->session == nullptr && db->deferred) {  // a file read again, as SQLite reads it
+      sqlio::Result<std::shared_ptr<Database>> opened =
+          sqlio::api::process_registry().open(db->deferred_path, db->deferred_options);
+      // Still not a database, or gone: NOTADB, as SQLite's handle answers.
+      if (!opened.ok()) return fail(db, opened.status().code() == sqlio::StatusCode::kIncompatibleFormat
+                                            ? opened.status()
+                                            : db->deferred_error);
+      db->shared = std::move(opened).value();
+      db->deferred = false;
+      start_session(db, *db->shared, db->read_only);
+      if (db->timeout_ms > 0) db->session->set_timeout(std::chrono::milliseconds(db->timeout_ms));
+    }
+    if (db->session == nullptr) return SQLIO_MISUSE;
     std::size_t length = 0;
     if (nbyte < 0) {
       length = std::strlen(sql);
@@ -644,7 +679,8 @@ int sqlio_get_autocommit(sqlio_db* db) {
 int sqlio_txn_state(sqlio_db* db, const char* schema) {
   if (db == nullptr) return -1;
   Entered entered(db);
-  if (!entered.ok() || db->session == nullptr || !is_main(schema)) return -1;
+  if (!entered.ok() || !is_main(schema)) return -1;
+  if (db->session == nullptr) return db->deferred ? SQLIO_TXN_NONE : -1;  // a file not yet a database
   switch (db->session->txn_state()) {
     case sqlio::api::TxnState::kNone: return SQLIO_TXN_NONE;
     case sqlio::api::TxnState::kRead: return SQLIO_TXN_READ;
@@ -656,14 +692,17 @@ int sqlio_txn_state(sqlio_db* db, const char* schema) {
 int sqlio_db_readonly(sqlio_db* db, const char* name) {
   if (db == nullptr) return -1;
   Entered entered(db);
-  if (!entered.ok() || db->session == nullptr || !is_main(name)) return -1;
+  if (!entered.ok() || !is_main(name)) return -1;
+  if (db->session == nullptr) return db->deferred ? (db->read_only ? 1 : 0) : -1;  // from the open flags
   return db->read_only || !db->session->database().writable().ok() ? 1 : 0;
 }
 
 int sqlio_busy_timeout(sqlio_db* db, int milliseconds) {
   if (db == nullptr) return SQLIO_MISUSE;
   Entered entered(db);
-  if (!entered.ok() || db->session == nullptr) return SQLIO_MISUSE;
+  if (!entered.ok()) return SQLIO_MISUSE;
+  db->timeout_ms = milliseconds > 0 ? milliseconds : 0;
+  if (db->session == nullptr) return db->deferred ? SQLIO_OK : SQLIO_MISUSE;
   db->session->set_timeout(std::chrono::milliseconds(milliseconds > 0 ? milliseconds : 0));
   return SQLIO_OK;
 }
@@ -698,11 +737,14 @@ int sqlio_extended_result_codes(sqlio_db* db, int on) {
 
 void sqlio_interrupt(sqlio_db* db) {
   // Any thread: only the session's atomic flag is touched.
-  if (db != nullptr && db->session != nullptr) db->session->interrupt();
+  if (db == nullptr) return;
+  if (sqlio::api::Session* session = db->live_session.load(std::memory_order_acquire)) session->interrupt();
 }
 
 int sqlio_is_interrupted(sqlio_db* db) {
-  return db != nullptr && db->session != nullptr && db->session->is_interrupted() ? 1 : 0;
+  if (db == nullptr) return 0;
+  sqlio::api::Session* session = db->live_session.load(std::memory_order_acquire);
+  return session != nullptr && session->is_interrupted() ? 1 : 0;
 }
 
 int sqlio_errcode(sqlio_db* db) {

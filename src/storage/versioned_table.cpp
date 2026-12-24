@@ -16,6 +16,10 @@ bool is_expired(const std::atomic<bool>* expired) noexcept {
   return expired != nullptr && expired->load(std::memory_order_acquire);
 }
 
+// A read of a table a later commit dropped (its pages freed): SNAPSHOT_TOO_OLD
+// with its own message, not the long-reader limit's (SQL spec §9).
+constexpr Status kDroppedTable(StatusCode::kSnapshotTooOld, "the table was dropped by a later commit");
+
 }  // namespace
 
 namespace {
@@ -77,7 +81,11 @@ Lookup VersionedTable::get(std::string_view key, Timestamp snapshot,
   SQLIO_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
   Lookup lookup;
-  if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
+  if (dropped_.load()) {  // after the latch: see the class comment
+    lookup.error = kDroppedTable;
+    return lookup;
+  }
+  if (is_expired(expired)) {
     lookup.expired = true;
     return lookup;
   }
@@ -117,7 +125,12 @@ VersionedTable::ScanBatch VersionedTable::scan(const KeyRange& range, Timestamp 
   SQLIO_CHECK(max_rows > 0, "scan batch size must be positive");
   SQLIO_TEST_POINT("storage.versioned_table.read.before_latch");
   std::shared_lock<SharedLatch> guard(latch_);
-  if (dropped_.load() || is_expired(expired)) {  // after the latch: see the class comment
+  if (dropped_.load()) {  // after the latch: see the class comment
+    ScanBatch batch;
+    batch.error = kDroppedTable;
+    return batch;
+  }
+  if (is_expired(expired)) {
     ScanBatch batch;
     batch.expired = true;
     return batch;

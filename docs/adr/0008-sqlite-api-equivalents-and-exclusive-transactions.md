@@ -50,10 +50,10 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `ERROR` (added in M4-1: a syntax error, an unknown table, column or function, a wrong argument count, a function error such as `abs` overflow, and the limits SQLite reports this way) | `SQLITE_ERROR` | `OperationalError` |
 | `FULL` (added in M4-1: no rowid left) | `SQLITE_FULL` | `OperationalError` |
 | `INTERRUPTED` | `SQLITE_INTERRUPT` | `OperationalError` |
-| `ABORT` (added in M4-8: a SELECT whose transaction was rolled back under it) | `SQLITE_ABORT_ROLLBACK` | `OperationalError` |
+| `ABORT` (added in M4-8: a SELECT whose transaction was rolled back under it; since M5-6 only after a schema change or a failed commit, as a `ROLLBACK` or an interrupted write of other transactions lets it read on) | `SQLITE_ABORT_ROLLBACK` | `OperationalError` |
 | `IO_ERROR`, `COMMIT_OUTCOME_UNKNOWN` | `SQLITE_IOERR`; extended: `SQLITE_IOERR` for `IO_ERROR`, `SQLITE_IOERR_FSYNC` for `COMMIT_OUTCOME_UNKNOWN` (chosen in M4-10) | `OperationalError` |
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
-| `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` | `DatabaseError` |
+| `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` (since M5-6 at the first statement, not at open, as SQLite opens lazily) | `DatabaseError` |
 | `UNSUPPORTED` on a file that is read-only for sqlio | `SQLITE_READONLY` | `OperationalError` |
 | `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` (M5-4: SQLite reports a statement it cannot run as `SQLITE_ERROR`, which CPython raises as `OperationalError`; `NotSupportedError` is for what the Python layer itself refuses, such as `detect_types`) |
 | `LIMIT_EXCEEDED` | `SQLITE_TOOBIG` for an SQL text or a value that is too long; `SQLITE_RANGE` for a bind index out of range; `SQLITE_ERROR` for the limits SQLite reports so (too many columns, a `?NNN` out of range, an expression too deep; M4-1) | `DataError` for `SQLITE_TOOBIG`, `InterfaceError` for `SQLITE_RANGE` (as CPython), `OperationalError` for `SQLITE_ERROR` |

@@ -400,13 +400,39 @@ TEST(SessionTest, ASelectReadsOnAfterCommitAndAbortsAfterRollback) {
   EXPECT_EQ(rows, 301) << "every row, its own insert included";
   EXPECT_EQ(last, 1000);
 
+  // A ROLLBACK that changed no schema: the SELECT reads on from its snapshot,
+  // without the transaction's writes (SQLite 3.7.11+, sqlite3RollbackAll; M5-6).
   ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
   ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(session.prepare("UPDATE t SET v = 'gone' WHERE id = 300")).value()->step().ok());
+  ASSERT_TRUE(std::move(session.prepare("ROLLBACK")).value()->step().ok());
+  EXPECT_EQ(select->column(0).integer, 1) << "the row stays until the next step";
+  rows = 1;
+  for (;;) {
+    Result<bool> row = select->step();
+    ASSERT_TRUE(row.ok()) << row.status().to_string();
+    if (!row.value()) break;
+    ++rows;
+  }
+  EXPECT_EQ(rows, 301) << "read on to the end";
+
+  // One that changed the schema: the SELECT fails, as SQLite trips every cursor.
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(session.prepare("CREATE TABLE z(a)")).value()->step().ok());
   ASSERT_TRUE(std::move(session.prepare("ROLLBACK")).value()->step().ok());
   EXPECT_EQ(select->column(0).integer, 1) << "the row stays until the next step";
   EXPECT_EQ(select->step().status().code(), StatusCode::kAbort) << "SQLITE_ABORT_ROLLBACK";
   EXPECT_EQ(select->column(0).type, Value::Type::kNull) << "no row after the failed step";
   EXPECT_TRUE(select->step().value()) << "then it runs again";
+
+  // DDL in autocommit before the transaction does not count.
+  select->reset();
+  ASSERT_TRUE(std::move(session.prepare("CREATE TABLE y(a)")).value()->step().ok());
+  ASSERT_TRUE(std::move(session.prepare("BEGIN")).value()->step().ok());
+  ASSERT_TRUE(select->step().value());
+  ASSERT_TRUE(std::move(session.prepare("ROLLBACK")).value()->step().ok());
+  EXPECT_TRUE(select->step().value()) << "reads on";
 }
 
 // A SELECT reading in a transaction whose COMMIT fails fails with ABORT:

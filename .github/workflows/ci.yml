@@ -105,6 +105,32 @@ jobs:
           "$py" -c "import sys; assert sys.version_info[:2] == (3, 14), sys.version"
           "$py" -m pytest -v
 
+  python-differential:
+    # The differential tests against sqlite3 (roadmap M5-6) need SQLite 3.55.0
+    # under it, the version sqlio follows; a CPython that uv installs
+    # (python-build-standalone) has it, where setup-python's may carry an older
+    # SQLite. SQLIO_REQUIRE_SQLITE_355 makes those tests fail rather than skip.
+    name: Python against SQLite 3.55 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install uv and a CPython whose sqlite3 has SQLite 3.55
+        run: |
+          python -m pip install uv==0.14.0
+          uv python install 3.14.11
+          uv venv -p 3.14.11 .venv
+          .venv/bin/python -c "import sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == '3.55.0'"
+      - name: Build and run the tests
+        env:
+          SQLIO_REQUIRE_SQLITE_355: "1"
+        run: |
+          uv pip install -p .venv ".[test]"
+          .venv/bin/python -m pytest -v -p no:cacheprovider
+
   python-asan:
     # The native module's reference counts and lifetimes (roadmap M5-2) under
     # AddressSanitizer and UBSan: the module built with them, their runtimes

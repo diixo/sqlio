@@ -151,17 +151,28 @@ Status Session::commit() {
   }
   record(*txn_);
   txn_.reset();
+  schema_changed_ = false;
   if (committed.ok()) db_.after_commit();
   return committed;
 }
 
+// As sqlite3RollbackAll: a SELECT still reading in the transaction reads on
+// from its snapshot, without the transaction's writes, unless the
+// transaction changed the schema; then it fails with ABORT_ROLLBACK.
 void Session::rollback() {
+  const bool keep_reads = !schema_changed_;
   for (Statement* s : statements_) {
-    if (s->reading_ == txn_.get()) s->abort();
+    if (s->reading_ != txn_.get()) continue;
+    if (keep_reads) {
+      s->reading_ = nullptr;  // no longer the session's transaction
+    } else {
+      s->abort();
+    }
   }
-  db_.manager().rollback(*txn_);
+  db_.manager().rollback(*txn_, keep_reads);
   record(*txn_);
   txn_.reset();
+  schema_changed_ = false;
 }
 
 void Session::record(const Transaction& txn) noexcept {
@@ -348,6 +359,7 @@ Result<bool> Statement::start() {
   switch (st.kind) {
     case sql::StatementKind::kBegin: {
       if (session_.txn_) return kNested;
+      session_.schema_changed_ = false;  // DDL of earlier autocommit statements does not count
       if (st.mode == sql::TransactionMode::kDeferred) {
         session_.txn_ = db.manager().begin();
       } else {
@@ -439,15 +451,24 @@ Result<bool> Statement::start() {
 Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
   const sql::Statement& st = parsed_.statement;
   Database& db = session_.db_;
+  // The schema changed when the DDL wrote to the catalog, as SQLite's
+  // DBFLAG_SchemaChange (OP_SetCookie): not for IF [NOT] EXISTS that finds
+  // nothing to do, nor for DDL that fails.
+  const auto note_schema_change = [&](const Status& done) {
+    if (!done.ok()) return done;
+    const Result<catalog::Catalog*> catalog = db.catalog();
+    if (catalog.ok() && txn.wrote(catalog.value()->table())) session_.schema_changed_ = true;
+    return done;
+  };
   if (st.kind == sql::StatementKind::kCreateTable) {
     const Status fits = create_text_fits(db, txn, st.create_table, text_, session_.options_.max_value_size);
     if (!fits.ok()) return fits;
-    return db.create_table(txn, st.create_table, text_);
+    return note_schema_change(db.create_table(txn, st.create_table, text_));
   }
   if (st.kind == sql::StatementKind::kDropTable) {
     const Status schema = drop_schema(st.drop_table.table.schema);
     if (!schema.ok()) return schema;
-    return db.drop_table(txn, st.drop_table.table.name, st.drop_table.if_exists);
+    return note_schema_change(db.drop_table(txn, st.drop_table.table.name, st.drop_table.if_exists));
   }
   const Status bound = bind_in(txn);
   if (!bound.ok()) return bound;

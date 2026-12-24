@@ -288,6 +288,9 @@ TEST(DdlTest, AUserOfADroppedTableConflictsAndOldSnapshotsExpire) {
   EXPECT_EQ(db->manager().commit(*blind).code(), StatusCode::kConflict);
   EXPECT_EQ(reader->get(*t, encode_rowid(1)).status().code(), StatusCode::kSnapshotTooOld);
   EXPECT_EQ(reader->scan(*t, KeyRange::all(), 10).status().code(), StatusCode::kSnapshotTooOld);
+  // Its own message, not the long-reader limit's (M5-6).
+  EXPECT_STREQ(reader->get(*t, encode_rowid(1)).status().message(), "the table was dropped by a later commit");
+  EXPECT_STREQ(reader->scan(*t, KeyRange::all(), 10).status().message(), "the table was dropped by a later commit");
   db->manager().rollback(*reader);
   EXPECT_EQ(db->table("t").status().code(), StatusCode::kNotFound);
 }
