@@ -60,6 +60,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[test]"
+          python -c "from sqlio import _sqlio; assert not hasattr(_sqlio, '_test_fail_syncs'), 'a test hook in a wheel'"
           python -m pytest -v
       - name: Build the wheel and check its tag
         run: |
@@ -103,6 +104,7 @@ jobs:
           if [ -x v314/bin/python ]; then py=v314/bin/python; else py=v314/Scripts/python.exe; fi
           "$py" -m pip install dist/sqlio-*-cp311-abi3-*.whl pytest
           "$py" -c "import sys; assert sys.version_info[:2] == (3, 14), sys.version"
+          "$py" -c "from sqlio import _sqlio; assert not hasattr(_sqlio, '_test_fail_syncs'), 'a test hook in a wheel'"
           "$py" -m pytest -v
 
   python-differential:
@@ -133,7 +135,8 @@ jobs:
 
   python-asan:
     # The native module's reference counts and lifetimes (roadmap M5-2) under
-    # AddressSanitizer and UBSan: the module built with them, their runtimes
+    # AddressSanitizer and UBSan, with the engine's test points (M5-7: injected
+    # sync failures): the module built with them, their runtimes
     # preloaded into a stock CPython (not instrumented, so leaks are off), its
     # small objects taken from malloc rather than pymalloc arenas, which ASan
     # cannot see into.
@@ -156,13 +159,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -v ".[test]" \
             -C cmake.build-type=Debug \
+            -C cmake.define.SQLIO_TEST_POINTS=ON \
             -C "cmake.define.CMAKE_C_FLAGS=$SAN" \
             -C "cmake.define.CMAKE_CXX_FLAGS=$SAN" \
             -C "cmake.define.CMAKE_MODULE_LINKER_FLAGS=$SAN"
           so=$(ls "$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"/sqlio/_sqlio*.so)
           nm -D "$so" | grep -q __asan_report || { echo "the module is not instrumented"; exit 1; }
           LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" \
-          PYTHONMALLOC=malloc ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 \
+          SQLIO_REQUIRE_TEST_POINTS=1 PYTHONMALLOC=malloc ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 \
             python -m pytest -v -p no:cacheprovider
 
   build-test:

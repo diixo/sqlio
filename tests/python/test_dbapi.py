@@ -504,3 +504,27 @@ def test_parameter_lookup_runs_without_the_connection_lock():
     assert not runner.is_alive(), "deadlocked on the connection"
     assert result == [[(42,)]]
     con.close()
+
+
+def test_a_close_between_two_sections_of_a_call_is_a_programming_error():
+    # User code runs between the sections of a call that hold the connection's
+    # lock; a close there (here from that code itself) leaves the rest of the
+    # call a closed database: the DB-API's error, never another (M5-7).
+    con = sqlio.connect(":memory:", check_same_thread=False)
+    con.execute("CREATE TABLE t(a)")
+
+    def rows():
+        yield (1,)
+        con.close()
+        yield (2,)
+
+    with pytest.raises(sqlio.ProgrammingError, match="closed database"):
+        con.executemany("INSERT INTO t VALUES (?)", rows())
+
+    con = sqlio.connect(":memory:", check_same_thread=False)
+    con.execute("CREATE TABLE t(a)")
+    con.executemany("INSERT INTO t VALUES (?)", [("x",), ("y",)])
+    cur = con.execute("SELECT a FROM t")
+    con.text_factory = lambda b: (con.close(), b.decode())[1]
+    with pytest.raises(sqlio.ProgrammingError, match="closed database"):
+        cur.fetchall()

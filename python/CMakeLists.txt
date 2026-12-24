@@ -11,6 +11,11 @@ find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.SABIModule)
 Python_add_library(_sqlio MODULE USE_SABI 3.11 WITH_SOABI src/module.cpp)
 target_link_libraries(_sqlio PRIVATE sqlio::sqlio)
 target_include_directories(_sqlio PRIVATE "${PROJECT_SOURCE_DIR}/include")
+if(SQLIO_TEST_POINTS)
+  # Test builds only (roadmap M5-7): _test_fail_syncs registers a handler at
+  # an engine test point, the one call outside the C ABI. Wheels have none.
+  target_include_directories(_sqlio PRIVATE "${PROJECT_SOURCE_DIR}/src")
+endif()
 sqlio_configure_target(_sqlio)  # the project's warnings (errors only with SQLIO_WARNINGS_AS_ERRORS)
 
 install(TARGETS _sqlio LIBRARY DESTINATION sqlio RUNTIME DESTINATION sqlio)

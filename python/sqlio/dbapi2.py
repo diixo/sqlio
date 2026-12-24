@@ -552,6 +552,7 @@ class Cursor:
             for parameters in parameters_iter:
                 values, error = stmt.resolve(parameters)  # user code: no lock
                 with lock:
+                    conn._check_open()  # another thread may have closed it meanwhile
                     stmt.bind(values, error)
                     if stmt.native is None:
                         break  # stepping no statement reports no error (sqlite3_step(NULL))
@@ -600,7 +601,7 @@ class Cursor:
             if conn._autocommit == LEGACY_TRANSACTION_CONTROL and not conn._native_autocommit():
                 conn._exec("COMMIT")
             with _translate:
-                conn._native.executescript(sql_script)
+                conn._engine().executescript(sql_script)
         return self
 
     def _fetch_row(self):
@@ -622,6 +623,7 @@ class Cursor:
                 parts = conn._row_parts(stmt.native)
             row = conn._apply_text_factory(*parts)
             with conn._lock:
+                conn._check_open()  # another thread may have closed it meanwhile
                 if self._statement is stmt:  # not dropped meanwhile
                     try:
                         with _translate:
@@ -845,6 +847,14 @@ class Connection:
                 f"The object was created in thread id {self._thread_ident} and this is "
                 f"thread id {threading.get_ident()}.")
 
+    def _engine(self):
+        """The engine connection; ProgrammingError once closed, also by another
+        thread between two of a call's sections (each under the lock)."""
+        native = self._native
+        if native is None:
+            self._check_open()
+        return native
+
     def _check_open(self):
         if not self._initialized:
             raise ProgrammingError("Base Connection.__init__ not called.")
@@ -856,7 +866,7 @@ class Connection:
     def _exec(self, sql):
         """Runs one statement to its end (connection_exec_stmt)."""
         with _translate:
-            stmt, _ = self._native.prepare(sql)
+            stmt, _ = self._engine().prepare(sql)
             if stmt is not None:
                 try:
                     while stmt.step():
@@ -866,20 +876,20 @@ class Connection:
 
     def _native_autocommit(self):
         with _translate:
-            return self._native.autocommit()
+            return self._engine().autocommit()
 
     def _changes(self):
         with _translate:
-            return self._native.changes()
+            return self._engine().changes()
 
     def _last_insert_rowid(self):
         with _translate:
-            return self._native.last_insert_rowid()
+            return self._engine().last_insert_rowid()
 
     def _check_length(self, sql, size=None):
         """DataError past SQLITE_LIMIT_SQL_LENGTH; `size`: the text's UTF-8 bytes."""
         with _translate:
-            limit = self._native.limit(_sqlio.LIMIT_SQL_LENGTH, -1)
+            limit = self._engine().limit(_sqlio.LIMIT_SQL_LENGTH, -1)
         if len(sql) > limit // 4 and (size if size is not None else len(sql.encode("utf-8"))) > limit:
             raise DataError("query string is too large")
 
@@ -891,7 +901,7 @@ class Connection:
         if "\0" in sql:
             raise ProgrammingError("the query contains a null character")
         with _translate:
-            native, tail = self._native.prepare(sql)
+            native, tail = self._engine().prepare(sql)
             if _lstrip_sql(tail) is not None:
                 if native is not None:
                     native.finalize()
@@ -1038,7 +1048,7 @@ class Connection:
         with self._lock:
             self._check_open()
             with _translate:
-                old = self._native.limit(category, limit)
+                old = self._engine().limit(category, limit)
         if old < 0:
             raise ProgrammingError("'category' is out of bounds")
         return old
@@ -1070,7 +1080,7 @@ class Connection:
         with self._lock:
             self._check_open()
             with _translate:
-                return self._native.total_changes()
+                return self._engine().total_changes()
 
     @property
     def isolation_level(self):

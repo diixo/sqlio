@@ -42,10 +42,17 @@
 
 #include "sqlio/sqlio.h"
 
+#if defined(SQLIO_TEST_POINTS) && SQLIO_TEST_POINTS
+#include "core/test_points.h"  // test builds only (see test_fail_syncs)
+#endif
+
 #include <climits>
 #include <cstddef>
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <stdexcept>
+#include <thread>
 #include <mutex>
 #include <new>
 #include <string>
@@ -862,6 +869,52 @@ PyObject* sourceid(PyObject* /*module*/, PyObject* /*unused*/) {
 // tells a sequence of parameters from a mapping.
 PyObject* is_sequence(PyObject* /*module*/, PyObject* arg) { return PyBool_FromLong(PySequence_Check(arg)); }
 
+#if defined(SQLIO_TEST_POINTS) && SQLIO_TEST_POINTS
+// _test_fail_syncs(count, hold_ms=0): the next `count` WAL syncs fail as a
+// sync that threw does, so the commit's outcome is unknown (IOERR_FSYNC); with
+// `hold_ms`, every sync first waits that long (without the GIL), so other
+// commits queue behind it and other threads run meanwhile. (0, 0) removes the
+// handler. Test builds only (roadmap M5-7: an unknown outcome is never
+// reported as success); wheels, built without test points, have no such
+// function.
+std::atomic<long> g_failing_syncs{0};
+std::atomic<long> g_sync_hold_ms{0};
+sqlio::test_points::ScopedHandler* g_sync_handler = nullptr;  // under the GIL
+
+PyObject* test_fail_syncs(PyObject* /*module*/, PyObject* args) {
+  long count = 0;
+  long hold_ms = 0;
+  if (!PyArg_ParseTuple(args, "l|l:_test_fail_syncs", &count, &hold_ms)) return nullptr;
+  g_failing_syncs.store(count > 0 ? count : 0);
+  g_sync_hold_ms.store(hold_ms > 0 ? hold_ms : 0);
+  if (count <= 0 && hold_ms <= 0) {
+    if (g_sync_handler != nullptr) {
+      sqlio::test_points::ScopedHandler* handler = g_sync_handler;
+      g_sync_handler = nullptr;
+      Py_BEGIN_ALLOW_THREADS  // its destructor waits for handlers still running
+      delete handler;
+      Py_END_ALLOW_THREADS
+    }
+    Py_RETURN_NONE;
+  }
+  if (g_sync_handler == nullptr) {
+    try {
+      g_sync_handler = new sqlio::test_points::ScopedHandler("storage.wal.sync.leading", [] {
+        const long hold = g_sync_hold_ms.load();
+        if (hold > 0) std::this_thread::sleep_for(std::chrono::milliseconds(hold));
+        long left = g_failing_syncs.load();
+        while (left > 0 && !g_failing_syncs.compare_exchange_weak(left, left - 1)) {
+        }
+        if (left > 0) throw std::runtime_error("injected sync failure");
+      });
+    } catch (const std::bad_alloc&) {
+      return PyErr_NoMemory();
+    }
+  }
+  Py_RETURN_NONE;
+}
+#endif
+
 // complete(sql: str) -> bool, as sqlite3_complete.
 PyObject* complete(PyObject* /*module*/, PyObject* arg) {
   if (!PyUnicode_Check(arg)) return PyErr_Format(PyExc_TypeError, "sql must be str");
@@ -885,6 +938,10 @@ PyMethodDef kMethods[] = {
     {"errstr", errstr, METH_O, "The English text of a result code (sqlio_errstr)."},
     {"complete", complete, METH_O, "complete(sql) -> whether it ends with a complete statement."},
     {"is_sequence", is_sequence, METH_O, "is_sequence(obj) -> PySequence_Check(obj)."},
+#if defined(SQLIO_TEST_POINTS) && SQLIO_TEST_POINTS
+    {"_test_fail_syncs", test_fail_syncs, METH_VARARGS,
+     "_test_fail_syncs(count, hold_ms=0): fail the next count WAL syncs, hold each (tests)."},
+#endif
     {nullptr, nullptr, 0, nullptr},
 };
 
