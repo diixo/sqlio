@@ -11,7 +11,7 @@ Databases are stored in SQLite format 3 and SQLite's WAL format: files created b
 
 sqlio is an independent project. It is not affiliated with, sponsored by or endorsed by the SQLite project or its authors, and it does not contain or run SQLite code.
 
-**Status: milestones M0–M5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23; Gate M5, the Python driver, on 2026-12-24, with the first release, sqlio 0.0.1); the next milestone is M6, Django.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlio_*`), a C++ façade and the Python package `sqlio`, with concurrent writers, checked by differential tests against the pinned SQLite and CPython's `sqlite3`; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). It is alpha: do not use it for data you cannot lose.
+**Status: milestones M0–M5 are done (Gate M4, SQL MVP, and Gate M4.5, C++ performance, passed on 2026-12-23; Gate M5, the Python driver, on 2026-12-24, with the first release, sqlio 0.0.1); M6, Django, is under way: user functions, adapters and converters (`detect_types`), `column_decltype` and named shared in-memory databases came with sqlio 0.0.2.** A single-table SQL subset (CREATE/DROP TABLE, INSERT, SELECT, UPDATE, DELETE, transactions) runs through a C ABI (`sqlio_*`), a C++ façade and the Python package `sqlio`, with concurrent writers, checked by differential tests against the pinned SQLite and CPython's `sqlite3`; see the [compatibility matrix](docs/compatibility/matrix.md) and the [SQL subset](docs/sql/spec.md). It is alpha: do not use it for data you cannot lose.
 
 ## Python
 

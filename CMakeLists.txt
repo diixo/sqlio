@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(sqlio
-  VERSION 0.0.1
+  VERSION 0.0.2
   DESCRIPTION "Embedded SQL database engine with concurrent write transactions"
   LANGUAGES C CXX)
 
