@@ -20,6 +20,7 @@ statement: the called names that are not sqlio's functions.
 """
 
 import collections
+from contextlib import closing
 import json
 import re
 import sqlite3
@@ -30,7 +31,7 @@ import sqlio
 # The scalar functions of the SQL subset (sql/spec.md §4) and LIKE.
 SQLIO_FUNCTIONS = {
     "abs", "coalesce", "ifnull", "length", "lower", "upper", "nullif",
-    "round", "substr", "substring", "typeof", "like",
+    "round", "substr", "substring", "typeof", "like", "quote", "sqlite_compileoption_used",
 }
 SQL_WORDS = {
     "in", "values", "exists", "not", "and", "or", "as", "on", "using", "cast",
@@ -65,6 +66,10 @@ def first_word(sql):
     return head
 
 
+def quote_identifier(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
 def simplified_tables(groups):
     """CREATE TABLE statements of columns only, from every table created."""
     tables = {}
@@ -72,24 +77,22 @@ def simplified_tables(groups):
         sample = group["sample"]
         if first_word(sample) != "CREATE TABLE":
             continue
-        probe = sqlite3.connect(":memory:")
-        try:
-            probe.execute(sample)
-        except sqlite3.Error:
-            continue
-        for (name,) in probe.execute("SELECT name FROM sqlite_schema WHERE type = 'table'"):
-            if name in tables or name.startswith("sqlite_"):
+        with closing(sqlite3.connect(":memory:")) as probe:
+            try:
+                probe.execute(sample)
+            except sqlite3.Error:
                 continue
-            cols = probe.execute(f'PRAGMA table_xinfo("{name}")').fetchall()
-            pks = [c for c in cols if c[5]]
-            parts = []
-            for _cid, cname, ctype, _notnull, _default, pk, _hidden in cols:
-                decl = f'"{cname}" {ctype}'.rstrip()
-                if pk and len(pks) == 1 and ctype.upper() == "INTEGER":
-                    decl = f'"{cname}" INTEGER PRIMARY KEY'
-                parts.append(decl)
-            tables[name] = f'CREATE TABLE "{name}" ({", ".join(parts)})'
-        probe.close()
+            for (name,) in probe.execute("SELECT name FROM sqlite_schema WHERE type = 'table'"):
+                if name in tables or name.startswith("sqlite_"):
+                    continue
+                cols = probe.execute("SELECT * FROM pragma_table_xinfo(?)", (name,)).fetchall()
+                pks = [c for c in cols if c[5]]
+                parts = []
+                for _cid, cname, ctype, _notnull, _default, pk, _hidden in cols:
+                    if pk and len(pks) == 1 and ctype.upper() == "INTEGER":
+                        ctype = "INTEGER PRIMARY KEY"
+                    parts.append(f"{quote_identifier(cname)} {ctype}".rstrip())
+                tables[name] = f'CREATE TABLE {quote_identifier(name)} ({", ".join(parts)})'
     return tables
 
 
