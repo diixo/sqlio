@@ -417,13 +417,10 @@ class _Statement:
             except _sqlio.Error:
                 pass
 
-    def resolve(self, parameters):
-        """The parameters' values, in order, looked up from a sequence or a
-        dict (cursor.c, bind_parameters, as CPython 3.14: a sequence for named
-        placeholders is an error). This runs user code (len, __getitem__,
-        __missing__), so the caller holds no lock. Returns (values, error):
-        CPython binds each value before it looks up the next, so an error met
-        while looking up is raised after the values before it are bound."""
+    def bind(self, conn, parameters):
+        """Bind each value before looking up or adapting the next, as in
+        cursor.c. User code runs outside the connection lock while this
+        statement stays reserved by the cursor."""
         needed = len(self.names)
         if type(parameters) in (tuple, list) or (
                 not isinstance(parameters, dict) and _sqlio.is_sequence(parameters)):
@@ -432,53 +429,38 @@ class _Statement:
                 raise ProgrammingError(
                     "Incorrect number of bindings supplied. The current statement uses "
                     f"{needed}, and there are {supplied} supplied.")
-            values = []
             for i in range(supplied):
                 if self.named:
                     name = self.names[i]
                     if name is not None and name[0] != "?":
-                        return values, ProgrammingError(
+                        raise ProgrammingError(
                             f"Binding {i + 1} ('{name}') is a named parameter, but you supplied a "
                             "sequence which requires nameless (qmark) placeholders.")
-                try:
-                    values.append(_bound_value(parameters[i]))  # an adapter is user code too
-                except Exception as e:  # noqa: BLE001 - raised after the binds before it
-                    return values, e
-            return values, None
+                self._bind_one(conn, i + 1, parameters[i])
+            return
         if isinstance(parameters, dict):
-            values = []
             for i, name in enumerate(self.names, start=1):
                 if name is None:
-                    return values, ProgrammingError(
+                    raise ProgrammingError(
                         f"Binding {i} has no name, but you supplied a dictionary "
                         "(which has only names).")
                 key = name[1:]  # without its prefix
                 try:
                     value = parameters[key]
                 except KeyError:
-                    return values, ProgrammingError(
-                        f"You did not supply a value for binding parameter :{key}.")
-                except Exception as e:  # noqa: BLE001
-                    return values, e
-                try:
-                    values.append(_bound_value(value))
-                except Exception as e:  # noqa: BLE001
-                    return values, e
-            return values, None
+                    raise ProgrammingError(
+                        f"You did not supply a value for binding parameter :{key}.") from None
+                self._bind_one(conn, i, value)
+            return
         raise ProgrammingError("parameters are of unsupported type")
 
-    def bind(self, values, error):
-        """Binds what resolve() gave (under the connection's lock), then
-        raises the error it met, if any."""
-        for i, value in enumerate(values, start=1):
-            self._bind_one(i, value)
-        if error is not None:
-            raise error
-
-    def _bind_one(self, index, value):
+    def _bind_one(self, conn, index, original):
+        value = _bound_value(original)
         try:
-            with _translate:
-                self.native.bind(index, value)
+            with conn._lock:
+                conn._check_open()
+                with _translate:
+                    self.native.bind(index, value)
         except TypeError:
             raise ProgrammingError(
                 f"Error binding parameter {index}: type '{_type_name(value)}' "
@@ -716,10 +698,9 @@ class Cursor:
                     conn._exec("BEGIN " + conn._isolation_level)
             pending = False  # whether the last run stopped at a row
             for parameters in parameters_iter:
-                values, error = stmt.resolve(parameters)  # user code: no lock
+                stmt.bind(conn, parameters)
                 with lock:
                     conn._check_open()  # another thread may have closed it meanwhile
-                    stmt.bind(values, error)
                     if stmt.native is None:
                         break  # stepping no statement reports no error (sqlite3_step(NULL))
                     with _translate:
@@ -1008,6 +989,8 @@ class Connection:
             self._lock = threading.RLock()
         with self._lock:  # another thread never sees it half made
             if self._native is not None:  # __init__ called again
+                with _translate:
+                    self._native.check_not_recursive()
                 self._initialized = False
                 self._drop_cache()
                 self._close_native()
@@ -1237,6 +1220,9 @@ class Connection:
         if not self._initialized:
             raise ProgrammingError("Base Connection.__init__ not called.")
         with self._lock:
+            if self._native is not None:
+                with _translate:
+                    self._native.check_not_recursive()
             self._drop_cache()
             self._close_native()
 

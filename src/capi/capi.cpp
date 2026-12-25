@@ -858,22 +858,21 @@ int sqlio_create_function_v2(sqlio_db* db, const char* name, int nArg, int eText
   } else {
     return refuse(set_error(db, SQLIO_MISUSE, nullptr));
   }
-  const bool removing = xFunc == nullptr && xStep == nullptr;
-  // What sqlite3CreateFunc checks with sqlite3FindFunction(..., 0): the
-  // function a call with nArg arguments would use now, if it has exactly
-  // nArg and an implementation (a removed entry wins the lookup and counts
-  // as none; with no entry of the connection, a built-in one).
-  const std::shared_ptr<const sqlio::sql::FunctionDef> current = registry->find(name, nArg);
-  const bool builtin = current == nullptr && sqlio::sql::is_builtin_function(name, nArg);
-  const bool existing = builtin || (current != nullptr && current->impl != nullptr && current->arguments == nArg);
-  if (existing) {
-    if (db->session != nullptr && db->session->has_active_statement()) {
-      return refuse(set_error(db, SQLIO_BUSY, "unable to delete/modify user-function due to active statements"));
-    }
-  } else if (removing) {
-    return refuse(set_error(db, SQLIO_OK, nullptr));  // nothing to remove: a no-op, as in SQLite
-  }
   try {
+    const bool removing = xFunc == nullptr && xStep == nullptr;
+    // Even the lookup can allocate when normalizing a long name. As in
+    // sqlite3CreateFunc, only a live definition with this exact arity
+    // counts as existing. A removed entry hides the built-in.
+    const auto current = registry->find(name, nArg);
+    const bool builtin = current == nullptr && sqlio::sql::is_builtin_function(name, nArg);
+    const bool existing = builtin || (current != nullptr && current->impl != nullptr && current->arguments == nArg);
+    if (existing) {
+      if (db->session != nullptr && db->session->has_active_statement()) {
+        return refuse(set_error(db, SQLIO_BUSY, "unable to delete/modify user-function due to active statements"));
+      }
+    } else if (removing) {
+      return refuse(set_error(db, SQLIO_OK, nullptr));  // nothing to remove
+    }
     if (removing) {
       // An entry without an implementation stays and hides any built-in
       // (SQLite's removed FuncDef); the old definition's xDestroy runs
@@ -892,6 +891,7 @@ int sqlio_create_function_v2(sqlio_db* db, const char* name, int nArg, int eText
     def.keeps_retry = (eTextRep & (SQLIO_DETERMINISTIC | SQLIO_INNOCUOUS)) != 0;  // ADR-0008
     def.aggregate = xStep != nullptr;
     def.impl = std::make_shared<CFunction>(xFunc, pApp, xDestroy);
+    xDestroy = nullptr;  // CFunction now owns pApp, including if put throws.
     registry->put(std::move(def));
   } catch (...) {
     return refuse(no_memory(db));

@@ -104,20 +104,16 @@ PyObject* raise_finalized() { return raise_error("cannot operate on a finalized 
 
 // --- Pinned values ----------------------------------------------------------------
 
-// What a parameter's bound value pins: a str (its UTF-8 is read in place) or
-// a buffer view.
+// What a parameter's bound value pins: a str (its UTF-8 is read in place).
+// A buffer is copied when bound (sqlio_bind_blob always copies), so its view
+// is released at once and the object stays free to change or resize, as
+// with sqlite3's SQLITE_TRANSIENT.
 struct Held {
-  PyObject* object = nullptr;  // a str (a strong reference), or the buffer's exporter
-  Py_buffer view{};
-  bool is_buffer = false;
+  PyObject* object = nullptr;  // a str (a strong reference)
 };
 
 void release(Held& h) {
-  if (h.is_buffer) {
-    PyBuffer_Release(&h.view);  // drops the view's reference to its exporter
-  } else {
-    Py_XDECREF(h.object);
-  }
+  Py_XDECREF(h.object);
   h = Held{};
 }
 
@@ -278,6 +274,13 @@ PyObject* connect(PyObject* /*module*/, PyObject* args) {
   sqlio_extended_result_codes(db, 1);
   c->db = db;
   return reinterpret_cast<PyObject*>(c);
+}
+
+// Reject a recursive close or reinitialization before the Python wrapper
+// drops the statement cache or detaches the live native handle.
+PyObject* connection_check_not_recursive(PyObject* self, PyObject* /*unused*/) {
+  if (as_connection(self)->owner->load() == PyThread_get_thread_ident()) return raise_recursive();
+  Py_RETURN_NONE;
 }
 
 PyObject* connection_close(PyObject* self, PyObject* /*unused*/) {
@@ -634,6 +637,7 @@ PyObject* connection_executescript(PyObject* self, PyObject* arg) {
 }
 
 PyMethodDef kConnectionMethods[] = {
+    {"check_not_recursive", connection_check_not_recursive, METH_NOARGS, "Reject a recursive connection call."},
     {"close", connection_close, METH_NOARGS, "Close (once the last statement is finalized)."},
     {"interrupt", connection_interrupt, METH_NOARGS, "Interrupt the running statement (any thread)."},
     {"prepare", connection_prepare, METH_O, "prepare(sql) -> (Statement or None, tail)."},
@@ -782,7 +786,8 @@ bool usable(StatementObject* s) {
 }
 
 // bind(index: int, value) -> None. None, int (64-bit), float, str and any
-// buffer-protocol object (bytes, bytearray, memoryview, ...) as a BLOB.
+// buffer-protocol object (bytes, bytearray, memoryview, ...) as a BLOB,
+// copied: the buffer may be refilled or resized as soon as this returns.
 PyObject* statement_bind(PyObject* self, PyObject* args) {
   StatementObject* s = as_statement(self);
   int index = 0;
@@ -829,15 +834,9 @@ PyObject* statement_bind(PyObject* self, PyObject* args) {
       PyBuffer_Release(&view);
       return raise_error("string or blob too big", kTooBig);
     }
-    rc = sqlio_bind_blob(s->stmt, index, view.len > 0 ? view.buf : "", static_cast<int>(view.len), SQLIO_STATIC);
-    if (rc == SQLIO_OK) {  // the view (and its exporter) stays while the engine may read it
-      release(slot);
-      slot.view = view;
-      slot.object = view.obj;
-      slot.is_buffer = true;
-    } else {
-      PyBuffer_Release(&view);
-    }
+    rc = sqlio_bind_blob(s->stmt, index, view.len > 0 ? view.buf : "", static_cast<int>(view.len), SQLIO_TRANSIENT);
+    PyBuffer_Release(&view);
+    if (rc == SQLIO_OK) release(slot);
   } else {
     PyObject* name = PyObject_GetAttrString(reinterpret_cast<PyObject*>(Py_TYPE(value)), "__name__");
     if (name == nullptr) return nullptr;

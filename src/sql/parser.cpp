@@ -32,7 +32,7 @@ bool is_space_char(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'
 bool is_m4_function(const std::string& lower) {
   static const char* const kNames[] = {"abs",     "length", "lower",  "upper",     "coalesce",
                                        "ifnull",  "nullif", "typeof", "substr",    "substring",
-                                       "round",   "quote",  "sqlite_compileoption_used"};
+                                       "round",   "quote",  "sqlite_compileoption_used", "like"};
   for (const char* name : kNames) {
     if (lower == name) return true;
   }
@@ -44,7 +44,7 @@ bool is_m4_function(const std::string& lower) {
 bool m4_function_takes(const std::string& lower, std::size_t n) {
   if (lower == "coalesce") return n >= 2;
   if (lower == "ifnull" || lower == "nullif") return n == 2;
-  if (lower == "substr" || lower == "substring") return n == 2 || n == 3;
+  if (lower == "substr" || lower == "substring" || lower == "like") return n == 2 || n == 3;
   if (lower == "round") return n == 1 || n == 2;
   return n == 1;
 }
@@ -453,6 +453,7 @@ class Parser {
         }
         case ExprKind::kDot:
           return false;
+        case ExprKind::kLike:
         case ExprKind::kFunction:
           todo.push_back(-(cur + 1));
           for (auto it = e.list.rbegin(); it != e.list.rend(); ++it) todo.push_back(*it);

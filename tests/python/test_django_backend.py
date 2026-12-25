@@ -198,6 +198,37 @@ def test_djangos_default_test_database_is_a_shared_memory_one():
                 wrapper_.connection.close()
 
 
+def test_quote_value_uses_only_the_sqlio_adapter_registry(monkeypatch):
+    # FR-DJ-01. Django's parent editor would adapt the resulting str again.
+    import sqlite3
+
+    class Label:
+        pass
+
+    monkeypatch.setitem(sqlio.adapters, (Label, sqlio.PrepareProtocol), lambda v: "it's ours")
+    monkeypatch.setitem(sqlite3.adapters, (str, sqlite3.PrepareProtocol), lambda v: "other driver")
+    editor = connection.SchemaEditorClass(connection)
+    assert editor.quote_value(Label()) == "'it''s ours'"
+    assert editor.quote_value("plain") == "'plain'"
+    assert editor.quote_value(None) == "NULL"
+    assert editor.quote_value(True) == "1"
+    assert editor.quote_value(2.5) == "2.5"
+    assert editor.quote_value(b"\x00\xaf") == "X'00af'"
+    with pytest.raises(ValueError):
+        editor.quote_value(object())
+
+
+def test_quote_value_ignores_an_adapter_raising_programming_error(monkeypatch):
+    # As Django's quote_value: sqlite3.adapt's ProgrammingError is swallowed
+    # and the value quoted as it is.
+    def refuse(value):
+        raise sqlio.ProgrammingError("no")
+
+    monkeypatch.setitem(sqlio.adapters, (str, sqlio.PrepareProtocol), refuse)
+    editor = connection.SchemaEditorClass(connection)
+    assert editor.quote_value("plain") == "'plain'"
+
+
 def test_dbshell_is_refused():
     with pytest.raises(ImproperlyConfigured, match="dbshell"):
         connection.client.settings_to_cmd_args_env(connection.settings_dict, [])
@@ -224,9 +255,9 @@ DJANGO_SQLITE_REFERENCES = {
     ("base.py", "Database.sqlite_version_info"): "get_database_version overridden",
     ("features.py", "Database.sqlite_version_info"): "the derived flags set in sqlio_django.features",
     ("operations.py", "Database.sqlite_version_info"): "force_group_by overridden",
-    ("schema.py", "import sqlite3"): "quote_value adapts with sqlio.adapt first",
-    ("schema.py", "sqlite3.adapt"): "quote_value adapts with sqlio.adapt first",
-    ("schema.py", "sqlite3.ProgrammingError"): "quote_value adapts with sqlio.adapt first",
+    ("schema.py", "import sqlite3"): "quote_value uses only sqlio",
+    ("schema.py", "sqlite3.adapt"): "quote_value uses only sqlio",
+    ("schema.py", "sqlite3.ProgrammingError"): "quote_value uses only sqlio",
     ("creation.py", "import sqlite3"): "cloning, refused (can_clone_databases false)",
     ("creation.py", "sqlite3.connect"): "cloning, refused",
     ("creation.py", "Database.connect"): "cloning, refused",

@@ -75,8 +75,8 @@ The C++ façade prepares ROLLBACK before BEGIN. A limit that prevents preparing 
 | Publishing on GitHub Releases and PyPI for a tag | 🟡 | M5-8, M5-8b |
 | A connection shared by threads (`check_same_thread=False`), calls waiting their turn | ✅ | M5-3, M5-10 |
 | `sqlite_version`, `sqlite_version_info` | ❌ | — |
-| `detect_types` (`PARSE_DECLTYPES`, `PARSE_COLNAMES`), adapters and converters (`register_adapter`, `register_converter`, `adapt`, `PrepareProtocol`, the default `datetime` ones) | ✅ | M6-2b |
-| `create_function` (with `deterministic`), `enable_callback_tracebacks` | ✅ | M6-2 |
+| `detect_types` (`PARSE_DECLTYPES`, `PARSE_COLNAMES`), adapters and converters (`register_adapter`, `register_converter`, `adapt`, `PrepareProtocol`, the default `datetime` ones) | ✅ | M6-2b. Each parameter is bound before the next adapter runs. Rebinding after an allocation failure refreshes the declared types. |
+| `create_function` (with `deterministic`), `enable_callback_tracebacks` | ✅ | M6-2. Registered `like` overrides the operator. A volatile equality keeps the sort key even when SQLite 3.55.0 omits it. See [SQL §4](../sql/spec.md). |
 | `create_aggregate` (registered; evaluated from M6-8b), `create_window_function`, `set_progress_handler`, `set_trace_callback` | ❌ | M6 |
 | `create_collation`, `set_authorizer` | ❌ | — |
 | `backup`, `serialize`/`deserialize`, `blobopen` | ❌ | M9 |

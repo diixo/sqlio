@@ -133,6 +133,85 @@ TEST(FailureSweepTest, CxxFailedOpenReleasesHandleOnBadAlloc) {
   EXPECT_EQ(watched, nullptr);
 }
 
+// FR-API-01. If registration fails, ownership of the new app ends exactly
+// once and the previous function must still answer newly prepared queries.
+TEST(FailureSweepTest, FunctionChangesAreAtomic) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
+  struct App {
+    int value;
+    int destroyed = 0;
+  };
+  const auto destroy = [](void* app) { ++static_cast<App*>(app)->destroyed; };
+  const auto scalar = +[](sqlio_context* ctx, int, sqlio_value**) {
+    sqlio_result_int64(ctx, static_cast<App*>(sqlio_user_data(ctx))->value);
+  };
+  enum class Op { kAdd, kReplace, kRemove };
+  for (const char* name : {"f", "long_application_function_name"}) {
+    for (Op op : {Op::kAdd, Op::kReplace, Op::kRemove}) {
+      for (std::uint64_t n = 1;; ++n) {
+        SCOPED_TRACE(name);
+        SCOPED_TRACE(n);
+        App old{10}, next{20};
+        bool reached = false;
+        {
+          cxx::Connection db(":memory:");
+          // On insertion a failed exact entry must not mask the fallback.
+          const int arity = op == Op::kAdd ? -1 : 0;
+          ASSERT_EQ(sqlio_create_function_v2(db.handle(), name, arity, SQLIO_UTF8, &old, scalar, nullptr, nullptr,
+                                             destroy), SQLIO_OK);
+          int rc;
+          {
+            AllocationFailure failure(n);
+            rc = sqlio_create_function_v2(db.handle(), name, 0, SQLIO_UTF8, &next,
+                                          op == Op::kRemove ? nullptr : scalar, nullptr, nullptr, destroy);
+            reached = failure.reached();
+          }
+          EXPECT_EQ(rc, reached ? SQLIO_NOMEM : SQLIO_OK);
+          EXPECT_EQ(next.destroyed, reached || op == Op::kRemove ? 1 : 0);
+          EXPECT_EQ(old.destroyed, !reached && op != Op::kAdd ? 1 : 0);
+          if (reached) {
+            auto query = db.prepare(std::string("SELECT ") + name + "()");
+            ASSERT_TRUE(query.step());
+            EXPECT_EQ(query.column_int64(0), 10);
+          }
+        }
+        EXPECT_EQ(next.destroyed, 1);
+        EXPECT_EQ(old.destroyed, 1);
+        if (!reached) break;
+      }
+    }
+  }
+}
+
+// FR-API-01. The plan and the declared types must change together, even
+// when a failed step is retried on the same prepared statement.
+TEST(FailureSweepTest, RebindingPublishesMetadataWithThePlan) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
+  for (std::uint64_t n = 1;; ++n) {
+    SCOPED_TRACE(n);
+    cxx::Connection db(":memory:");
+    db.exec("CREATE TABLE t(x TEXT)");
+    auto query = db.prepare("SELECT * FROM t");
+    db.exec("DROP TABLE t");
+    db.exec("CREATE TABLE t(y INTEGER)");
+    db.exec("INSERT INTO t VALUES(42)");
+    int rc;
+    bool reached;
+    {
+      AllocationFailure failure(n);
+      rc = query.try_step();
+      reached = failure.reached();
+    }
+    EXPECT_EQ(rc, reached ? SQLIO_NOMEM : SQLIO_ROW);
+    query.reset();
+    ASSERT_TRUE(query.step());
+    EXPECT_STREQ(query.column_name(0), "y");
+    EXPECT_STREQ(sqlio_column_decltype(query.handle(), 0), "INTEGER");
+    EXPECT_EQ(query.column_int64(0), 42);
+    if (!reached) break;
+  }
+}
+
 const char* const kPath = "/db/test.db";  // where test_support::copy_out looks
 
 std::string record(const std::string& b) { return sqlite_format::encode_record({Value::null(), Value::of_text(b)}); }

@@ -65,6 +65,68 @@ class Point:
         self.x, self.y = x, y
 
 
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("view", [False, True])
+def test_adapter_can_reuse_a_buffer_between_bindings(named, view):
+    # FR-PY-01. Each adapter may resize and refill the same buffer.
+    def run(mod, con):
+        buffer = bytearray()
+
+        def adapt_point(point):
+            buffer[:] = point.x
+            return memoryview(buffer) if view else buffer
+
+        mod.register_adapter(Point, adapt_point)
+        a, b = Point(b"first", 0), Point(b"second", 0)
+        con.execute("CREATE TABLE t(a BLOB, b BLOB)")
+        if named:
+            con.execute("INSERT INTO t VALUES (:a,:b)", {"a": a, "b": b})
+        else:
+            con.execute("INSERT INTO t VALUES (?,?)", (a, b))
+        return con.execute("SELECT * FROM t").fetchone()
+
+    assert both(run) == [("value", (b"first", b"second"))] * 2
+
+
+def test_a_bound_bytearray_stays_free_to_resize():
+    # FR-PY-01. A BLOB is copied when bound, as sqlite3 binds it
+    # (SQLITE_TRANSIENT): the bytearray may grow after the execute, between
+    # the rows of executemany, and in an adapter of a later parameter.
+    def run(mod, con):
+        con.execute("CREATE TABLE t(a BLOB, b)")
+        scratch = bytearray(b"x")
+        con.execute("INSERT INTO t VALUES (?, 0)", (scratch,))
+        scratch.extend(b"y")
+
+        def rows():
+            for i in range(3):
+                scratch[:] = b"r" * (i + 1)
+                yield (scratch, i)
+        con.executemany("INSERT INTO t VALUES (?, ?)", rows())
+
+        def adapt_point(point):
+            scratch[:] = b"resized by an adapter"
+            return point.x
+        mod.register_adapter(Point, adapt_point)
+        before = bytearray(b"before")
+        con.execute("INSERT INTO t VALUES (?, ?)", (before, Point(9, 0)))
+        before.extend(b"!")
+        return con.execute("SELECT a, b FROM t ORDER BY rowid").fetchall(), bytes(scratch)
+
+    same(run)
+
+
+def test_bind_failure_skips_later_adapters():
+    def run(mod, con):
+        calls = []
+        mod.register_adapter(Point, lambda p: calls.append(p.x))
+        with pytest.raises(OverflowError):
+            con.execute("SELECT ?, ?", (2**80, Point(1, 2)))
+        return calls
+
+    assert both(run) == [("value", [])] * 2
+
+
 def test_the_default_date_adapters():
     same(lambda m, c: c.execute("SELECT ?, ?, typeof(?)", (datetime.date(2024, 5, 6),
                                                          datetime.datetime(2024, 5, 6, 7, 8, 9, 123),

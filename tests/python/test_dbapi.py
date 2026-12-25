@@ -441,16 +441,16 @@ def test_a_cursor_dropped_inside_a_native_call_is_reset_later():
     con.execute("CREATE TABLE t(a)")
     con.executemany("INSERT INTO t VALUES (?)", [(1,), (2,)])
 
-    class Blob(bytearray):
+    class Text(str):  # a bound str is held until rebound (a BLOB is copied)
         pass
 
-    blob = Blob(b"x")
-    blob.cursor = con.execute("SELECT a FROM t")  # one row read, one pending
+    text = Text("x")
+    text.cursor = con.execute("SELECT a FROM t")  # one row read, one pending
     cached = con._cache["SELECT a FROM t"]
     holder = con.cursor()
-    holder.execute("SELECT ?", (blob,))
-    del blob
-    holder.execute("SELECT ?", (1,))  # the rebind lets the blob, and its cursor, go
+    holder.execute("SELECT ?", (text,))
+    del text
+    holder.execute("SELECT ?", (1,))  # the rebind lets the text, and its cursor, go
     assert cached.busy and cached.orphaned
     assert con.execute("SELECT a FROM t").fetchall() == [(1,), (2,)]
     assert con._cache["SELECT a FROM t"] is cached

@@ -100,6 +100,7 @@ Function function_named(std::string_view name) {
   if (same_name(name, "coalesce")) return Function::kCoalesce;
   if (same_name(name, "ifnull")) return Function::kIfnull;
   if (same_name(name, "length")) return Function::kLength;
+  if (same_name(name, "like")) return Function::kLike;
   if (same_name(name, "lower")) return Function::kLower;
   if (same_name(name, "nullif")) return Function::kNullif;
   if (same_name(name, "round")) return Function::kRound;
@@ -122,7 +123,7 @@ bool takes(Function f, std::size_t n) {
 }
 
 bool builtin_takes_exactly(Function f, int n) {
-  if (f == Function::kNone || f == Function::kCoalesce || f == Function::kLike) return false;
+  if (f == Function::kNone || f == Function::kCoalesce) return false;
   return n >= 0 && takes(f, static_cast<std::size_t>(n));
 }
 
@@ -260,6 +261,7 @@ class Binder {
           if (!s.ok()) return s;
           continue;  // its children are the name's parts
         }
+        case ExprKind::kLike:  // the parser orders its arguments as like(pattern, value[, escape])
         case ExprKind::kFunction: {
           const std::size_t n = e.star ? 0 : e.list.size();
           // The connection's functions first, a registered argument count
@@ -281,10 +283,6 @@ class Binder {
           if (!takes(b.function, n)) return kWrongArguments;
           break;
         }
-        case ExprKind::kLike:
-          b.function = Function::kLike;
-          if (!takes(b.function, e.list.size())) return kWrongArguments;
-          break;
         case ExprKind::kCollate:
           if (!collation_named(e.text)) return kCollation;
           break;
