@@ -1,10 +1,13 @@
 """The connection and cursor of sqlio_django (ADR-0012)."""
 
+import datetime
+import decimal
 from collections.abc import Mapping
 from itertools import tee
 
 from django.db.backends.sqlite3 import base as sqlite_base
 from django.db.backends.sqlite3._functions import register as register_functions
+from django.utils.dateparse import parse_date, parse_datetime, parse_time
 
 import sqlio
 from sqlio import dbapi2 as Database
@@ -14,6 +17,20 @@ from .creation import DatabaseCreation
 from .features import DatabaseFeatures
 from .operations import DatabaseOperations
 from .schema import DatabaseSchemaEditor
+
+
+# The converters and adapters Django's SQLite backend registers on the
+# standard library's sqlite3 at import, registered on sqlio too, with the
+# same functions (M6-2b; Django connects with PARSE_DECLTYPES and
+# PARSE_COLNAMES).
+Database.register_converter("bool", b"1".__eq__)
+Database.register_converter("date", sqlite_base.decoder(parse_date))
+Database.register_converter("time", sqlite_base.decoder(parse_time))
+Database.register_converter("datetime", sqlite_base.decoder(parse_datetime))
+Database.register_converter("timestamp", sqlite_base.decoder(parse_datetime))
+Database.register_adapter(decimal.Decimal, str)
+Database.register_adapter(datetime.date, sqlite_base.adapt_date)
+Database.register_adapter(datetime.datetime, sqlite_base.adapt_datetime)
 
 
 def sqlio_version_info():
@@ -66,11 +83,7 @@ class DatabaseWrapper(sqlite_base.DatabaseWrapper):
         return sqlio_version_info()
 
     def get_new_connection(self, conn_params):
-        params = dict(conn_params)
-        # M6-2 adds detect_types (converters); until then the driver refuses
-        # it, so it is left out and values come back as stored.
-        params.pop("detect_types", None)
-        conn = Database.connect(**params)
+        conn = Database.connect(**conn_params)
         # Django's functions (deterministic, so autocommit retries stay
         # possible, ADR-0008; RAND is not, so an autocommit write calling it
         # is not retried) and aggregates (evaluated from M6-8b); sqlio

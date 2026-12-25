@@ -7,7 +7,9 @@ same: the same implicit transactions (the legacy ``isolation_level`` mode and
 order and the same messages for the errors this layer raises itself. Errors
 from the engine carry its message and extended result code.
 
-Not yet here: adapters and converters (``detect_types``), user functions.
+User functions (M6-2a), adapters and converters with ``detect_types``
+(M6-2b, microprotocols.c and cursor.c) are as CPython's. Not yet here:
+aggregates' evaluation (M6-8b), collations, the authorizer, backup.
 """
 
 import collections.abc
@@ -33,6 +35,7 @@ __all__ = [
     "NotSupportedError",
     "Date", "Time", "Timestamp", "DateFromTicks", "TimeFromTicks",
     "TimestampFromTicks", "Binary", "complete_statement", "enable_callback_tracebacks",
+    "PrepareProtocol", "adapters", "converters", "adapt", "register_adapter", "register_converter",
 ]
 
 apilevel = "2.0"
@@ -40,8 +43,8 @@ apilevel = "2.0"
 threadsafety = 1
 paramstyle = "qmark"
 LEGACY_TRANSACTION_CONTROL = -1
-#: detect_types flags, accepted by name; connect() refuses them until
-#: converters come (NotSupportedError).
+#: detect_types flags (M6-2b): a converter chosen by the declared type of
+#: a result column, or by "[type]" in its name.
 PARSE_DECLTYPES = 1
 PARSE_COLNAMES = 2
 
@@ -220,6 +223,163 @@ def _type_name(obj):
     return f"{t.__module__}.{t.__name__}"
 
 
+# --- Adapters and converters (M6-2b; CPython's microprotocols.c, module.c) ------------
+
+class PrepareProtocol:
+    """The protocol adapters are registered for (sqlite3.PrepareProtocol). As
+    CPython's, it takes any arguments and ignores them."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+PrepareProtocol.__module__ = "sqlio"
+
+#: (type, protocol) -> callable, as sqlite3.adapters.
+adapters = {}
+#: NAME -> callable, as sqlite3.converters (names in upper case).
+converters = {}
+_MISSING = object()
+_HERE = (os.path.dirname(__file__),)  # sqlio's own frames, skipped by the default adapters' warnings
+_base_type_adapted = False  # an adapter for int, float, str or bytearray: every value is adapted
+
+
+def register_adapter(type, adapter, /):
+    """Registers a callable that turns a value of `type` into one SQLite
+    takes (module.c, register_adapter)."""
+    global _base_type_adapted
+    if type in (int, float, str, bytearray):
+        _base_type_adapted = True
+    adapters[(type, PrepareProtocol)] = adapter
+
+
+def register_converter(typename, converter, /):
+    """Registers a callable that turns the bytes of a column of that type
+    into a Python object (module.c, register_converter; detect_types)."""
+    if not isinstance(typename, str):
+        raise TypeError(f"register_converter() argument 1 must be str, not {_type_name(typename)}")
+    converters[typename.upper()] = converter
+
+
+def adapt(obj, proto=PrepareProtocol, alt=_MISSING, /):
+    """obj adapted for proto (microprotocols.c, pysqlite_microprotocols_adapt):
+    a registered adapter for its exact type, else proto.__adapt__(obj), else
+    obj.__conform__(proto) (each skipped when it returns None or raises
+    TypeError), else alt, else ProgrammingError "can't adapt"."""
+    adapter = adapters.get((type(obj), proto), _MISSING)
+    if adapter is not _MISSING:
+        return adapter(obj)
+    for target, attribute, argument in ((proto, "__adapt__", obj), (obj, "__conform__", proto)):
+        method = getattr(target, attribute, None)
+        if method is None:
+            continue
+        try:
+            adapted = method(argument)
+        except TypeError:
+            continue
+        if adapted is not None:
+            return adapted
+    if alt is not _MISSING:
+        return alt
+    raise ProgrammingError("can't adapt")
+
+
+def _bound_value(value):
+    """A parameter as it is bound (cursor.c, bind_parameters and need_adapt):
+    an exact int, float, str or bytearray as it is, unless an adapter was
+    registered for one of those; anything else adapted, or as it is."""
+    if not _base_type_adapted and type(value) in (int, float, str, bytearray):
+        return value
+    return adapt(value, PrepareProtocol, value)
+
+
+def _register_adapters_and_converters():
+    """The default adapters and converters (Lib/sqlite3/dbapi2.py), deprecated
+    since Python 3.12, so warning there."""
+    warn = sys.version_info >= (3, 12)  # with skip_file_prefixes: the warning is the caller's
+    msg = ("The default {what} is deprecated as of Python 3.12; "
+           "see the sqlite3 documentation for suggested replacement recipes")
+
+    def adapt_date(val):
+        if warn:
+            warnings.warn(msg.format(what="date adapter"), DeprecationWarning,
+                          stacklevel=2, skip_file_prefixes=_HERE)
+        return val.isoformat()
+
+    def adapt_datetime(val):
+        if warn:
+            warnings.warn(msg.format(what="datetime adapter"), DeprecationWarning,
+                          stacklevel=2, skip_file_prefixes=_HERE)
+        return val.isoformat(" ")
+
+    def convert_date(val):
+        if warn:
+            warnings.warn(msg.format(what="date converter"), DeprecationWarning,
+                          stacklevel=2, skip_file_prefixes=_HERE)
+        return datetime.date(*map(int, val.split(b"-")))
+
+    def convert_timestamp(val):
+        if warn:
+            warnings.warn(msg.format(what="timestamp converter"), DeprecationWarning,
+                          stacklevel=2, skip_file_prefixes=_HERE)
+        datepart, timepart = val.split(b" ")
+        year, month, day = map(int, datepart.split(b"-"))
+        timepart_full = timepart.split(b".")
+        hours, minutes, seconds = map(int, timepart_full[0].split(b":"))
+        if len(timepart_full) == 2:
+            microseconds = int("{:0<6.6}".format(timepart_full[1].decode()))
+        else:
+            microseconds = 0
+        return datetime.datetime(year, month, day, hours, minutes, seconds, microseconds)
+
+    register_adapter(datetime.date, adapt_date)
+    register_adapter(datetime.datetime, adapt_datetime)
+    register_converter("date", convert_date)
+    register_converter("timestamp", convert_timestamp)
+
+
+_register_adapters_and_converters()
+del _register_adapters_and_converters
+
+
+def _converter_for(name, decltype, detect_types):
+    """The converter of a result column (cursor.c, pysqlite_build_row_cast_map):
+    "[type]" in its name with PARSE_COLNAMES, else its declared type up to the
+    first blank or "(" with PARSE_DECLTYPES; None for none."""
+    if detect_types & PARSE_COLNAMES:
+        start = None
+        for pos, ch in enumerate(name):
+            if ch == "[":
+                start = pos + 1
+            elif ch == "]" and start is not None:
+                converter = converters.get(name[start:pos].upper())
+                if converter is not None:
+                    return converter
+                break
+    if detect_types & PARSE_DECLTYPES and decltype is not None:
+        end = len(decltype)
+        for pos, ch in enumerate(decltype):
+            if ch in " (":
+                end = pos
+                break
+        return converters.get(decltype[:end].upper())
+    return None
+
+
+def _column_name(name, detect_types):
+    """A result column's name in description (cursor.c,
+    _pysqlite_build_column_name): with PARSE_COLNAMES, cut before "[" and a
+    blank before it."""
+    if not detect_types & PARSE_COLNAMES:
+        return name
+    pos = name.find("[")
+    if pos < 0:
+        return name
+    if pos > 0 and name[pos - 1] == " ":
+        pos -= 1
+    return name[:pos]
+
+
 class _Statement:
     """A prepared statement of a connection, cached by its SQL text."""
 
@@ -281,7 +441,7 @@ class _Statement:
                             f"Binding {i + 1} ('{name}') is a named parameter, but you supplied a "
                             "sequence which requires nameless (qmark) placeholders.")
                 try:
-                    values.append(parameters[i])
+                    values.append(_bound_value(parameters[i]))  # an adapter is user code too
                 except Exception as e:  # noqa: BLE001 - raised after the binds before it
                     return values, e
             return values, None
@@ -294,10 +454,14 @@ class _Statement:
                         "(which has only names).")
                 key = name[1:]  # without its prefix
                 try:
-                    values.append(parameters[key])
+                    value = parameters[key]
                 except KeyError:
                     return values, ProgrammingError(
                         f"You did not supply a value for binding parameter :{key}.")
+                except Exception as e:  # noqa: BLE001
+                    return values, e
+                try:
+                    values.append(_bound_value(value))
                 except Exception as e:  # noqa: BLE001
                     return values, e
             return values, None
@@ -444,6 +608,7 @@ class Cursor:
         self._connection = connection
         self._statement = None
         self._description = None
+        self._casts = None  # the row's converters (detect_types), or None
         self._lastrowid = None
         self._arraysize = 1
         self._closed = False
@@ -534,6 +699,7 @@ class Cursor:
                 parameters_iter = iter((second,))
             with lock:
                 self._description = None
+                self._casts = None
                 self._drop_statement()  # pending rows of this cursor
                 self._statement = conn._cached_statement(sql)
                 if multiple and self._statement.readonly:
@@ -559,9 +725,19 @@ class Cursor:
                     with _translate:
                         pending = stmt.native.step()
                         if self._description is None and stmt.native.column_count() > 0:
+                            detect = conn._detect_types
+                            names = stmt.native.column_names()
                             self._description = tuple(
-                                (name, None, None, None, None, None, None)
-                                for name in stmt.native.column_names())
+                                (_column_name(name, detect), None, None, None, None, None, None)
+                                for name in names)
+                            # The converters, chosen once per execute (cursor.c,
+                            # pysqlite_build_row_cast_map).
+                            self._casts = None
+                            if detect:
+                                casts = [_converter_for(name, decltype, detect)
+                                         for name, decltype in zip(names, stmt.native.column_decltypes())]
+                                if any(c is not None for c in casts):
+                                    self._casts = casts
                     if not pending:
                         if stmt.is_dml:
                             self._rowcount += conn._changes()
@@ -620,8 +796,13 @@ class Cursor:
                 if stmt is None:
                     return _NO_ROW
                 self._locked = flagged = True
-                parts = conn._row_parts(stmt.native)
-            row = conn._apply_text_factory(*parts)
+                casts = self._casts
+                if casts is None:
+                    parts = conn._row_parts(stmt.native)
+                else:
+                    parts = conn._converted_row_parts(stmt.native, casts)
+            # text_factory and the converters are user code: no lock.
+            row = conn._apply_text_factory(*parts) if casts is None else conn._apply_converters(*parts)
             with conn._lock:
                 conn._check_open()  # another thread may have closed it meanwhile
                 if self._statement is stmt:  # not dropped meanwhile
@@ -819,8 +1000,7 @@ class Connection:
         if not hasattr(type(timeout), "__float__") and not hasattr(type(timeout), "__index__"):
             raise TypeError(f"must be real number, not {_type_name(timeout)}")
         timeout_ms = int(float(timeout) * 1000)
-        if detect_types:
-            raise NotSupportedError("detect_types is not supported yet")
+        detect_types = _c_int(detect_types)
         path = os.fsdecode(os.fspath(database)) if not isinstance(database, str) else database
         level = _isolation_level(isolation_level)
         mode = _autocommit(autocommit)
@@ -836,6 +1016,7 @@ class Connection:
                 native = _sqlio.connect(path, flags, timeout_ms)
             self._native = native
             self._isolation_level = level
+            self._detect_types = detect_types
             self._autocommit = mode
             self._check_same_thread = bool(check_same_thread)
             self._thread_ident = threading.get_ident()
@@ -955,6 +1136,41 @@ class Connection:
                             raise OperationalError(_decode_message(names[i], raw[i])) from None
                 raise OperationalError("Could not decode to UTF-8")
             return native.row(True), native.column_types(), factory
+
+    def _converted_row_parts(self, native, casts):
+        """What a row with converters is made of, read under the lock: each
+        converted column's bytes (a number as its text, None for NULL), the
+        others as _row_parts reads them (cursor.c, _pysqlite_fetch_one_row)."""
+        with _translate:
+            raw = native.row(True)
+            types = native.column_types()
+            names = native.column_names()
+            values = {i: native.column_bytes(i) for i, c in enumerate(casts) if c is not None}
+        return raw, types, names, self.text_factory, casts, values
+
+    @staticmethod
+    def _apply_converters(raw, types, names, factory, casts, values):
+        """The row with its converted columns converted and its other TEXT
+        made by text_factory, column by column (user code: no lock)."""
+        row = []
+        for i, (v, kind) in enumerate(zip(raw, types)):
+            converter = casts[i]
+            if converter is not None:
+                b = values[i]
+                row.append(None if b is None else converter(b))
+                continue
+            if kind == _sqlio.TEXT:
+                if factory is str:
+                    try:
+                        v = v.decode("utf-8")
+                    except UnicodeDecodeError:
+                        raise OperationalError(_decode_message(names[i], v)) from None
+                elif factory is bytearray:
+                    v = bytearray(v)
+                elif factory is not bytes:
+                    v = factory(v)
+            row.append(v)
+        return tuple(row)
 
     @staticmethod
     def _apply_text_factory(raw, types, factory):

@@ -219,6 +219,12 @@ class Statement {
   std::uint64_t bindings() const noexcept { return bindings_; }
   // The name of a result column; empty outside 0..column_count()-1.
   const std::string& column_name(std::int32_t index) const;
+  // sqlite3_column_decltype (M6-2b): the declared type of a result column
+  // that is a table's column as SQLite keeps it (a standard type name in
+  // upper case, others as written, dequoted), "INTEGER" for the rowid and
+  // its INTEGER PRIMARY KEY (columnTypeImpl); null for an expression or a
+  // column declared without a type.
+  const std::string* column_decltype(std::int32_t index) const;
   // The current row's value; NULL without a row or outside it.
   const Value& column(std::int32_t index) const;
 
@@ -244,6 +250,7 @@ class Statement {
   sql::ParseResult parsed_;
   std::vector<Value> parameters_;
   std::vector<std::string> names_;
+  std::vector<std::optional<std::string>> decltypes_;  // parallel to names_
   std::optional<sql::BoundStatement> bound_;
   // M4.5-13: each table the last successful binding looked up, as it was
   // then; while every lookup in a new transaction gives the same table

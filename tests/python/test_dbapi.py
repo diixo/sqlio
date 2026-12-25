@@ -86,12 +86,6 @@ def test_positional_arguments_warn_as_in_cpython_3_14():
     ]
 
 
-@pytest.mark.parametrize("flags", [sqlio.PARSE_DECLTYPES, sqlio.PARSE_COLNAMES])
-def test_detect_types_is_not_supported_yet(flags):
-    with pytest.raises(sqlio.NotSupportedError, match="detect_types"):
-        sqlio.connect(":memory:", detect_types=flags)
-
-
 def test_reinitializing_a_connection_opens_a_new_database(tmp_path):
     con = sqlio.connect(":memory:")
     con.execute("CREATE TABLE t(a)")

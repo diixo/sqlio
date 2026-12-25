@@ -221,7 +221,7 @@ def test_a_read_only_connection_is_readonly(table, path):
 def test_other_unsupported_statements_are_operational_errors(table):
     # SQLite reports what it cannot run as SQLITE_ERROR, which CPython raises
     # as OperationalError; NotSupportedError stays for what the layer itself
-    # refuses (detect_types).
+    # refuses.
     raises(sqlio.OperationalError, 1, "SQLITE_ERROR", table.execute, "PRAGMA user_version")
 
 

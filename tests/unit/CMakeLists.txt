@@ -38,6 +38,7 @@ add_executable(sqlio_unit_tests
   api/sql_concurrency_proof_test.cpp
   api/subset_test.cpp
   capi/capi_test.cpp
+  capi/decltype_test.cpp
   capi/functions_test.cpp
   capi/parameters_test.cpp
   capi/open_target_test.cpp

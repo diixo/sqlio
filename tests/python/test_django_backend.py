@@ -131,6 +131,48 @@ def test_djangos_functions_are_registered_on_each_connection():
         assert cursor.fetchone() == ("cba", "0cc175b9c0f1b6a831c399e269772661", 1024.0, -1, 2024)
 
 
+def test_djangos_converters_and_adapters_are_sqlios():
+    # Django connects with PARSE_DECLTYPES | PARSE_COLNAMES (M6-2b). Its
+    # converters and adapters, not sqlio's defaults, which warn from 3.12.
+    import datetime
+    import decimal
+    import warnings
+
+    with warnings.catch_warnings(), connection.cursor() as cursor:
+        warnings.simplefilter("error", DeprecationWarning)
+        cursor.execute("CREATE TABLE conv(d date, ts datetime, ok bool, t time, s timestamp)")
+        try:
+            cursor.execute("INSERT INTO conv VALUES (%s, %s, %s, %s, %s)",
+                           [datetime.date(2024, 5, 6), datetime.datetime(2024, 5, 6, 7, 8, 9), True, "10:11:12",
+                            datetime.datetime(2024, 5, 6, 7, 8, 9, 500000)])
+            cursor.execute("SELECT d, ts, ok, t, s, typeof(d), ts = '2024-05-06 07:08:09' FROM conv")
+            row = cursor.fetchone()
+            assert row == (datetime.date(2024, 5, 6), datetime.datetime(2024, 5, 6, 7, 8, 9), True,
+                           datetime.time(10, 11, 12), datetime.datetime(2024, 5, 6, 7, 8, 9, 500000), "text", 1)
+            assert row[2] is True
+            cursor.execute("SELECT %s, typeof(%s)", [decimal.Decimal("1.25"), decimal.Decimal("2")])
+            assert cursor.fetchone() == ("1.25", "text")
+        finally:
+            cursor.execute("DROP TABLE conv")
+
+
+def test_quote_value_adapts_with_sqlio():
+    import datetime
+    import decimal
+
+    class Point:
+        pass
+
+    editor = connection.SchemaEditorClass(connection)  # not entered: its PRAGMAs come in M6-3
+    assert editor.quote_value(datetime.date(2024, 5, 6)) == "'2024-05-06'"
+    assert editor.quote_value(decimal.Decimal("1.5")) == "'1.5'"
+    sqlio.register_adapter(Point, lambda p: "a point")
+    try:
+        assert editor.quote_value(Point()) == "'a point'"
+    finally:
+        del sqlio.adapters[(Point, sqlio.PrepareProtocol)]
+
+
 def test_dbshell_is_refused():
     with pytest.raises(ImproperlyConfigured, match="dbshell"):
         connection.client.settings_to_cmd_args_env(connection.settings_dict, [])
@@ -152,14 +194,14 @@ DJANGO_SQLITE_REFERENCES = {
     ("base.py", "Database.Cursor"): "SQLioCursorWrapper on sqlio.Cursor",
     ("base.py", "Database.PARSE_DECLTYPES"): "sqlio's constants are equal (test above)",
     ("base.py", "Database.PARSE_COLNAMES"): "sqlio's constants are equal (test above)",
-    ("base.py", "Database.register_converter"): "registered on sqlio in M6-2",
-    ("base.py", "Database.register_adapter"): "registered on sqlio in M6-2",
+    ("base.py", "Database.register_converter"): "registered on sqlio (sqlio_django.base)",
+    ("base.py", "Database.register_adapter"): "registered on sqlio (sqlio_django.base)",
     ("base.py", "Database.sqlite_version_info"): "get_database_version overridden",
     ("features.py", "Database.sqlite_version_info"): "the derived flags set in sqlio_django.features",
     ("operations.py", "Database.sqlite_version_info"): "force_group_by overridden",
-    ("schema.py", "import sqlite3"): "quote_value: sqlio.adapt in M6-2",
-    ("schema.py", "sqlite3.adapt"): "quote_value: sqlio.adapt in M6-2",
-    ("schema.py", "sqlite3.ProgrammingError"): "quote_value: sqlio.adapt in M6-2",
+    ("schema.py", "import sqlite3"): "quote_value adapts with sqlio.adapt first",
+    ("schema.py", "sqlite3.adapt"): "quote_value adapts with sqlio.adapt first",
+    ("schema.py", "sqlite3.ProgrammingError"): "quote_value adapts with sqlio.adapt first",
     ("creation.py", "import sqlite3"): "cloning, refused (can_clone_databases false)",
     ("creation.py", "sqlite3.connect"): "cloning, refused",
     ("creation.py", "Database.connect"): "cloning, refused",

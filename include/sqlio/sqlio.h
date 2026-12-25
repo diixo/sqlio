@@ -218,6 +218,13 @@ SQLIO_API int sqlio_clear_bindings(sqlio_stmt* stmt);
 /* Result columns, from 0. Pointers stay valid until the next step, reset
 ** or finalize of the statement, or a conversion of the same column. */
 SQLIO_API int sqlio_column_count(sqlio_stmt* stmt);
+/* The declared type of a result column that is a table's column, as
+** SQLite keeps it (a standard type name such as INTEGER in upper case,
+** others as written); "INTEGER" for the rowid and its INTEGER PRIMARY KEY;
+** NULL for an expression or a column without a type (M6-2b;
+** sqlite3_column_decltype). Valid until the statement is finalized or
+** prepared again for a changed schema. */
+SQLIO_API const char* sqlio_column_decltype(sqlio_stmt* stmt, int column);
 SQLIO_API const char* sqlio_column_name(sqlio_stmt* stmt, int column);
 SQLIO_API int sqlio_column_type(sqlio_stmt* stmt, int column);
 SQLIO_API sqlio_int64 sqlio_column_int64(sqlio_stmt* stmt, int column);

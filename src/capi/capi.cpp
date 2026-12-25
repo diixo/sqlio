@@ -673,6 +673,14 @@ const char* sqlio_column_name(sqlio_stmt* stmt, int column) {
   return stmt->statement->column_name(column).c_str();
 }
 
+const char* sqlio_column_decltype(sqlio_stmt* stmt, int column) {
+  if (stmt == nullptr) return nullptr;
+  Entered entered(stmt->db);
+  if (!entered.ok() || column < 0 || column >= stmt->statement->column_count()) return nullptr;
+  const std::string* type = stmt->statement->column_decltype(column);
+  return type == nullptr ? nullptr : type->c_str();
+}
+
 int sqlio_column_type(sqlio_stmt* stmt, int column) {
   if (stmt == nullptr) return SQLIO_NULL;
   Entered entered(stmt->db);

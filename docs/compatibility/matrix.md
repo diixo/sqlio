@@ -21,7 +21,7 @@
 | BEGIN [DEFERRED / IMMEDIATE / EXCLUSIVE], COMMIT/END, ROLLBACK | ✅ | M4 | `BEGIN IMMEDIATE`/`EXCLUSIVE`: an exclusive transaction that never conflicts; other writers' commits wait while it runs, readers are not blocked (ADR-0008) |
 | Tables SQLite wrote | 🟡 | M4 | Read, except `WITHOUT ROWID` and `STRICT` tables, tables with generated columns, `sqlite_sequence` and `sqlite_stat*` (❌ until M6). INSERT and UPDATE refused (M6) for tables with indexes, `NOT NULL` beyond the rowid or `CHECK`, and an INSERT that leaves out a column with a `DEFAULT`; writes to `sqlite_sequence` and `sqlite_stat*` refused. `WITHOUT ROWID`, `STRICT`, generated columns, virtual tables, views and triggers make the whole file read-only (`SQLITE_READONLY`) |
 | Limits | ✅ | M4 | `SQLITE_LIMIT_LENGTH` checked where SQLite checks it; SQLite's defaults for the SQL text and a value (1,000,000,000 bytes, since M5-5), a lower parser nesting (200 levels); a statement's buffers bounded by `max_result_buffer` (1 GiB) |
-| C ABI (`sqlio_*`) and C++ façade | ✅ | M4, M5-5, M6-2 | 61 functions mirroring SQLite's (ADR-0010), with `sqlio_create_function_v2`, `sqlio_value_*`, `sqlio_result_*` and `sqlio_user_data` since M6-2; result codes per ADR-0008 |
+| C ABI (`sqlio_*`) and C++ façade | ✅ | M4, M5-5, M6-2 | 62 functions mirroring SQLite's (ADR-0010), with `sqlio_create_function_v2`, `sqlio_value_*`, `sqlio_result_*` and `sqlio_user_data` since M6-2a and `sqlio_column_decltype` since M6-2b; result codes per ADR-0008 |
 | Joins, subqueries, compound selects, aggregates, GROUP BY/HAVING, DISTINCT, window functions, `VALUES` as a select | ❌ | M6 | |
 | Secondary indexes, UNIQUE, NOT NULL, CHECK, FOREIGN KEY, DEFAULT, COLLATE on a column, a PRIMARY KEY that is not the rowid | ❌ | M6 | |
 | Conflict clauses, `REPLACE`, upsert, `RETURNING` | ❌ | M6+ | |
@@ -52,7 +52,7 @@
 | Failed statement | Transaction rolled back on `TOOBIG`, `FULL`, `NOMEM` without a statement journal | Only the statement is taken back | SQL spec §2.6, §9 |
 | Statement buffers | Sorts spill to temporary files | Each buffer bounded by `max_result_buffer` (1 GiB, C++ setting). When rowid order satisfies ORDER BY, both ASC and DESC stream without buffering the range. | SQL spec §3.9 |
 | Connections to one file in a process | Each has its own pager | Share one engine; a read-write open fails with `SQLITE_BUSY` while it is open read-only; `:memory:` and the empty name are private databases (at most 1 GiB); `cache=shared` and `vfs=` refused | ADR-0010 |
-| C ABI calls | Serialized per connection (FULLMUTEX); a read-write open of a read-only file falls back to read-only | A call while another thread is inside a call on the same connection is `SQLITE_MISUSE`; such an open is `SQLITE_CANTOPEN`; unknown open flags are `SQLITE_MISUSE`; `txn_state`/`db_readonly` know only `main`; no `column_decltype` | ADR-0008, ADR-0010, SQL spec §9 |
+| C ABI calls | Serialized per connection (FULLMUTEX); a read-write open of a read-only file falls back to read-only | A call while another thread is inside a call on the same connection is `SQLITE_MISUSE`; such an open is `SQLITE_CANTOPEN`; unknown open flags are `SQLITE_MISUSE`; `txn_state`/`db_readonly` know only `main` | ADR-0008, ADR-0010, SQL spec §9 |
 | Error messages | Contain names and values | Fixed texts (NFR-SEC-03) | Threat model T8 |
 
 An open cursor keeps reading its snapshot after `commit()` (ADR-0001). The per-connection column limit also applies to DDL and multi-row VALUES (SQL spec §7).
@@ -75,7 +75,7 @@ The C++ façade prepares ROLLBACK before BEGIN. A limit that prevents preparing 
 | Publishing on GitHub Releases and PyPI for a tag | 🟡 | M5-8, M5-8b |
 | A connection shared by threads (`check_same_thread=False`), calls waiting their turn | ✅ | M5-3, M5-10 |
 | `sqlite_version`, `sqlite_version_info` | ❌ | — |
-| `datetime` values, `detect_types`, adapters and converters | ❌ | — |
+| `detect_types` (`PARSE_DECLTYPES`, `PARSE_COLNAMES`), adapters and converters (`register_adapter`, `register_converter`, `adapt`, `PrepareProtocol`, the default `datetime` ones) | ✅ | M6-2b |
 | `create_function` (with `deterministic`), `enable_callback_tracebacks` | ✅ | M6-2 |
 | `create_aggregate` (registered; evaluated from M6-8b), `create_window_function`, `set_progress_handler`, `set_trace_callback` | ❌ | M6 |
 | `create_collation`, `set_authorizer` | ❌ | — |
@@ -83,7 +83,7 @@ The C++ façade prepares ROLLBACK before BEGIN. A limit that prevents preparing 
 | `iterdump` | ❌ | — |
 | `load_extension`, `getconfig`/`setconfig` | ❌ | — |
 
-Notes: the publishing path runs at the first tag, so it is partial until then; `threadsafety` is 1 where `sqlite3` reports 3 with the usual builds; there is `sqlio_version` instead of `sqlite_version`; `datetime.date`/`datetime.datetime` are refused (`sqlite3`'s default adapters for them are deprecated since 3.12); `create_collation` and `set_authorizer` (and its action constants) have no milestone yet. The full list, with the conflict retry loop, is in the [Python guide](../python.md#differences-from-sqlite3).
+Notes: the publishing path runs at the first tag, so it is partial until then; `threadsafety` is 1 where `sqlite3` reports 3 with the usual builds; there is `sqlio_version` instead of `sqlite_version`; `create_collation` and `set_authorizer` (and its action constants) have no milestone yet. The full list, with the conflict retry loop, is in the [Python guide](../python.md#differences-from-sqlite3).
 
 ## Django
 

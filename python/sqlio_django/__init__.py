@@ -10,14 +10,16 @@ What is tied to the standard library's ``sqlite3`` is replaced (ADR-0012):
   placeholder conversion),
 - the feature flags, set by what sqlio supports rather than by an SQLite
   version (``features``), and ``force_group_by`` (``operations``),
+- the converters and adapters Django registers on ``sqlite3``,
+  registered on ``sqlio`` (``base``), and ``quote_value`` with ``sqlio.adapt``
+  (``schema``),
 - ``dbshell`` (``client``) and the test databases (``creation``: no
   cloning; one test process).
 
 Reused unchanged from Django's SQLite backend: the introspection, the rest
-of the operations, and the schema editor, whose ``quote_value`` still uses
-the standard library's ``sqlite3.adapt`` until sqlio's adapters come (M6-2).
+of the operations and of the schema editor.
 
-Status (M6-2a): it connects, registers Django's functions, and runs what
-the engine supports; converters and adapters come in M6-2b, the PRAGMAs in
-M6-3, and the SQL Django's migrations need in M6-4 onward.
+Status (M6-2b): it connects with Django's detect_types, registers Django's
+functions, converters and adapters, and runs what the engine supports; the
+PRAGMAs come in M6-3, and the SQL Django's migrations need in M6-4 onward.
 """

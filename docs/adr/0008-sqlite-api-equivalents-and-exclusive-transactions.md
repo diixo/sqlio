@@ -63,7 +63,7 @@ The C ABI reports each `StatusCode` together with the SQLite result code an appl
 | `CORRUPT` | `SQLITE_CORRUPT` | `DatabaseError` |
 | `INCOMPATIBLE_FORMAT` | `SQLITE_NOTADB` (since M5-6 at the first statement, not at open, as SQLite opens lazily) | `DatabaseError` |
 | `UNSUPPORTED` on a file that is read-only for sqlio | `SQLITE_READONLY` | `OperationalError` |
-| `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` (M5-4: SQLite reports a statement it cannot run as `SQLITE_ERROR`, which CPython raises as `OperationalError`; `NotSupportedError` is for what the Python layer itself refuses, such as `detect_types`) |
+| `UNSUPPORTED` otherwise | `SQLITE_ERROR` | `OperationalError` (M5-4: SQLite reports a statement it cannot run as `SQLITE_ERROR`, which CPython raises as `OperationalError`; `NotSupportedError` is for what the Python layer itself refuses, such as `detect_types` until M6-2b) |
 | `LIMIT_EXCEEDED` | `SQLITE_TOOBIG` for an SQL text or a value that is too long; `SQLITE_RANGE` for a bind index out of range; `SQLITE_ERROR` for the limits SQLite reports so (too many columns, a `?NNN` out of range, an expression too deep; M4-1) | `DataError` for `SQLITE_TOOBIG`, `InterfaceError` for `SQLITE_RANGE` (as CPython), `OperationalError` for `SQLITE_ERROR` |
 | `MISUSE` | `SQLITE_MISUSE` | `InterfaceError` (as CPython maps `SQLITE_MISUSE`; misuse the Python layer detects itself, such as a closed cursor, stays `ProgrammingError`) |
 | `NO_MEMORY` | `SQLITE_NOMEM` | `MemoryError` |

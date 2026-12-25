@@ -967,6 +967,50 @@ PyObject* statement_row(PyObject* self, PyObject* args) {
   return row;
 }
 
+// column_decltypes() -> tuple of str | None: sqlio_column_decltype (M6-2b).
+PyObject* statement_column_decltypes(PyObject* self, PyObject* /*unused*/) {
+  StatementObject* s = as_statement(self);
+  Enter enter(s->connection);
+  if (!enter) return enter.refuse();
+  if (!usable(s)) return nullptr;
+  const int n = sqlio_column_count(s->stmt);
+  PyObject* types = PyTuple_New(n);
+  if (types == nullptr) return nullptr;
+  for (int i = 0; i < n; ++i) {
+    const char* t = sqlio_column_decltype(s->stmt, i);
+    PyObject* v = t == nullptr ? Py_NewRef(Py_None)
+                               : PyUnicode_DecodeUTF8(t, static_cast<Py_ssize_t>(std::strlen(t)), "strict");
+    if (v == nullptr) {
+      Py_DECREF(types);
+      return nullptr;
+    }
+    PyTuple_SetItem(types, i, v);
+  }
+  return types;
+}
+
+// column_bytes(i) -> bytes | None: the current row's value as bytes, a
+// number as its text (sqlio_column_blob), None for NULL and for an empty
+// value: what CPython gives a converter (_pysqlite_fetch_one_row, which
+// takes a NULL sqlite3_column_blob as None, MemoryError on SQLITE_NOMEM).
+PyObject* statement_column_bytes(PyObject* self, PyObject* arg) {
+  StatementObject* s = as_statement(self);
+  const long i = PyLong_AsLong(arg);
+  if (i == -1 && PyErr_Occurred() != nullptr) return nullptr;
+  Enter enter(s->connection);
+  if (!enter) return enter.refuse();
+  if (!usable(s)) return nullptr;
+  if (i < 0 || i >= sqlio_column_count(s->stmt)) return PyErr_Format(PyExc_IndexError, "column out of range");
+  const int column = static_cast<int>(i);
+  const void* blob = sqlio_column_blob(s->stmt, column);
+  if (blob == nullptr) {
+    if (sqlio_errcode(s->connection->db) == SQLIO_NOMEM) return PyErr_NoMemory();
+    Py_RETURN_NONE;
+  }
+  const int n = sqlio_column_bytes(s->stmt, column);
+  return PyBytes_FromStringAndSize(static_cast<const char*>(blob), n);
+}
+
 // column_types() -> tuple of int: the current row's value types (SQLIO_INTEGER,
 // SQLIO_FLOAT, SQLIO_TEXT, SQLIO_BLOB or SQLIO_NULL).
 PyObject* statement_column_types(PyObject* self, PyObject* /*unused*/) {
@@ -1036,6 +1080,8 @@ PyMethodDef kStatementMethods[] = {
     {"column_types", statement_column_types, METH_NOARGS, "The current row's value types (SQLIO_INTEGER ... SQLIO_NULL)."},
     {"column_count", statement_column_count, METH_NOARGS, "How many result columns it has."},
     {"column_names", statement_column_names, METH_NOARGS, "The result columns' names."},
+    {"column_decltypes", statement_column_decltypes, METH_NOARGS, "The result columns' declared types (or None)."},
+    {"column_bytes", statement_column_bytes, METH_O, "column_bytes(i) -> the value as bytes, None for NULL."},
     {"readonly", statement_readonly, METH_NOARGS, "Whether it writes nothing."},
     {"reset", statement_reset, METH_NOARGS, "Reset it to run again (bindings kept)."},
     {"finalize", statement_finalize, METH_NOARGS, "Free it (also allowed after the connection's close)."},

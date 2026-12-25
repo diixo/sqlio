@@ -236,6 +236,12 @@ const std::string& Statement::column_name(std::int32_t index) const {
   return names_[static_cast<std::size_t>(index)];
 }
 
+const std::string* Statement::column_decltype(std::int32_t index) const {
+  if (index < 0 || static_cast<std::size_t>(index) >= decltypes_.size()) return nullptr;
+  const std::optional<std::string>& t = decltypes_[static_cast<std::size_t>(index)];
+  return t ? &*t : nullptr;
+}
+
 Statement::Statement(Session& session, std::string text, sql::ParseResult parsed)
     : session_(session), text_(std::move(text)), parsed_(std::move(parsed)) {
   parameters_.assign(static_cast<std::size_t>(parsed_.statement.parameter_count), Value::null());
@@ -334,8 +340,34 @@ Status Statement::bind_in(Transaction& txn) {
   // The names are replaced only when they changed, so the C ABI's
   // column_name pointers live as long as the names do.
   std::vector<std::string> names;
+  std::vector<std::optional<std::string>> decltypes;
   if (parsed_.statement.kind == sql::StatementKind::kSelect) {
-    for (const sql::ResultItem& r : bound_->select.results) names.push_back(r.name);
+    // columnTypeImpl: a type only for a result that is a column (TK_COLUMN),
+    // the rowid and its alias as "INTEGER". The SQL subset reads one table.
+    const schemadef::TableSchema* table =
+        resolved_.size() == 1 && resolved_.front().schema != nullptr ? resolved_.front().schema.get() : nullptr;
+    for (const sql::ResultItem& r : bound_->select.results) {
+      names.push_back(r.name);
+      std::optional<std::string> type;
+      std::int32_t column = r.column;  // a column `*` gave
+      bool rowid = false;
+      if (r.expr != sql::kNoExpr) {
+        const sql::BoundExpr& b = bound_->exprs[static_cast<std::size_t>(r.expr)];
+        column = b.ref == sql::Ref::kColumn ? b.column : -1;
+        rowid = b.ref == sql::Ref::kRowid;
+      } else if (table != nullptr && column == table->rowid_alias) {
+        rowid = true;
+      }
+      if (rowid) {
+        type = "INTEGER";
+      } else if (table != nullptr && column >= 0 && static_cast<std::size_t>(column) < table->columns.size()) {
+        // A column without a type has BLOB affinity and no declared type;
+        // one whose type dequotes to nothing (`c ""`) has "" (NUMERIC).
+        const schemadef::ColumnSchema& c = table->columns[static_cast<std::size_t>(column)];
+        if (!c.declared_type.empty() || c.affinity != sql::Affinity::kBlob) type = c.declared_type;
+      }
+      decltypes.push_back(std::move(type));
+    }
   }
   // A column name is a string too: one over SQLITE_LIMIT_LENGTH fails the
   // prepare (sqlite3VdbeSetColName, sqlite3ErrorToParser), not a later run.
@@ -345,6 +377,7 @@ Status Statement::bind_in(Transaction& txn) {
     }
   }
   if (names != names_) names_ = std::move(names);
+  if (decltypes != decltypes_) decltypes_ = std::move(decltypes);  // so decltype pointers stay valid
   return Status::Ok();
 }
 
