@@ -294,6 +294,88 @@ def test_enable_callback_tracebacks_takes_an_int():
         mod.enable_callback_tracebacks(0)
 
 
+def test_like_operator_uses_registered_function():
+    # FR-SQL-05. Exact and variadic definitions, in SQLite's argument order.
+    def setup(con):
+        con.create_function("like", -1, lambda *args: int(args == ("b", "a", "!")))
+        con.create_function("like", 2, lambda pattern, value: int((pattern, value) == ("b", "a")))
+
+    same(setup, "SELECT like('b','a'), 'a' LIKE 'b', 'a' NOT LIKE 'b', 'a' LIKE 'b' ESCAPE '!'")
+
+
+def test_like_uses_the_override_on_the_next_run_of_a_cached_statement():
+    def run(mod):
+        con = mod.connect(":memory:")
+        try:
+            sql = "SELECT 'a' LIKE 'a'"
+            cursor = con.execute(sql)
+            with pytest.raises(mod.OperationalError):
+                con.create_function("like", 2, lambda p, s: 0)
+            assert cursor.fetchall() == [(1,)]
+            con.create_function("like", 2, lambda p, s: 0)
+            assert con.execute(sql).fetchall() == [(0,)]
+            assert con.execute("SELECT like('a','a')").fetchall() == [(0,)]
+        finally:
+            con.close()
+
+    for mod in MODULES:
+        run(mod)
+
+
+@pytest.mark.parametrize("condition", ["v = f()", "f() IS v", "v = abs(f())"])
+def test_volatile_equality_does_not_cancel_order_by(condition):
+    # FR-SQL-01. The three rows pass the filter with different sort keys.
+    con = sqlio.connect(":memory:")
+    try:
+        con.execute("CREATE TABLE t(v INTEGER)")
+        con.execute("INSERT INTO t VALUES (3),(2),(1)")
+        values = iter((3, 2, 1))
+        con.create_function("f", 0, lambda: next(values))
+        sql = f"SELECT v FROM t WHERE {condition} ORDER BY v LIMIT 2"
+        assert con.execute(sql).fetchall() == [(1,), (2,)]
+    finally:
+        con.close()
+
+
+def test_volatile_rowid_equality_preserves_descending_order():
+    con = sqlio.connect(":memory:")
+    try:
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+        con.execute("INSERT INTO t VALUES (1),(2),(3)")
+        # Both scan directions match ids 1 and 2 with this sequence.
+        values = iter((1, 2, 1))
+        con.create_function("f", 0, lambda: next(values))
+        assert con.execute("SELECT id FROM t WHERE id=f() ORDER BY id DESC").fetchall() == [(2,), (1,)]
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_callback_cannot_close_its_connection_before_commit(tmp_path, reopen):
+    # FR-PY-01. Failure must reach the engine before it publishes the INSERT.
+    path = tmp_path / "callback.db"
+    con = sqlio.connect(path, isolation_level=None)
+    other = sqlio.connect(path, isolation_level=None)
+    try:
+        con.execute("CREATE TABLE t(v)")
+
+        def f():
+            if reopen:
+                con.__init__(":memory:")
+            else:
+                con.close()
+            return 77
+
+        con.create_function("f", 0, f)
+        with pytest.raises(sqlio.OperationalError, match="user-defined function raised exception"):
+            con.execute("INSERT INTO t VALUES(f())")
+        assert other.execute("SELECT * FROM t").fetchall() == []
+        assert con.execute("SELECT 42").fetchone() == (42,)
+    finally:
+        other.close()
+        con.close()
+
+
 def test_a_function_cannot_use_its_own_connection():
     # sqlio refuses a connection's use from inside one of its calls (CPython
     # and SQLite allow it): the function fails.

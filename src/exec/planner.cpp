@@ -18,6 +18,33 @@ constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
 constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
 constexpr double kTwo63 = 9223372036854775808.0;
 
+// No column of the row: a constant or a parameter (sqlite3ExprIsConstant).
+// A function registered without SQLITE_DETERMINISTIC is not constant: a
+// term calling one is evaluated for each row, as SQLite only codes
+// deterministic terms once (exprIsDeterministic, whereCodeConstantTerms).
+bool constant_for_scan(const sql::Statement& st, const sql::BoundStatement& binding,
+                       const std::vector<sql::ResultItem>* results, ExprId root) {
+  std::vector<ExprId> todo{root};
+  while (!todo.empty()) {
+    const ExprId id = todo.back();
+    todo.pop_back();
+    const sql::BoundExpr& b = binding.exprs[static_cast<std::size_t>(id)];
+    if (b.ref == sql::Ref::kColumn || b.ref == sql::Ref::kRowid) return false;
+    if (b.function == sql::Function::kUser && !b.user->deterministic) return false;
+    if (b.ref == sql::Ref::kAlias) {
+      if (results == nullptr) return false;
+      todo.push_back((*results)[static_cast<std::size_t>(b.result)].expr);
+      continue;
+    }
+    const Expr& e = st.exprs[static_cast<std::size_t>(id)];
+    if (e.kind == ExprKind::kDot) return false;
+    for (const ExprId item : e.list) todo.push_back(item);
+    if (e.left != sql::kNoExpr) todo.push_back(e.left);
+    if (e.right != sql::kNoExpr) todo.push_back(e.right);
+  }
+  return true;
+}
+
 class Planner {
  public:
   Planner(const sql::Statement& st, const sql::BoundStatement& b, const std::vector<sql::ResultItem>* results,
@@ -106,31 +133,7 @@ class Planner {
     return false;
   }
 
-  // No column of the row: a constant or a parameter (sqlite3ExprIsConstant).
-  // A function registered without SQLITE_DETERMINISTIC is not constant: a
-  // term calling one is evaluated for each row, as SQLite only codes
-  // deterministic terms once (exprIsDeterministic, whereCodeConstantTerms).
-  bool is_constant(ExprId root) const {
-    std::vector<ExprId> todo{root};
-    while (!todo.empty()) {
-      const ExprId id = todo.back();
-      todo.pop_back();
-      const sql::BoundExpr& b = bound(id);
-      if (b.ref == sql::Ref::kColumn || b.ref == sql::Ref::kRowid) return false;
-      if (b.function == sql::Function::kUser && !b.user->deterministic) return false;
-      if (b.ref == sql::Ref::kAlias) {
-        if (results_ == nullptr) return false;
-        todo.push_back((*results_)[static_cast<std::size_t>(b.result)].expr);
-        continue;
-      }
-      const Expr& e = node(id);
-      if (e.kind == ExprKind::kDot) return false;
-      for (const ExprId item : e.list) todo.push_back(item);
-      if (e.left != sql::kNoExpr) todo.push_back(e.left);
-      if (e.right != sql::kNoExpr) todo.push_back(e.right);
-    }
-    return true;
-  }
+  bool is_constant(ExprId root) const { return constant_for_scan(st_, b_, results_, root); }
 
   // `rowid op value` narrows the range.
   static void narrow(Tk op, Value v, Access* a) {
@@ -379,26 +382,7 @@ class OrderPlanner {
     }
   }
 
-  // No column of the row in it (the other side of a usable WHERE term).
-  bool is_constant(ExprId root) const {
-    std::vector<ExprId> todo{root};
-    while (!todo.empty()) {
-      const ExprId id = todo.back();
-      todo.pop_back();
-      const sql::BoundExpr& b = bound(id);
-      if (b.ref == sql::Ref::kColumn || b.ref == sql::Ref::kRowid) return false;
-      if (b.ref == sql::Ref::kAlias) {
-        todo.push_back(results_[static_cast<std::size_t>(b.result)].expr);
-        continue;
-      }
-      const Expr& e = node(id);
-      if (e.kind == ExprKind::kDot) return false;
-      for (const ExprId item : e.list) todo.push_back(item);
-      if (e.left != sql::kNoExpr) todo.push_back(e.left);
-      if (e.right != sql::kNoExpr) todo.push_back(e.right);
-    }
-    return true;
-  }
+  bool is_constant(ExprId root) const { return constant_for_scan(st_, b_, &results_, root); }
 
   // sqlite3WhereFindTerm(column, WO_EQ|WO_IS|WO_ISNULL), then the checks of
   // wherePathSatisfiesOrderBy's first loop: only the first term found

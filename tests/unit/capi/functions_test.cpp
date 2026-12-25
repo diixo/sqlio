@@ -6,6 +6,7 @@
 // autocommit statement from being retried after a conflict.
 
 #include "sqlio/sqlio.h"
+#include "support/sqlite_oracle.h"
 
 #include <sqlite3.h>
 
@@ -394,8 +395,9 @@ const std::vector<std::string> kUpdateRow1 = {"UPDATE t SET a = a + 100 WHERE ro
 void retry_case(bool deterministic, int* calls, int* rc, std::string* value,
                 const char* statement = "UPDATE t SET a = bump(a) WHERE rowid = 1",
                 const std::vector<std::string>& actions = kUpdateRow1, int extra_flags = 0) {
-  const std::string path = ::testing::TempDir() + (deterministic ? "retry_det.db" : "retry_nondet.db");
-  std::remove(path.c_str());
+  // Multiple CTest processes run these cases concurrently.
+  sqlio::test_support::TempDir dir;
+  const std::string path = dir.file("retry.db");
   sqlio_db* db = nullptr;
   sqlio_db* other = nullptr;
   ASSERT_EQ(sqlio_open_v2(path.c_str(), &db, SQLIO_OPEN_READWRITE | SQLIO_OPEN_CREATE, nullptr), SQLIO_OK);
@@ -419,7 +421,6 @@ void retry_case(bool deterministic, int* calls, int* rc, std::string* value,
   *value = run(db, "SELECT a FROM t");
   sqlio_close(other);
   sqlio_close(db);
-  std::remove(path.c_str());
 }
 
 TEST(FunctionsTest, ADeterministicFunctionKeepsTheAutocommitRetry) {
@@ -482,7 +483,8 @@ TEST(FunctionsTest, EveryWritePathMarksTheCall) {
 // A function registered before a deferred open completes (a file that is
 // not a database yet, M5-6) is there once it does.
 TEST(FunctionsTest, AFunctionRegisteredBeforeADeferredOpenStays) {
-  const std::string path = ::testing::TempDir() + "deferred_function.db";
+  sqlio::test_support::TempDir dir;
+  const std::string path = dir.file("deferred_function.db");
   {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << std::string(4096, 'x');
@@ -495,7 +497,6 @@ TEST(FunctionsTest, AFunctionRegisteredBeforeADeferredOpenStays) {
   std::filesystem::resize_file(path, 0);  // now an empty file: a new database
   EXPECT_EQ(run(db, "SELECT echo(5)"), "1:5 | ");
   sqlio_close(db);
-  std::remove(path.c_str());
 }
 
 }  // namespace

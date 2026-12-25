@@ -65,6 +65,40 @@ class Point:
         self.x, self.y = x, y
 
 
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("view", [False, True])
+def test_adapter_can_reuse_a_buffer_between_bindings(named, view):
+    # FR-PY-01. Each adapter may resize and refill the same buffer.
+    def run(mod, con):
+        buffer = bytearray()
+
+        def adapt_point(point):
+            buffer[:] = point.x
+            return memoryview(buffer) if view else buffer
+
+        mod.register_adapter(Point, adapt_point)
+        a, b = Point(b"first", 0), Point(b"second", 0)
+        con.execute("CREATE TABLE t(a BLOB, b BLOB)")
+        if named:
+            con.execute("INSERT INTO t VALUES (:a,:b)", {"a": a, "b": b})
+        else:
+            con.execute("INSERT INTO t VALUES (?,?)", (a, b))
+        return con.execute("SELECT * FROM t").fetchone()
+
+    assert both(run) == [("value", (b"first", b"second"))] * 2
+
+
+def test_bind_failure_skips_later_adapters():
+    def run(mod, con):
+        calls = []
+        mod.register_adapter(Point, lambda p: calls.append(p.x))
+        with pytest.raises(OverflowError):
+            con.execute("SELECT ?, ?", (2**80, Point(1, 2)))
+        return calls
+
+    assert both(run) == [("value", [])] * 2
+
+
 def test_the_default_date_adapters():
     same(lambda m, c: c.execute("SELECT ?, ?, typeof(?)", (datetime.date(2024, 5, 6),
                                                          datetime.datetime(2024, 5, 6, 7, 8, 9, 123),

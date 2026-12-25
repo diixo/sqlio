@@ -280,6 +280,13 @@ PyObject* connect(PyObject* /*module*/, PyObject* args) {
   return reinterpret_cast<PyObject*>(c);
 }
 
+// Reject a recursive close or reinitialization before the Python wrapper
+// drops the statement cache or detaches the live native handle.
+PyObject* connection_check_not_recursive(PyObject* self, PyObject* /*unused*/) {
+  if (as_connection(self)->owner->load() == PyThread_get_thread_ident()) return raise_recursive();
+  Py_RETURN_NONE;
+}
+
 PyObject* connection_close(PyObject* self, PyObject* /*unused*/) {
   ConnectionObject* c = as_connection(self);
   Enter enter(c);
@@ -634,6 +641,7 @@ PyObject* connection_executescript(PyObject* self, PyObject* arg) {
 }
 
 PyMethodDef kConnectionMethods[] = {
+    {"check_not_recursive", connection_check_not_recursive, METH_NOARGS, "Reject a recursive connection call."},
     {"close", connection_close, METH_NOARGS, "Close (once the last statement is finalized)."},
     {"interrupt", connection_interrupt, METH_NOARGS, "Interrupt the running statement (any thread)."},
     {"prepare", connection_prepare, METH_O, "prepare(sql) -> (Statement or None, tail)."},
@@ -781,13 +789,14 @@ bool usable(StatementObject* s) {
   return true;
 }
 
-// bind(index: int, value) -> None. None, int (64-bit), float, str and any
-// buffer-protocol object (bytes, bytearray, memoryview, ...) as a BLOB.
+// bind(index: int, value, transient_blob=False) -> None. Adapter output
+// buffers may be refilled or resized as soon as this call returns.
 PyObject* statement_bind(PyObject* self, PyObject* args) {
   StatementObject* s = as_statement(self);
   int index = 0;
   PyObject* value = nullptr;
-  if (!PyArg_ParseTuple(args, "iO:bind", &index, &value)) return nullptr;
+  int transient_blob = 0;
+  if (!PyArg_ParseTuple(args, "iO|p:bind", &index, &value, &transient_blob)) return nullptr;
   Enter enter(s->connection);
   if (!enter) return enter.refuse();
   if (!usable(s)) return nullptr;
@@ -829,9 +838,10 @@ PyObject* statement_bind(PyObject* self, PyObject* args) {
       PyBuffer_Release(&view);
       return raise_error("string or blob too big", kTooBig);
     }
-    rc = sqlio_bind_blob(s->stmt, index, view.len > 0 ? view.buf : "", static_cast<int>(view.len), SQLIO_STATIC);
-    if (rc == SQLIO_OK) {  // the view (and its exporter) stays while the engine may read it
-      release(slot);
+    rc = sqlio_bind_blob(s->stmt, index, view.len > 0 ? view.buf : "", static_cast<int>(view.len),
+                         transient_blob ? SQLIO_TRANSIENT : SQLIO_STATIC);
+    if (rc == SQLIO_OK) release(slot);
+    if (rc == SQLIO_OK && !transient_blob) {  // keep a static binding's exporter alive
       slot.view = view;
       slot.object = view.obj;
       slot.is_buffer = true;
