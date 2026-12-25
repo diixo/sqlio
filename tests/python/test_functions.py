@@ -90,12 +90,16 @@ def test_names_are_case_insensitive_and_override_built_ins():
 def test_registering_an_argument_count_out_of_range_fails(narg):
     # CPython 3.14 checks the count against SQLITE_LIMIT_FUNCTION_ARG itself
     # (ProgrammingError); before, SQLite refuses it ("Error creating function").
+    # The message names the connection's limit, which depends on how the
+    # SQLite under sqlite3 was built (127 in some): each against its own.
     seen = []
     for mod in MODULES:
         con = mod.connect(":memory:")
+        limit = con.getlimit(mod.SQLITE_LIMIT_FUNCTION_ARG)
         with pytest.raises(Exception) as e:
             con.create_function("f", narg, len)
-        seen.append((type(e.value).__name__, str(e.value)))
+        message = str(e.value).replace(f" and {limit}, ", " and LIMIT, ")
+        seen.append((type(e.value).__name__, message))
         con.close()
     assert seen[1] == seen[0]
 
