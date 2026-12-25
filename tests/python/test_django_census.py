@@ -11,6 +11,8 @@ import sqlio
 @pytest.fixture(scope="module")
 def census():
     path = Path(__file__).resolve().parents[2] / "tools" / "django_census" / "classify.py"
+    if not path.exists():  # the wheel and sdist tests run without the repository's tools
+        pytest.skip("tools/django_census is in the repository only")
     spec = importlib.util.spec_from_file_location("django_census_classify", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
