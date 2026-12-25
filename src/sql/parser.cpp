@@ -32,7 +32,7 @@ bool is_space_char(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'
 bool is_m4_function(const std::string& lower) {
   static const char* const kNames[] = {"abs",     "length", "lower",  "upper",     "coalesce",
                                        "ifnull",  "nullif", "typeof", "substr",    "substring",
-                                       "round",   "quote",  "sqlite_compileoption_used"};
+                                       "round",   "quote",  "sqlite_compileoption_used", "like"};
   for (const char* name : kNames) {
     if (lower == name) return true;
   }

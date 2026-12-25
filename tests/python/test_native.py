@@ -196,7 +196,7 @@ def test_bound_values_are_released(conn):
     stmt.bind(1, text)
     stmt.bind(2, blob)
     assert sys.getrefcount(text) > before[0]
-    assert sys.getrefcount(blob) > before[1]
+    assert sys.getrefcount(blob) == before[1]  # a BLOB is copied, not held
     stmt.clear_bindings()
     assert (sys.getrefcount(text), sys.getrefcount(blob)) == before
     stmt.bind(1, text)
@@ -206,14 +206,16 @@ def test_bound_values_are_released(conn):
     assert (sys.getrefcount(text), sys.getrefcount(blob)) == before
 
 
-def test_bound_bytearray_is_pinned(conn):
+def test_a_bound_bytearray_is_copied(conn):
+    # As sqlite3's SQLITE_TRANSIENT: the bytearray is free to change at once.
     data = bytearray(b"abc")
     stmt, _ = conn.prepare("SELECT ?")
     stmt.bind(1, data)
-    with pytest.raises(BufferError):
-        data.extend(b"d")  # the engine still reads it in place
-    stmt.finalize()
     data.extend(b"d")
+    data[0] = ord("z")
+    assert stmt.step() is True
+    assert stmt.row(False) == (b"abc",)
+    stmt.finalize()
 
 
 @pytest.fixture(scope="module")
@@ -344,15 +346,15 @@ def test_recursive_use_is_refused(conn):
             except _sqlio.Error as e:
                 seen.append((str(e), e.sqlite_errorcode))
 
-    class Blob(bytearray):
+    class Text(str):  # a bound str is held (a BLOB is copied)
         pass
 
-    blob = Blob(b"x")
-    blob.probe = Probe()
+    text = Text("x")
+    text.probe = Probe()
     stmt, _ = conn.prepare("SELECT ?")
-    stmt.bind(1, blob)
-    del blob
-    stmt.clear_bindings()  # releases blob inside the call
+    stmt.bind(1, text)
+    del text
+    stmt.clear_bindings()  # releases the text inside the call
     assert len(seen) == 1
     assert "recursive use of the connection" in seen[0][0]
     assert seen[0][1] == 21

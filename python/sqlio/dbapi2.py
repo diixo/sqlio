@@ -460,7 +460,7 @@ class _Statement:
             with conn._lock:
                 conn._check_open()
                 with _translate:
-                    self.native.bind(index, value, value is not original)
+                    self.native.bind(index, value)
         except TypeError:
             raise ProgrammingError(
                 f"Error binding parameter {index}: type '{_type_name(value)}' "

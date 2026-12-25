@@ -28,7 +28,7 @@ con.close()
 
 Parameters are `?`, `?NNN`, `:name`, `@name` and `$name`, bound from a sequence or a mapping as `sqlite3` binds them. Values are `int` (64-bit), `float`, `str`, `bytes` and other buffer-protocol objects, and `None`, and whatever an adapter turns into one (`register_adapter`, `adapt`, `__conform__`; the default adapters for `datetime.date` and `datetime.datetime`, deprecated since Python 3.12, as in `sqlite3`); with `detect_types` (`PARSE_DECLTYPES`, `PARSE_COLNAMES`) a result column goes through the converter its declared type or `[type]` in its name chooses (`register_converter`); `Row` and `row_factory`, `text_factory`, `description`, `rowcount`, `lastrowid`, `executescript`, `interrupt`, `complete_statement`, `setlimit`/`getlimit` and the exception classes with `sqlite_errorcode` and `sqlite_errorname` behave as in `sqlite3` (CPython 3.14).
 
-Each parameter is bound before the driver reads or adapts the next one. An adapter can reuse a scratch buffer for successive BLOBs. A binding error stops later adapters from running. The Django schema editor formats adapted literals using only sqlio's adapter registry.
+Each parameter is bound before the driver reads or adapts the next one. A BLOB is copied when bound, as `sqlite3` binds it, so a `bytearray` passed as a parameter stays free to change or grow at once, and an adapter can reuse a scratch buffer for successive BLOBs. A binding error stops later adapters from running. The Django schema editor formats adapted literals using only sqlio's adapter registry.
 
 A user-defined function cannot close or reinitialize its own connection. An uncaught attempt fails the statement before an autocommit write is published, and the connection stays usable.
 

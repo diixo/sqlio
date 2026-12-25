@@ -193,6 +193,17 @@ def test_quote_value_uses_only_the_sqlio_adapter_registry(monkeypatch):
         editor.quote_value(object())
 
 
+def test_quote_value_ignores_an_adapter_raising_programming_error(monkeypatch):
+    # As Django's quote_value: sqlite3.adapt's ProgrammingError is swallowed
+    # and the value quoted as it is.
+    def refuse(value):
+        raise sqlio.ProgrammingError("no")
+
+    monkeypatch.setitem(sqlio.adapters, (str, sqlio.PrepareProtocol), refuse)
+    editor = connection.SchemaEditorClass(connection)
+    assert editor.quote_value("plain") == "'plain'"
+
+
 def test_dbshell_is_refused():
     with pytest.raises(ImproperlyConfigured, match="dbshell"):
         connection.client.settings_to_cmd_args_env(connection.settings_dict, [])

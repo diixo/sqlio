@@ -303,6 +303,17 @@ def test_like_operator_uses_registered_function():
     same(setup, "SELECT like('b','a'), 'a' LIKE 'b', 'a' NOT LIKE 'b', 'a' LIKE 'b' ESCAPE '!'")
 
 
+def test_like_as_a_plain_function():
+    # SQLite's like(Y, X [, Z]) is X LIKE Y [ESCAPE Z], with no registration.
+    same(lambda con: None,
+         "SELECT like('a%', 'abc'), like('b', 'a'), like('a!%', 'a%', '!'), like('A', 'a'), like(NULL, 'a')")
+    for mod in MODULES:  # wrong number of arguments (sqlio's message names no function)
+        con = mod.connect(":memory:")
+        with pytest.raises(mod.OperationalError, match="wrong number of arguments"):
+            con.execute("SELECT like('a')")
+        con.close()
+
+
 def test_like_uses_the_override_on_the_next_run_of_a_cached_statement():
     def run(mod):
         con = mod.connect(":memory:")

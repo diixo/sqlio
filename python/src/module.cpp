@@ -104,20 +104,16 @@ PyObject* raise_finalized() { return raise_error("cannot operate on a finalized 
 
 // --- Pinned values ----------------------------------------------------------------
 
-// What a parameter's bound value pins: a str (its UTF-8 is read in place) or
-// a buffer view.
+// What a parameter's bound value pins: a str (its UTF-8 is read in place).
+// A buffer is copied when bound (sqlio_bind_blob always copies), so its view
+// is released at once and the object stays free to change or resize, as
+// with sqlite3's SQLITE_TRANSIENT.
 struct Held {
-  PyObject* object = nullptr;  // a str (a strong reference), or the buffer's exporter
-  Py_buffer view{};
-  bool is_buffer = false;
+  PyObject* object = nullptr;  // a str (a strong reference)
 };
 
 void release(Held& h) {
-  if (h.is_buffer) {
-    PyBuffer_Release(&h.view);  // drops the view's reference to its exporter
-  } else {
-    Py_XDECREF(h.object);
-  }
+  Py_XDECREF(h.object);
   h = Held{};
 }
 
@@ -789,14 +785,14 @@ bool usable(StatementObject* s) {
   return true;
 }
 
-// bind(index: int, value, transient_blob=False) -> None. Adapter output
-// buffers may be refilled or resized as soon as this call returns.
+// bind(index: int, value) -> None. None, int (64-bit), float, str and any
+// buffer-protocol object (bytes, bytearray, memoryview, ...) as a BLOB,
+// copied: the buffer may be refilled or resized as soon as this returns.
 PyObject* statement_bind(PyObject* self, PyObject* args) {
   StatementObject* s = as_statement(self);
   int index = 0;
   PyObject* value = nullptr;
-  int transient_blob = 0;
-  if (!PyArg_ParseTuple(args, "iO|p:bind", &index, &value, &transient_blob)) return nullptr;
+  if (!PyArg_ParseTuple(args, "iO:bind", &index, &value)) return nullptr;
   Enter enter(s->connection);
   if (!enter) return enter.refuse();
   if (!usable(s)) return nullptr;
@@ -838,16 +834,9 @@ PyObject* statement_bind(PyObject* self, PyObject* args) {
       PyBuffer_Release(&view);
       return raise_error("string or blob too big", kTooBig);
     }
-    rc = sqlio_bind_blob(s->stmt, index, view.len > 0 ? view.buf : "", static_cast<int>(view.len),
-                         transient_blob ? SQLIO_TRANSIENT : SQLIO_STATIC);
+    rc = sqlio_bind_blob(s->stmt, index, view.len > 0 ? view.buf : "", static_cast<int>(view.len), SQLIO_TRANSIENT);
+    PyBuffer_Release(&view);
     if (rc == SQLIO_OK) release(slot);
-    if (rc == SQLIO_OK && !transient_blob) {  // keep a static binding's exporter alive
-      slot.view = view;
-      slot.object = view.obj;
-      slot.is_buffer = true;
-    } else {
-      PyBuffer_Release(&view);
-    }
   } else {
     PyObject* name = PyObject_GetAttrString(reinterpret_cast<PyObject*>(Py_TYPE(value)), "__name__");
     if (name == nullptr) return nullptr;

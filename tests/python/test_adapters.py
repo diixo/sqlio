@@ -88,6 +88,34 @@ def test_adapter_can_reuse_a_buffer_between_bindings(named, view):
     assert both(run) == [("value", (b"first", b"second"))] * 2
 
 
+def test_a_bound_bytearray_stays_free_to_resize():
+    # FR-PY-01. A BLOB is copied when bound, as sqlite3 binds it
+    # (SQLITE_TRANSIENT): the bytearray may grow after the execute, between
+    # the rows of executemany, and in an adapter of a later parameter.
+    def run(mod, con):
+        con.execute("CREATE TABLE t(a BLOB, b)")
+        scratch = bytearray(b"x")
+        con.execute("INSERT INTO t VALUES (?, 0)", (scratch,))
+        scratch.extend(b"y")
+
+        def rows():
+            for i in range(3):
+                scratch[:] = b"r" * (i + 1)
+                yield (scratch, i)
+        con.executemany("INSERT INTO t VALUES (?, ?)", rows())
+
+        def adapt_point(point):
+            scratch[:] = b"resized by an adapter"
+            return point.x
+        mod.register_adapter(Point, adapt_point)
+        before = bytearray(b"before")
+        con.execute("INSERT INTO t VALUES (?, ?)", (before, Point(9, 0)))
+        before.extend(b"!")
+        return con.execute("SELECT a, b FROM t ORDER BY rowid").fetchall(), bytes(scratch)
+
+    same(run)
+
+
 def test_bind_failure_skips_later_adapters():
     def run(mod, con):
         calls = []
