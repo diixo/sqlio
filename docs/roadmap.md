@@ -189,11 +189,27 @@ Planned and approved by the owner on 2026-12-24, after Gate M5, refined from the
 | M6-9 | GROUP BY / HAVING, DISTINCT, `group_concat` and aggregates over groups, and the built-in functions the census ranks (aggregates over a whole result moved to M6-8b) | M6-8 | Differential tests | FR-SQL-03 |
 | M6-10b | `INSERT ... RETURNING` (moved from M6-10 into M6b, 2026-12-25: `sqlio_django`'s flags keep Django from emitting it until then; it reads `lastrowid`), then `can_return_columns_from_insert` on | Gate M6a | Differential tests | FR-SQL-03 |
 | M6-12 | Window functions, if the census shows Django needs them often | M6-9 | Differential tests | FR-SQL-03 |
-| M6-14 | Conformance: a `testfixture` running SQLite's TCL tests over the C ABI, and a port of `threadtest3` (ADR-0009) | M6-8 | Runs in CI with a manifest of what is expected to pass | FR-SQL-05, FR-TX-04 |
+| M6-14 | Conformance: a `testfixture` running SQLite's TCL tests over the C ABI, and a port of `threadtest3` (ADR-0009); if ADR-0013 is accepted, the compatibility scorecard's tool and its CI check, and each intentional difference in the matrix marked by design or a gap | M6-8 | Runs in CI with a manifest of what is expected to pass; the scorecard computed and checked in CI | FR-SQL-05, FR-TX-04 |
 | M6-15b | Django's query suites (lookups, aggregation, expressions, annotations) | M6-9 | The agreed suites pass; the skip list in the matrix | FR-DJ-01 |
 | M6-16b | Documents and release | M6-15b | Reviewed; released | FR-DJ-01 |
 
 **Gate M6b (Gate M6):** the agreed Django 5.2 query suites pass in one process, with the skip list in the matrix; the conformance runs are in CI.
+
+## M6.5 — SQL completeness (proposed, [ADR-0013](adr/0013-compatibility-strategy.md); refined at Gate M6b)
+
+Applications other than Django, chosen by their census, as M6-1 ordered M6 for Django; the part of spec §12's M9 "compatibility expansion" they need, brought forward. Proposed with ADR-0013 (2026-12-25), pending the owner's decision, placement included (after Gate M6b, or after M8: by CON-11 it delays M7 and M8 by its length); the tasks below are the first plan.
+
+| ID | Task | Depends on | Accept | Requirements |
+|---|---|---|---|---|
+| M6.5-1 | The next target applications and their census: candidates sqlite-utils, Datasette, SQLAlchemy with Alembic, Peewee, each recorded with how it runs on sqlio without patching `sqlite3` (a driver it accepts, an adapter sqlio ships such as a SQLAlchemy dialect, or census only; ADR-0013, point 4); each one's SQL and API calls captured from its own test suite and ranked by what blocks it; a survey of the C functions the main SQLite bindings call (CPython's `_sqlite`, rusqlite, better-sqlite3, mattn/go-sqlite3), ranked as `sqlio_` equivalents | Gate M6b | The targets agreed with the owner; the censuses and the survey published | FR-SQL-05, FR-SQL-06 |
+| M6.5-2 | Decisions: an ADR on triggers under optimistic transactions (their reads and writes in the transaction's read and write sets, the autocommit retry, recursion limits), as M6-0 decided for constraints | M6.5-1 | Owner approval | FR-SQL-06, FR-TX-* |
+| M6.5-3 | Views (CREATE/DROP VIEW, reading through them) | M6.5-1 | Differential tests; the matrix's "Tables SQLite wrote" row narrowed (views no longer make a file read-only) | FR-SQL-06 |
+| M6.5-4 | Triggers (BEFORE/AFTER/INSTEAD OF, `NEW`/`OLD`, `RAISE`) as M6.5-2 decides | M6.5-2 | Differential and concurrency tests; the "Tables SQLite wrote" row narrowed (triggers no longer make a file read-only) | FR-SQL-06 |
+| M6.5-5 | Common table expressions, recursive ones included | M6.5-1 | Differential tests | FR-SQL-06 |
+| M6.5-6 | The built-in functions, PRAGMAs and C ABI equivalents the censuses and the survey rank; JSON1 decided by its rank, and window functions if Gate M6b deferred them | M6.5-1 | Differential tests; the scorecard updated | FR-SQL-06, FR-API-01 |
+| M6.5-7 | The chosen applications' suites, each run as M6.5-1 recorded | M6.5-3 to M6.5-6 | The agreed suites pass; the skip lists in the matrix | FR-SQL-05, FR-SQL-06 |
+
+**Gate M6.5:** the agreed suites of the chosen applications pass, with their skip lists in the matrix; the scorecard is current.
 
 ## M3–M10 (first plan; M3 to M6 are refined above)
 
@@ -204,6 +220,7 @@ Planned and approved by the owner on 2026-12-24, after Gate M5, refined from the
 | M4.5 C++ performance | See the section above: benchmarks against SQLite 3.55.0, then profiling-led optimisations of the commit path and storage | Benchmarks published; measured gains; no regression |
 | M5 Python driver | Limited-API module; DB-API layer; GIL tests; wheels in CI (scikit-build-core and cibuildwheel, published to GitHub Releases, ADR-0006); CLI; `sqlite_errorcode`/`sqlite_errorname` on exceptions, `setlimit`/`getlimit`, named parameters, `complete_statement` (ADR-0008) | Python concurrency and lifetime tests; clean installs |
 | M6 Django | SQL expansion; an exclusive transaction against another connection's first write (SQLite makes that write wait and then fail with SQLITE_BUSY; sqlio, by ADR-0008, lets it run and makes its commit wait): whether a write waits for the exclusive-writer token, to be decided with the owner as an amendment of ADR-0008 (owner, 2026-12-24); DROP TABLE while a statement of the connection reads, which SQLite refuses with SQLITE_LOCKED (found in M5-6; a new status for ADR-0008's table); SQLite's TCL tests through a `testfixture` over the C ABI and a port of `threadtest3` (ADR-0009, moved from M4); indexes, constraints, savepoints, ALTER strategy; backend; migrate and ORM suites; user functions, aggregates and window functions (deterministic ones keep autocommit retry), progress handler and trace, `decltype`, named shared in-memory databases if Django needs them, the PRAGMAs Django needs (ADR-0008) | Django suite passes for 5.2 LTS, single process |
+| M6.5 SQL completeness (proposed, ADR-0013) | The next target applications' census; views, triggers, CTEs; the functions, PRAGMAs and C ABI functions the censuses rank | The chosen applications' agreed suites pass |
 | M7 Scaling | Benchmarks vs SQLite WAL (the concurrent-writer benchmark and a port of `speedtest1`, ADR-0009); deterministic scheduler and soak runs of the conformance concurrency layer; latch sharding; group-commit tuning; parallel operators | Fair benchmarks published; no correctness regression |
 | M8 Multi-process | Shared-memory or file-based coordination design (ADR), cross-process WAL and visibility; port of SQLite's `mptester` (ADR-0009) | Multi-process histories, crash/restart, multi-worker Django |
 | M9 Release candidate | Backup, integrity check, hardening, release artifacts (no import/export tool: SQLite files are used directly, ADR-0007); snapshot backup, serialize/deserialize, blob I/O, snapshot API, split hooks (ADR-0008) | Published support matrix, reproducible builds, owner approval |
