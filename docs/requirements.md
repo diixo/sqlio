@@ -79,7 +79,7 @@ These come straight from the specification. Changing any of them needs an ADR an
 | FR-SQL-02 | Prepared statements with real value binding (qmark first, named later). | M4 |
 | FR-SQL-03 | ORM baseline: joins, aggregates, GROUP BY/HAVING, DISTINCT, secondary indexes, UNIQUE/NOT NULL/CHECK, foreign keys, introspection (OFFSET came with LIMIT in M4). | M6 |
 | FR-SQL-04 | Unsupported syntax fails with a clear error; nothing is silently approximated. | M4 onward |
-| FR-SQL-06 | (Proposed, [ADR-0013](adr/0013-compatibility-strategy.md); for the owner's approval.) SQL completeness beyond the ORM baseline: views, triggers, common table expressions (recursive ones included), and the built-in functions and PRAGMAs ranked by the target applications' censuses. | M6.5 (proposed) |
+| FR-SQL-06 | ([ADR-0013](adr/0013-compatibility-strategy.md), accepted by the owner 2026-12-25.) SQL completeness beyond the ORM baseline: views, triggers, common table expressions (recursive ones included), and the built-in functions and PRAGMAs ranked by the target applications' censuses. | M6.5 |
 | FR-SQL-05 | Compatibility is tracked in [`compatibility/matrix.md`](compatibility/matrix.md) and checked by differential tests against a pinned SQLite. | M4 onward |
 
 ### APIs (§8, §9)

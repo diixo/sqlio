@@ -1,6 +1,6 @@
 # ADR-0013: Compatibility strategy — measured per area, ordered by real applications, Django first
 
-**Status:** Proposed (2026-12-25). **Requirements:** FR-SQL-05, FR-FMT-05, FR-API-01, FR-PY-01, FR-DJ-01, CON-08, CON-10, CON-11; proposes FR-SQL-06. **Spec:** §1.1 (compatibility policy), §1.2 (success criteria), §2 (non-goals), §12 (milestones); builds on [ADR-0007](0007-sqlite-format-3-compatibility.md), [ADR-0008](0008-sqlite-api-equivalents-and-exclusive-transactions.md), [ADR-0009](0009-conformance-and-concurrency-test-toolset.md), [ADR-0012](0012-django-backend.md).
+**Status:** Accepted (2026-12-25, the owner), with M6.5 placed right after Gate M6b. **Requirements:** FR-SQL-05, FR-FMT-05, FR-API-01, FR-PY-01, FR-DJ-01, CON-08, CON-10, CON-11, FR-SQL-06 (added with it). **Spec:** §1.1 (compatibility policy), §1.2 (success criteria), §2 (non-goals), §12 (milestones); builds on [ADR-0007](0007-sqlite-format-3-compatibility.md), [ADR-0008](0008-sqlite-api-equivalents-and-exclusive-transactions.md), [ADR-0009](0009-conformance-and-concurrency-test-toolset.md), [ADR-0012](0012-django-backend.md).
 
 ## Context
 
@@ -100,7 +100,7 @@ The marking of each intentional difference as *by design* or *gap* comes with th
 
 M6.5-1 records which form each candidate takes.
 
-**5. A new milestone after Gate M6b: M6.5, SQL completeness.** It is proposed in the roadmap and refined at Gate M6b, as every milestone is. It brings forward the part of spec §12's M9 "compatibility expansion" that the next applications need:
+**5. A new milestone after Gate M6b: M6.5, SQL completeness.** It is in the roadmap, refined at Gate M6b as every milestone is. It brings forward the part of spec §12's M9 "compatibility expansion" that the next applications need:
 - the next target applications and their census, as M6-1 did for Django. Candidates: sqlite-utils, Datasette, SQLAlchemy with Alembic, Peewee. Each is run in a form from point 4;
 - a survey of the C functions the main bindings call;
 - a decision on how triggers run under optimistic transactions (read and write sets, the autocommit retry), as M6-0 decided for constraints (ADR-0011);
@@ -108,9 +108,9 @@ M6.5-1 records which form each candidate takes.
 - the built-in functions, PRAGMAs and C ABI equivalents the censuses and the survey rank. JSON1 is decided there by its rank; M6-0 deferred it. So are window functions, if Gate M6b defers them;
 - a gate: the agreed suites of the chosen applications pass.
 
-A new requirement, **FR-SQL-06** (proposed, for the owner's approval), states this scope: views, triggers and CTEs, and the built-in functions and PRAGMAs ranked by the target applications' censuses (M6.5). FR-SQL-03, the ORM baseline, covers M6 only.
+A new requirement, **FR-SQL-06** (accepted with this ADR), states this scope: views, triggers and CTEs, and the built-in functions and PRAGMAs ranked by the target applications' censuses (M6.5). FR-SQL-03, the ORM baseline, covers M6 only.
 
-**Placement and its cost.** By CON-11 a milestone starts only after the previous gate passes. M6.5 before M7 therefore delays M7, the scaling benchmarks and the product's purpose, and M8, multi-worker Django, by its own length. The alternative is M6.5 after M8: scaling and multi-process access first, then SQL breadth. This ADR proposes it after Gate M6b, so the gap between "Django runs" and "other applications run" stays short. The owner decides the placement when accepting it, as for M4.5 (2026-12-23) and M10 (2026-12-21).
+**Placement and its cost.** By CON-11 a milestone starts only after the previous gate passes. M6.5 before M7 therefore delays M7, the scaling benchmarks and the product's purpose, and M8, multi-worker Django, by its own length. The alternative is M6.5 after M8: scaling and multi-process access first, then SQL breadth. The owner placed it right after Gate M6b when accepting this ADR (2026-12-25), so the gap between "Django runs" and "other applications run" stays short, accepting the delay to M7 and M8; milestones were inserted the same way for M4.5 (2026-12-23) and M10 (2026-12-21).
 
 **6. What stays out.** FTS5, R*Tree, other virtual tables and `load_extension` stay out (ADR-0008's "not provided", NFR-SEC-01; spec §2 lists them as initial non-goals). The intentional differences that follow from concurrent writers stay. The deliberate choices among the differences stay until the owner changes the decision that made them. Multi-process access stays in M8.
 
@@ -121,7 +121,7 @@ A new requirement, **FR-SQL-06** (proposed, for the owner's approval), states th
 - The question "how compatible is sqlio?" gets numbers per area instead of a yes or no, and the numbers move only with evidence.
 - Work goes where a real application needs it. `SELECT COUNT(*)` comes with M6-8b because Django ranks it high, not because it appears early in SQLite's documentation.
 - CTEs, views and triggers get a place in the plan (M6.5) instead of an open-ended "M9+".
-- M7 and M8 start later by M6.5's length if it goes after Gate M6b. Point 5 states the trade-off.
+- M7 and M8 start later by M6.5's length, as the owner accepted (point 5).
 - Features no target application uses may wait a long time. Users see them as ❌ in the matrix instead of discovering them at run time: every unsupported construct fails with `UNSUPPORTED`.
 - Applications that only use `sqlite3` directly cannot be gate targets without an adapter. Their census still shows what they would need.
 - Upkeep: a regenerated `census.md` per M6 task, the scorecard tool and its CI check (M6-14), and a census per new target application.
@@ -137,4 +137,4 @@ A new requirement, **FR-SQL-06** (proposed, for the owner's approval), states th
 
 - A target application needs something this ADR keeps out: a virtual table, an extension, or behaviour that an intentional difference changes.
 - The owner wants a SQLite-compatible C ABI (`sqlite3_*` symbols), so that bindings written for SQLite link against sqlio. Spec §1.1 leaves this as a later optional project.
-- Gate M6b is reached: M6.5's targets, scope and placement are refined then.
+- Gate M6b is reached: M6.5's targets and scope are refined then.
