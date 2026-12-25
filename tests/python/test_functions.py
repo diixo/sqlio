@@ -190,6 +190,14 @@ QUOTED = [None, 0, -1, 2**63 - 1, 0.1, 1.0, -0.0, 1e300, float("inf"), float("-i
           b"", b"\x00\xff", 123456789012345678.0, 49.47]
 
 
+# quote() as SQLite 3.55.0 gives it (older SQLite shows an infinity as Inf,
+# where 3.55's %!0.17g gives 9.0e+999): compared with a sqlite3 that has
+# 3.55, which CI's python-differential job requires (SQLIO_REQUIRE_SQLITE_355).
+if sqlite3.sqlite_version_info < (3, 55, 0) and os.environ.get("SQLIO_REQUIRE_SQLITE_355"):
+    raise RuntimeError(f"this sqlite3 has SQLite {sqlite3.sqlite_version}, 3.55.0 is required")
+
+
+@pytest.mark.skipif(sqlite3.sqlite_version_info < (3, 55, 0), reason="quote() as SQLite 3.55 gives it")
 @pytest.mark.parametrize("value", QUOTED, ids=repr)
 def test_quote_as_sqlite3(value):
     same(lambda c: None, "SELECT quote(?)", (value,))

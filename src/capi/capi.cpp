@@ -89,8 +89,10 @@ struct sqlio_db {
   sqlio::api::SharedOpenOptions deferred_options;
   std::chrono::milliseconds timeout = sqlio::api::SessionOptions{}.timeout;
   sqlio::Status deferred_error;  // the open's NOTADB
-  // Functions registered before a deferred open made the session (M6-2).
-  sqlio::sql::FunctionRegistry deferred_functions;
+  // Functions registered before a deferred open made the session (M6-2);
+  // made when first needed, so that opening allocates nothing more (a
+  // std::map allocates in its constructor with MSVC).
+  std::unique_ptr<sqlio::sql::FunctionRegistry> deferred_functions;
 
   std::atomic<bool> entered{false};
   // Extended code of the last call and its fixed text (null: errstr). Atomic
@@ -223,7 +225,10 @@ void start_session(sqlio_db* db, Database& engine, bool read_only) {
   options.limits = parse_limits(db->limits);
   options.max_value_size = static_cast<std::uint64_t>(db->limits[SQLIO_LIMIT_LENGTH]);
   db->session = std::make_unique<sqlio::api::Session>(engine, options);
-  db->session->functions() = std::move(db->deferred_functions);
+  if (db->deferred_functions != nullptr) {
+    db->session->functions() = std::move(*db->deferred_functions);
+    db->deferred_functions.reset();
+  }
   db->live_session.store(db->session.get(), std::memory_order_release);
 }
 
@@ -827,7 +832,14 @@ int sqlio_create_function_v2(sqlio_db* db, const char* name, int nArg, int eText
   if (db->session != nullptr) {
     registry = &db->session->functions();
   } else if (db->deferred) {
-    registry = &db->deferred_functions;
+    if (db->deferred_functions == nullptr) {
+      try {
+        db->deferred_functions = std::make_unique<sqlio::sql::FunctionRegistry>();
+      } catch (...) {
+        return refuse(no_memory(db));
+      }
+    }
+    registry = db->deferred_functions.get();
   } else {
     return refuse(set_error(db, SQLIO_MISUSE, nullptr));
   }
