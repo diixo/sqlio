@@ -13,12 +13,17 @@
 //   decoded (%00 ends the part it is in); the path ends at '?' or '#'.
 //   Parameters: mode=ro|rw|rwc|memory ("no such access mode", or PERM
 //   "access mode not allowed" when it asks for more than the flags);
-//   cache=private, while cache=shared is refused (ERROR, no shared cache
-//   until M6) and any other value is "no such cache mode"; vfs is
+//   cache=private or cache=shared (the last one counts; any other value
+//   is "no such cache mode"); vfs is
 //   refused ("no such vfs": only the default); others are ignored, as
 //   SQLite leaves them to its VFS. On Windows "/C:/x" is the path "C:/x".
 // - ":memory:", an empty name and MEMORY (or mode=memory) give a private
-//   in-memory database.
+//   in-memory database; with cache=shared in a URI, a named one (M6-2c):
+//   every connection of the process opening that name (":memory:" too,
+//   not an empty one, which stays private as SQLite's temporary database)
+//   shares it (sqlite3BtreeOpen). cache=shared on a file is refused
+//   (ERROR): sqlio's connections to a file share its engine anyway, but
+//   under MVCC, not SQLite's shared-cache table locks.
 
 #include <string>
 
@@ -27,7 +32,8 @@ namespace capi {
 
 struct OpenTarget {
   bool memory = false;
-  std::string path;  // the file, unless memory
+  bool shared = false;  // a named shared in-memory database (memory only)
+  std::string path;     // the file, or the shared database's name; empty for a private memory one
   bool read_only = false;
   bool create = false;
 };

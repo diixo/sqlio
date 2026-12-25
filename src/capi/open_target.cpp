@@ -97,6 +97,7 @@ OpenDecision decide_open(const char* filename, int flags) {
   OpenTarget target;
   int access = flags & kAccessMask;
   bool memory = (flags & SQLIO_OPEN_MEMORY) != 0;
+  bool shared_cache = false;
   if ((flags & SQLIO_OPEN_URI) != 0 && std::strncmp(name, "file:", 5) == 0) {
     std::size_t start = 5;
     if (name[5] == '/' && name[6] == '/') {
@@ -111,8 +112,8 @@ OpenDecision decide_open(const char* filename, int flags) {
     for (const auto& [key, value] : uri.parameters) {
       if (key == "vfs") return failure(SQLIO_ERROR, "no such vfs");
       if (key == "cache") {
-        if (value == "shared") return failure(SQLIO_ERROR, "shared cache is not supported");
-        if (value != "private") return failure(SQLIO_ERROR, "no such cache mode");
+        if (value != "shared" && value != "private") return failure(SQLIO_ERROR, "no such cache mode");
+        shared_cache = value == "shared";  // the last one counts, as SQLite's flags
         continue;
       }
       if (key != "mode") continue;
@@ -135,8 +136,9 @@ OpenDecision decide_open(const char* filename, int flags) {
     }
     target.path = std::move(uri.path);
 #if defined(_WIN32)
-    // winFullPathname: "/C:/x" names the drive path "C:/x".
-    if (target.path.size() >= 3 && target.path[0] == '/' && target.path[2] == ':' &&
+    // winFullPathname: "/C:/x" names the drive path "C:/x". Not for a
+    // memory database's name, which SQLite keeps as it is.
+    if (!memory && target.path.size() >= 3 && target.path[0] == '/' && target.path[2] == ':' &&
         ((target.path[1] >= 'A' && target.path[1] <= 'Z') || (target.path[1] >= 'a' && target.path[1] <= 'z'))) {
       target.path.erase(0, 1);
     }
@@ -145,11 +147,15 @@ OpenDecision decide_open(const char* filename, int flags) {
     target.path = name;
   }
   if (target.path.empty() || target.path == ":memory:") memory = true;
+  if (shared_cache && !memory) return failure(SQLIO_ERROR, "shared cache is not supported for a file");
   target.memory = memory;
+  // sqlite3BtreeOpen shares a memory database by its name only when it
+  // came from a URI with shared cache, and never an empty (temporary) one.
+  target.shared = memory && shared_cache && !target.path.empty();
   // mode=memory clears the access bits; such a database is read-write.
   target.read_only = (access & SQLIO_OPEN_READONLY) != 0;
   target.create = (access & SQLIO_OPEN_CREATE) != 0;
-  if (memory) target.path.clear();
+  if (memory && !target.shared) target.path.clear();
   OpenDecision d;
   d.code = SQLIO_OK;
   d.target = std::move(target);

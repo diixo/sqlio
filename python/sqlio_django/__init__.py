@@ -19,7 +19,8 @@ What is tied to the standard library's ``sqlite3`` is replaced (ADR-0012):
 Reused unchanged from Django's SQLite backend: the introspection, the rest
 of the operations and of the schema editor.
 
-Status (M6-2b): it connects with Django's detect_types, registers Django's
-functions, converters and adapters, and runs what the engine supports; the
-PRAGMAs come in M6-3, and the SQL Django's migrations need in M6-4 onward.
+Status (M6-2c): it connects with Django's detect_types, registers Django's
+functions, converters and adapters, opens Django's default test database (a
+named shared in-memory one), and runs what the engine supports; the PRAGMAs
+come in M6-3, and the SQL Django's migrations need in M6-4 onward.
 """

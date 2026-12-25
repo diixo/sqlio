@@ -173,6 +173,31 @@ def test_quote_value_adapts_with_sqlio():
         del sqlio.adapters[(Point, sqlio.PrepareProtocol)]
 
 
+def test_djangos_default_test_database_is_a_shared_memory_one():
+    # Django names its default SQLite test database
+    # file:memorydb_<alias>?mode=memory&cache=shared (M6-2c): every connection
+    # to it (Django opens one per thread) shares it.
+    wrapper = type(connections["default"])
+    settings_dict = {**connection.settings_dict, "TEST": {**connection.settings_dict["TEST"], "NAME": None}}
+    name = wrapper(settings_dict, alias="default").creation._get_test_db_name()
+    assert name == "file:memorydb_default?mode=memory&cache=shared"
+    first = wrapper({**settings_dict, "NAME": name}, alias="first")
+    second = wrapper({**settings_dict, "NAME": name}, alias="second")
+    try:
+        with first.cursor() as cursor:
+            cursor.execute("CREATE TABLE shared_t(a)")
+            cursor.execute("INSERT INTO shared_t VALUES (%s)", [7])
+        with second.cursor() as cursor:
+            cursor.execute("SELECT a FROM shared_t")
+            assert cursor.fetchall() == [(7,)]
+    finally:
+        # Django's close() keeps an in-memory database open; the database
+        # goes with its last connection.
+        for wrapper_ in (first, second):
+            if wrapper_.connection is not None:
+                wrapper_.connection.close()
+
+
 def test_dbshell_is_refused():
     with pytest.raises(ImproperlyConfigured, match="dbshell"):
         connection.client.settings_to_cmd_args_env(connection.settings_dict, [])

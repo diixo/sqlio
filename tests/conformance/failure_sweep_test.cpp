@@ -231,6 +231,49 @@ long long recover_and_check(MemoryVfs& vfs, const TempDir& dir, const std::strin
 // more rows in two commits and closing: the database afterwards holds the
 // ten old rows and whole commits only, at least every acknowledged one and
 // at most every one started; SQLite accepts the file.
+int capi_run(sqlio_db* db, const char* sql) {
+  sqlio_stmt* s = nullptr;
+  int rc = sqlio_prepare_v2(db, sql, -1, &s, nullptr);
+  if (rc != SQLIO_OK) return rc;
+  rc = sqlio_step(s);
+  sqlio_finalize(s);
+  return rc;
+}
+
+// A named shared in-memory database (M6-2c): out of memory at any
+// allocation of a second connection's open leaves no extra user behind, so
+// the database still goes with its last connection (the name is longer
+// than a short string, as Django's are).
+TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfASharedMemoryOpen) {
+  if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
+  const char* const uri = "file:memorydb_failure_sweep?mode=memory&cache=shared";
+  const int flags = SQLIO_OPEN_READWRITE | SQLIO_OPEN_CREATE | SQLIO_OPEN_URI;
+  for (std::uint64_t n = 1;; ++n) {
+    SCOPED_TRACE(n);
+    sqlio_db* first = nullptr;
+    ASSERT_EQ(sqlio_open_v2(uri, &first, flags, nullptr), SQLIO_OK);
+    ASSERT_EQ(capi_run(first, "CREATE TABLE t(a)"), SQLIO_DONE);
+    sqlio_db* second = nullptr;
+    int rc = SQLIO_OK;
+    bool reached = false;
+    {
+      AllocationFailure failure(n);
+      rc = sqlio_open_v2(uri, &second, flags, nullptr);
+      reached = failure.reached();
+    }
+    if (rc == SQLIO_OK) {
+      EXPECT_EQ(capi_run(second, "SELECT a FROM t"), SQLIO_DONE);
+    }
+    sqlio_close(second);
+    sqlio_close(first);
+    sqlio_db* again = nullptr;
+    ASSERT_EQ(sqlio_open_v2(uri, &again, flags, nullptr), SQLIO_OK);
+    EXPECT_EQ(capi_run(again, "CREATE TABLE t(a)"), SQLIO_DONE) << "the database outlived its connections";
+    sqlio_close(again);
+    if (!reached) break;
+  }
+}
+
 TEST(FailureSweepTest, OutOfMemoryAtEveryAllocationOfACommit) {
   if (kIteratorDebugging) GTEST_SKIP() << "MSVC iterator debugging allocates in noexcept constructors";
   TempDir dir;

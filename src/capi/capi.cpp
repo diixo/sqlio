@@ -6,6 +6,7 @@
 #include "sqlio/sqlio.h"
 
 #include "api/database_registry.h"
+#include "api/memory_registry.h"
 #include "api/session.h"
 #include "capi/open_target.h"
 #include "capi/result_codes.h"
@@ -71,8 +72,9 @@ const char* const kUnfinalized = "unable to close due to unfinalized statements 
 }  // namespace
 
 struct sqlio_db {
-  // The engine: a private in-memory one, or the file's shared one. The
-  // session is declared after them, so it goes first.
+  // The engine: a private in-memory one, or the shared one of a file or
+  // of a named in-memory database (M6-2c). The session is declared after
+  // them, so it goes first.
   std::unique_ptr<sqlio::MemoryVfs> memory_vfs;
   std::unique_ptr<Database> memory_db;
   std::shared_ptr<Database> shared;
@@ -369,7 +371,12 @@ int sqlio_open_v2(const char* filename, sqlio_db** out, int flags, const char* v
     if (vfs != nullptr) return set_error(db, SQLIO_ERROR, "no such vfs");
     const sqlio::capi::OpenTarget& target = decision.target;
     Database* engine = nullptr;
-    if (target.memory) {
+    if (target.shared) {
+      sqlio::Result<std::shared_ptr<Database>> opened = sqlio::api::process_memory_registry().open(target.path);
+      if (!opened.ok()) return fail(db, opened.status());
+      db->shared = std::move(opened).value();
+      engine = db->shared.get();
+    } else if (target.memory) {
       // Nothing of a ":memory:" database outlives it: its syncs keep nothing
       // (a tracked MemoryVfs would copy the whole WAL at every commit).
       db->memory_vfs = std::make_unique<sqlio::MemoryVfs>(sqlio::MemoryDurability::kNone);

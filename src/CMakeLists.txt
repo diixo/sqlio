@@ -23,6 +23,7 @@ add_library(sqlio
   format/database_header.cpp
   format/sqlite_codec.cpp
   api/database_registry.cpp
+  api/memory_registry.cpp
   api/session.cpp
   capi/capi.cpp
   capi/open_target.cpp

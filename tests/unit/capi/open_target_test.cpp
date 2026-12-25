@@ -51,6 +51,41 @@ TEST(OpenTargetTest, MemoryDatabases) {
   EXPECT_FALSE(mode.target.read_only) << "mode=memory replaces the access bits, as in SQLite";
 }
 
+// cache=shared in a URI names a shared in-memory database (M6-2c), as
+// sqlite3BtreeOpen shares one: by its decoded name, ":memory:" included,
+// never an empty (temporary) one; MEMORY counts as mode=memory.
+TEST(OpenTargetTest, SharedMemoryDatabases) {
+  struct Case {
+    const char* name;
+    int flags;
+    bool shared;
+    const char* path;
+  };
+  const Case cases[] = {
+      {"file:db1?mode=memory&cache=shared", kRwc | kUri, true, "db1"},
+      {"file:%64b1?mode=memory&cache=shared", kRwc | kUri, true, "db1"},
+      {"file:DB1?mode=memory&cache=shared", kRwc | kUri, true, "DB1"},
+      {"file::memory:?cache=shared", kRwc | kUri, true, ":memory:"},
+      {"file:db1?cache=shared", kRwc | kUri | SQLIO_OPEN_MEMORY, true, "db1"},
+      {"file:memorydb_default?mode=memory&cache=shared", kRw | kUri, true, "memorydb_default"},
+      {"file:?mode=memory&cache=shared", kRwc | kUri, false, ""},
+      {"file:db1?mode=memory", kRwc | kUri, false, ""},
+      {"file:db1?mode=memory&cache=shared&cache=private", kRwc | kUri, false, ""},
+      {"file:db1?cache=private&mode=memory&cache=shared", kRwc | kUri, true, "db1"},
+      {"db1", kRwc | SQLIO_OPEN_MEMORY, false, ""},  // no URI: no cache parameter
+      {"file:/C:/x?mode=memory&cache=shared", kRwc | kUri, true, "/C:/x"},  // a name, not a drive path
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    const OpenDecision d = decide_open(c.name, c.flags);
+    ASSERT_EQ(d.code, SQLIO_OK) << d.message;
+    EXPECT_TRUE(d.target.memory);
+    EXPECT_EQ(d.target.shared, c.shared);
+    EXPECT_EQ(d.target.path, c.path);
+    EXPECT_FALSE(d.target.read_only);
+  }
+}
+
 TEST(OpenTargetTest, WithoutTheUriFlagANameIsAPath) {
   const OpenDecision d = decide_open("file:a.db?mode=ro", kRwc);
   ASSERT_EQ(d.code, SQLIO_OK);
@@ -110,7 +145,9 @@ TEST(OpenTargetTest, UriParameters) {
   EXPECT_EQ(decide_open("file:a.db?vfs=unix", kRwc | kUri).code, SQLIO_ERROR);
   EXPECT_STREQ(decide_open("file:a.db?vfs=unix", kRwc | kUri).message, "no such vfs");
   EXPECT_EQ(decide_open("file:a.db?cache=shared", kRwc | kUri).code, SQLIO_ERROR);
-  EXPECT_STREQ(decide_open("file:a.db?cache=shared", kRwc | kUri).message, "shared cache is not supported");
+  EXPECT_STREQ(decide_open("file:a.db?cache=shared", kRwc | kUri).message, "shared cache is not supported for a file");
+  EXPECT_EQ(decide_open("file:a.db?cache=shared&cache=private", kRwc | kUri).code, SQLIO_OK);  // the last counts
+  EXPECT_EQ(decide_open("file:a.db?cache=shared&cache=x", kRwc | kUri).code, SQLIO_ERROR);
   EXPECT_EQ(decide_open("file:a.db?cache=private", kRwc | kUri).code, SQLIO_OK);
   EXPECT_EQ(decide_open("file:a.db?cache=x", kRwc | kUri).code, SQLIO_ERROR);
   const OpenDecision ignored = decide_open("file:a.db?psow=0&immutable=0&mode=ro", kRwc | kUri);

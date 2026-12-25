@@ -27,8 +27,12 @@
 **   read-only); a connection opened for writing while the file's engine
 **   is open read-only in this process fails with SQLIO_BUSY.
 ** - ":memory:", "" and SQLIO_OPEN_MEMORY open a private in-memory
-**   database (at most 1 GiB). Named shared in-memory databases
-**   ("cache=shared") are refused with SQLIO_ERROR.
+**   database (at most 1 GiB). With SQLIO_OPEN_URI and cache=shared, a
+**   named one ("file:<name>?mode=memory&cache=shared") is shared by every
+**   connection of the process to that name and goes with the last of
+**   them; its connections share one engine, as a file's do, under MVCC
+**   rather than SQLite's shared-cache table locks. cache=shared on a file
+**   is refused with SQLIO_ERROR.
 ** - Error messages are fixed texts; they never contain SQL text, values,
 **   names or paths.
 ** - A file that cannot be opened for writing is SQLIO_CANTOPEN; SQLite

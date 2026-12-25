@@ -41,7 +41,8 @@ when its functions are registered, which the backend needs anyway
 (ADR-0012); and test apps that skip themselves for missing optional
 dependencies.
 
-`sqlio_settings.py` runs the suite on `sqlio_django` itself, with file test
-databases (`--settings=sqlio_settings --parallel 1`): until the set-up
+`sqlio_settings.py` runs the suite on `sqlio_django` itself, with Django's
+default test databases, named shared in-memory ones since M6-2c
+(`--settings=sqlio_settings --parallel 1`): until the set-up
 blockers are gone it stops while creating the test databases, at the
 census's first set-up blocker.

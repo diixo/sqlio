@@ -34,6 +34,7 @@ add_executable(sqlio_unit_tests
   format/sqlite_codec_test.cpp
   format/compare_test.cpp
   api/database_registry_test.cpp
+  api/memory_registry_test.cpp
   api/session_test.cpp
   api/sql_concurrency_proof_test.cpp
   api/subset_test.cpp
@@ -43,6 +44,7 @@ add_executable(sqlio_unit_tests
   capi/parameters_test.cpp
   capi/open_target_test.cpp
   capi/result_codes_test.cpp
+  capi/shared_memory_test.cpp
   exec/executor_test.cpp
   sql/binder_test.cpp
   sql/functions_test.cpp
