@@ -31,31 +31,29 @@ bool FunctionRegistry::has(std::string_view name, int arguments) const {
 }
 
 std::shared_ptr<const FunctionDef> FunctionRegistry::put(FunctionDef def) {
-  auto& slot = functions_[{key(def.name), def.arguments}];
-  std::shared_ptr<const FunctionDef> old = std::move(slot);
-  slot = std::make_shared<const FunctionDef>(std::move(def));
+  // Finish all allocations before replacing a live definition. A failed
+  // insertion must not leave an empty entry hiding a variadic overload.
+  auto next = std::make_shared<const FunctionDef>(std::move(def));
+  auto& slot = functions_[{key(next->name), next->arguments}];
+  slot.swap(next);
   ++version_;
-  return old;
+  return next;
 }
 
 void FunctionRegistry::hide(std::string_view name, int arguments) {
   FunctionDef removed;
   removed.name = std::string(name);
   removed.arguments = arguments;
-  functions_[{key(name), arguments}] = std::make_shared<const FunctionDef>(std::move(removed));
-  ++version_;
+  put(std::move(removed));
 }
 
 std::shared_ptr<const FunctionDef> FunctionRegistry::remove(std::string_view name, int arguments) {
   auto it = functions_.find({key(name), arguments});
   if (it == functions_.end()) return nullptr;
-  std::shared_ptr<const FunctionDef> old = std::move(it->second);
   FunctionDef removed;
-  removed.name = old->name;
+  removed.name = it->second->name;
   removed.arguments = arguments;
-  it->second = std::make_shared<const FunctionDef>(std::move(removed));
-  ++version_;
-  return old;
+  return put(std::move(removed));
 }
 
 }  // namespace sql

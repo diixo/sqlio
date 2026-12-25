@@ -333,10 +333,6 @@ Status Statement::bind_in(Transaction& txn) {
     resolved_.clear();
     return bound.status();
   }
-  bound_ = std::move(bound).value();
-  bound_max_columns_ = limits.max_columns;
-  bound_functions_version_ = session_.functions_.version();
-  if (!missing) lookups_ = std::move(lookups);
   // The names are replaced only when they changed, so the C ABI's
   // column_name pointers live as long as the names do.
   std::vector<std::string> names;
@@ -346,13 +342,13 @@ Status Statement::bind_in(Transaction& txn) {
     // the rowid and its alias as "INTEGER". The SQL subset reads one table.
     const schemadef::TableSchema* table =
         resolved_.size() == 1 && resolved_.front().schema != nullptr ? resolved_.front().schema.get() : nullptr;
-    for (const sql::ResultItem& r : bound_->select.results) {
+    for (const sql::ResultItem& r : bound.value().select.results) {
       names.push_back(r.name);
       std::optional<std::string> type;
       std::int32_t column = r.column;  // a column `*` gave
       bool rowid = false;
       if (r.expr != sql::kNoExpr) {
-        const sql::BoundExpr& b = bound_->exprs[static_cast<std::size_t>(r.expr)];
+        const sql::BoundExpr& b = bound.value().exprs[static_cast<std::size_t>(r.expr)];
         column = b.ref == sql::Ref::kColumn ? b.column : -1;
         rowid = b.ref == sql::Ref::kRowid;
       } else if (table != nullptr && column == table->rowid_alias) {
@@ -376,8 +372,14 @@ Status Statement::bind_in(Transaction& txn) {
       if (name.size() > session_.options_.max_value_size) return exec::kValueTooBig;
     }
   }
+  // Keep lookups_ empty until the result metadata is ready. A failed
+  // rebind must retry the whole operation on the next step.
+  bound_ = std::move(bound).value();
+  bound_max_columns_ = limits.max_columns;
+  bound_functions_version_ = session_.functions_.version();
   if (names != names_) names_ = std::move(names);
   if (decltypes != decltypes_) decltypes_ = std::move(decltypes);  // so decltype pointers stay valid
+  if (!missing) lookups_ = std::move(lookups);
   return Status::Ok();
 }
 
