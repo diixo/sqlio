@@ -63,6 +63,10 @@ class Planner {
     }
     chosen.insert(chosen.end(), between.begin(), between.end());
     for (const Bound& bound : chosen) {
+      // A bound that calls a function registered without
+      // SQLITE_DETERMINISTIC is not used: its value could differ between
+      // the seek and the row's test (the WHERE test decides alone).
+      if (calls_nondeterministic(bound.value)) continue;
       if (bound.op == Tk::kEq) access.one_row = true;
       Result<Value> v = evaluator_.evaluate(bound.value, nullptr);
       if (!v.ok()) return v.status();
@@ -81,7 +85,31 @@ class Planner {
     return bound(id).ref == sql::Ref::kRowid;
   }
 
+  // Whether `root` calls a function the connection registered without
+  // SQLITE_DETERMINISTIC.
+  bool calls_nondeterministic(ExprId root) const {
+    std::vector<ExprId> todo{root};
+    while (!todo.empty()) {
+      const ExprId id = todo.back();
+      todo.pop_back();
+      const sql::BoundExpr& b = bound(id);
+      if (b.function == sql::Function::kUser && !b.user->deterministic) return true;
+      if (b.ref == sql::Ref::kAlias && results_ != nullptr) {
+        todo.push_back((*results_)[static_cast<std::size_t>(b.result)].expr);
+        continue;
+      }
+      const Expr& e = node(id);
+      for (const ExprId item : e.list) todo.push_back(item);
+      if (e.left != sql::kNoExpr) todo.push_back(e.left);
+      if (e.right != sql::kNoExpr) todo.push_back(e.right);
+    }
+    return false;
+  }
+
   // No column of the row: a constant or a parameter (sqlite3ExprIsConstant).
+  // A function registered without SQLITE_DETERMINISTIC is not constant: a
+  // term calling one is evaluated for each row, as SQLite only codes
+  // deterministic terms once (exprIsDeterministic, whereCodeConstantTerms).
   bool is_constant(ExprId root) const {
     std::vector<ExprId> todo{root};
     while (!todo.empty()) {
@@ -89,6 +117,7 @@ class Planner {
       todo.pop_back();
       const sql::BoundExpr& b = bound(id);
       if (b.ref == sql::Ref::kColumn || b.ref == sql::Ref::kRowid) return false;
+      if (b.function == sql::Function::kUser && !b.user->deterministic) return false;
       if (b.ref == sql::Ref::kAlias) {
         if (results_ == nullptr) return false;
         todo.push_back((*results_)[static_cast<std::size_t>(b.result)].expr);

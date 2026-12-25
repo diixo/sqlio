@@ -71,6 +71,9 @@ struct Context {
   // their stored names), so that they are not looked up again (M4.5-13);
   // a table not among them is resolved here.
   const std::vector<ResolvedTable>* resolved = nullptr;
+  // Set to true when a registered function without SQLITE_DETERMINISTIC
+  // runs (Evaluator::set_nondeterministic_flag); null: not tracked.
+  bool* nondeterministic = nullptr;
 };
 
 // More buffered than Context::max_result_buffer (SQLITE_ERROR).
@@ -95,6 +98,9 @@ struct WriteResult {
   std::int64_t changes = 0;   // rows inserted, updated or deleted
   std::int64_t last_rowid = 0;  // the rowid of the last row an INSERT inserted
   bool inserted = false;        // whether last_rowid is set
+  // A registered function without SQLITE_DETERMINISTIC ran: an autocommit
+  // statement is not retried after a conflict (ADR-0001, ADR-0008).
+  bool nondeterministic = false;
 };
 
 // INSERT, UPDATE or DELETE, to its end. `*result` counts what it did;

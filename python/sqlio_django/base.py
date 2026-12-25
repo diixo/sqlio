@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from itertools import tee
 
 from django.db.backends.sqlite3 import base as sqlite_base
+from django.db.backends.sqlite3._functions import register as register_functions
 
 import sqlio
 from sqlio import dbapi2 as Database
@@ -70,7 +71,12 @@ class DatabaseWrapper(sqlite_base.DatabaseWrapper):
         # it, so it is left out and values come back as stored.
         params.pop("detect_types", None)
         conn = Database.connect(**params)
-        # M6-2: Django's functions and aggregates (_functions.register).
+        # Django's functions (deterministic, so autocommit retries stay
+        # possible, ADR-0008; RAND is not, so an autocommit write calling it
+        # is not retried) and aggregates (evaluated from M6-8b); sqlio
+        # answers sqlite_compileoption_used('ENABLE_MATH_FUNCTIONS') with 0,
+        # so Django registers its own math functions too.
+        register_functions(conn)
         # M6-3: PRAGMA foreign_keys = ON and PRAGMA legacy_alter_table = OFF.
         for init_command in self.init_commands:
             if init_command := init_command.strip():

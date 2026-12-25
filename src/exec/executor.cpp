@@ -291,6 +291,7 @@ class SelectQuery final : public Query {
         evaluator_(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters(), &select.results),
         buffered_(c) {
     evaluator_.set_max_value_size(c.max_value_size);
+    evaluator_.set_nondeterministic_flag(c.nondeterministic);
   }
 
   Status start() {
@@ -623,6 +624,7 @@ Status insert_rows(const Context& c, WriteResult* out) {
   if (source.source == sql::Insert::Source::kValues) {
     Evaluator evaluator(*c.statement, *c.bound, parameters);
     evaluator.set_max_value_size(c.max_value_size);
+    evaluator.set_nondeterministic_flag(c.nondeterministic);
     for (const std::vector<ExprId>& exprs : source.rows) {
       std::vector<Value> values;
       for (const ExprId e : exprs) {
@@ -705,6 +707,7 @@ Status update_rows(const Context& c, WriteResult* out) {
   const TableRows t = opened.value();
   Evaluator evaluator(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters());
   evaluator.set_max_value_size(c.max_value_size);
+  evaluator.set_nondeterministic_flag(c.nondeterministic);
   std::vector<std::int64_t> rowids;
   Status status = matching_rowids(c, t, up.where, evaluator, &rowids);
   if (!status.ok()) return status;
@@ -760,6 +763,7 @@ Status delete_rows(const Context& c, WriteResult* out) {
   const TableRows t = opened.value();
   Evaluator evaluator(*c.statement, *c.bound, c.parameters != nullptr ? *c.parameters : no_parameters());
   evaluator.set_max_value_size(c.max_value_size);
+  evaluator.set_nondeterministic_flag(c.nondeterministic);
   std::vector<std::int64_t> rowids;
   Status status = matching_rowids(c, t, del.where, evaluator, &rowids);
   if (!status.ok()) return status;

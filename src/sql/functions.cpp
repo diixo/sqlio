@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
 
 namespace sqlio {
 namespace sql {
@@ -318,6 +319,54 @@ Value case_fold(const Value& x, Byte (*fold)(Byte)) {
 }
 
 }  // namespace
+
+Value quote_function(const Value& x) {
+  static const char kHex[] = "0123456789ABCDEF";
+  switch (x.type) {
+    case Type::kNull: return Value::of_text("NULL");
+    case Type::kInteger: return Value::of_text(int64_to_text(x.integer));
+    case Type::kReal: {
+      // "%!0.17g": the '0' flag shows an infinity as 9.0e+999 (a NaN is
+      // never stored: it is NULL).
+      if (std::isinf(x.real)) return Value::of_text(x.real < 0 ? "-9.0e+999" : "9.0e+999");
+      return Value::of_text(real_to_text(x.real));
+    }
+    case Type::kText: {
+      // %Q of the text as a C string: it ends at the first NUL.
+      const std::size_t end = x.bytes.find('\0');
+      const std::string_view text(x.bytes.data(), end == std::string::npos ? x.bytes.size() : end);
+      std::string out;
+      out.reserve(text.size() + 2);
+      out += '\'';
+      for (const char c : text) {
+        out += c;
+        if (c == '\'') out += '\'';
+      }
+      out += '\'';
+      return Value::of_text(std::move(out));
+    }
+    case Type::kBlob: {
+      std::string out;
+      out.reserve(x.bytes.size() * 2 + 3);
+      out += "X'";
+      for (const char c : x.bytes) {
+        const auto b = static_cast<unsigned char>(c);
+        out += kHex[b >> 4];
+        out += kHex[b & 0x0F];
+      }
+      out += '\'';
+      return Value::of_text(std::move(out));
+    }
+  }
+  return Value::of_text("NULL");
+}
+
+Value compileoption_used_function(const Value& name) {
+  // sqlite3_compileoption_used: no option is compiled in. Its argument is
+  // read as text (sqlite3_value_text), so only NULL gives NULL.
+  if (name.type == Type::kNull) return Value::null();
+  return Value::of_integer(0);
+}
 
 Value typeof_function(const Value& x) {
   switch (x.type) {

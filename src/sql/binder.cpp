@@ -14,6 +14,8 @@ constexpr Status kUnknownDatabase(StatusCode::kError, "unknown database");
 constexpr Status kTempSchema(StatusCode::kUnsupported, "the temp schema is not supported");
 constexpr Status kWrongArguments(StatusCode::kError, "wrong number of arguments to function");
 constexpr Status kUnknownFunction(StatusCode::kUnsupported, "the function is not supported");
+// M6-8b evaluates aggregates; until then a registered one is refused.
+constexpr Status kAggregateFunction(StatusCode::kUnsupported, "aggregate functions are not supported");
 constexpr Status kOrderOutOfRange(StatusCode::kError, "ORDER BY term out of range");
 constexpr Status kTooManyOrderTerms(StatusCode::kError, "too many terms in ORDER BY clause");
 constexpr Status kTooManyResults(StatusCode::kError, "too many columns in result set");
@@ -104,6 +106,8 @@ Function function_named(std::string_view name) {
   if (same_name(name, "substr") || same_name(name, "substring")) return Function::kSubstr;
   if (same_name(name, "typeof")) return Function::kTypeof;
   if (same_name(name, "upper")) return Function::kUpper;
+  if (same_name(name, "quote")) return Function::kQuote;
+  if (same_name(name, "sqlite_compileoption_used")) return Function::kCompileoptionUsed;
   return Function::kNone;
 }
 
@@ -115,6 +119,11 @@ bool takes(Function f, std::size_t n) {
     case Function::kRound: return n == 1 || n == 2;
     default: return n == 1;
   }
+}
+
+bool builtin_takes_exactly(Function f, int n) {
+  if (f == Function::kNone || f == Function::kCoalesce || f == Function::kLike) return false;
+  return n >= 0 && takes(f, static_cast<std::size_t>(n));
 }
 
 bool is_comparison(const Expr& e) {
@@ -137,8 +146,9 @@ struct Scope {
 
 class Binder {
  public:
-  Binder(const Statement& statement, std::string_view sql, const TableLookup& lookup, const BindLimits& limits)
-      : st_(statement), sql_(sql), lookup_(lookup), limits_(limits) {
+  Binder(const Statement& statement, std::string_view sql, const TableLookup& lookup, const BindLimits& limits,
+         const FunctionRegistry* functions)
+      : st_(statement), sql_(sql), lookup_(lookup), limits_(limits), functions_(functions) {
     out_.kind = statement.kind;
     out_.parameter_count = statement.parameter_count;
     out_.exprs.resize(statement.exprs.size());
@@ -251,9 +261,24 @@ class Binder {
           continue;  // its children are the name's parts
         }
         case ExprKind::kFunction: {
+          const std::size_t n = e.star ? 0 : e.list.size();
+          // The connection's functions first, a registered argument count
+          // before -1, then the built-in ones (sqlite3FindFunction).
+          if (functions_ != nullptr) {
+            std::shared_ptr<const FunctionDef> def = functions_->find(e.text, static_cast<int>(n));
+            if (def != nullptr) {
+              if (def->impl == nullptr) return kUnknownFunction;  // removed: it hides the built-in too
+              if (def->aggregate) return kAggregateFunction;
+              b.function = Function::kUser;
+              b.user = std::move(def);
+              break;
+            }
+          }
           b.function = function_named(e.text);
-          if (b.function == Function::kNone) return kUnknownFunction;
-          if (!takes(b.function, e.star ? 0 : e.list.size())) return kWrongArguments;
+          if (b.function == Function::kNone) {
+            return functions_ != nullptr && functions_->has_name(e.text) ? kWrongArguments : kUnknownFunction;
+          }
+          if (!takes(b.function, n)) return kWrongArguments;
           break;
         }
         case ExprKind::kLike:
@@ -719,6 +744,7 @@ class Binder {
   std::string_view sql_;
   const TableLookup& lookup_;
   BindLimits limits_;
+  const FunctionRegistry* functions_;
   BoundStatement out_;
   const BindTable* table_of_ = nullptr;  // the table names resolve to
   const std::vector<ResultItem>* out_select_results_ = nullptr;
@@ -727,9 +753,13 @@ class Binder {
 
 }  // namespace
 
+bool is_builtin_function(std::string_view name, int arguments) {
+  return builtin_takes_exactly(function_named(name), arguments);
+}
+
 Result<BoundStatement> bind_statement(const Statement& statement, std::string_view sql, const TableLookup& lookup,
-                                      const BindLimits& limits) {
-  Binder binder(statement, sql, lookup, limits);
+                                      const BindLimits& limits, const FunctionRegistry* functions) {
+  Binder binder(statement, sql, lookup, limits, functions);
   return binder.run();
 }
 

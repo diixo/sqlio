@@ -106,7 +106,7 @@ Session::~Session() {
 }
 
 Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::size_t* tail) {
-  sql::ParseResult parsed = sql::parse_statement(sql, options_.limits);
+  sql::ParseResult parsed = sql::parse_statement(sql, options_.limits, sql::ParseMode::kStatement, &functions_);
   if (tail != nullptr) *tail = parsed.tail;
   if (!parsed.status.ok()) return parsed.status;
   if (!parsed.has_statement) return std::unique_ptr<Statement>();
@@ -139,6 +139,13 @@ Result<std::unique_ptr<Statement>> Session::prepare(std::string_view sql, std::s
     if (!checked.ok() && checked.detail() != StatusDetail::kReadOnly) return checked;
   }
   return statement;
+}
+
+bool Session::has_active_statement() const noexcept {
+  for (const Statement* s : statements_) {
+    if (s->state_ == Statement::State::kRows) return true;
+  }
+  return false;
 }
 
 TxnState Session::txn_state() const {
@@ -281,7 +288,8 @@ bool Statement::Lookup::matches(const ResolvedTable& r) const {
 Status Statement::bind_in(Transaction& txn) {
   Database& db = session_.db_;
   resolved_.clear();
-  if (bound_ && !lookups_.empty() && bound_max_columns_ == session_.options_.limits.max_columns) {
+  if (bound_ && !lookups_.empty() && bound_max_columns_ == session_.options_.limits.max_columns &&
+      bound_functions_version_ == session_.functions_.version()) {
     bool same = true;
     for (const Lookup& l : lookups_) {
       Result<std::optional<ResolvedTable>> r = db.resolve_table(txn, l.name);
@@ -314,13 +322,14 @@ Status Statement::bind_in(Transaction& txn) {
   sql::BindLimits limits;
   limits.max_columns = session_.options_.limits.max_columns;
   ++bindings_;
-  Result<sql::BoundStatement> bound = sql::bind_statement(parsed_.statement, text_, lookup, limits);
+  Result<sql::BoundStatement> bound = sql::bind_statement(parsed_.statement, text_, lookup, limits, &session_.functions_);
   if (!bound.ok()) {
     resolved_.clear();
     return bound.status();
   }
   bound_ = std::move(bound).value();
   bound_max_columns_ = limits.max_columns;
+  bound_functions_version_ = session_.functions_.version();
   if (!missing) lookups_ = std::move(lookups);
   // The names are replaced only when they changed, so the C ABI's
   // column_name pointers live as long as the names do.
@@ -504,6 +513,7 @@ Status Statement::run_in(Transaction& txn, exec::WriteResult* result) {
   c.interrupted = &session_.interrupted_;
   c.max_value_size = session_.options_.max_value_size;
   c.max_result_buffer = session_.options_.max_result_buffer;
+  c.nondeterministic = result != nullptr ? &result->nondeterministic : nullptr;
   return exec::run_write(c, result);
 }
 
@@ -548,6 +558,9 @@ Status Statement::run_autocommit() {
       return status;
     }
     if (status.code() != StatusCode::kConflict) return failed(status, &result);
+    // A function that may give another result on a retry ran (no
+    // SQLITE_DETERMINISTIC): the conflict goes to the caller (ADR-0008).
+    if (result.nondeterministic) return failed(status, &result);
     if (attempt > options.max_autocommit_retries) {
       // DDL that keeps conflicting runs once more as an exclusive
       // transaction, which cannot conflict (ADR-0008 "DDL starvation").

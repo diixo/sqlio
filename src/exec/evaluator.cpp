@@ -209,6 +209,10 @@ bool Evaluator::constant_list(ExprId in) const {
       todo.push_back((*results_)[static_cast<std::size_t>(b.result)].expr);
       continue;
     }
+    // A function the connection registered without SQLITE_DETERMINISTIC is
+    // not constant (sqlite3ExprIsConstant): the list is then compared
+    // element by element, each evaluated as it is reached.
+    if (b.function == sql::Function::kUser && !b.user->deterministic) return false;
     const Expr& e = node(id);
     if (e.kind == ExprKind::kDot) return false;
     for (const ExprId item : e.list) todo.push_back(item);
@@ -627,6 +631,22 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
           call(e.list[f.index]);
           continue;
         }
+        if (b.function == sql::Function::kUser) {
+          // A registered function: every argument, left to right, then the
+          // call (the application's code: no engine lock is held here).
+          if (f.step > 0) f.args.push_back(std::move(ret));
+          if (static_cast<std::size_t>(f.step) < n) {
+            const ExprId next = e.list[static_cast<std::size_t>(f.step)];
+            ++f.step;
+            call(next);
+            continue;
+          }
+          if (nondeterministic_ != nullptr && !b.user->keeps_retry) *nondeterministic_ = true;
+          Result<Value> v = b.user->impl->call(f.args);
+          if (!v.ok()) return v.status();
+          finish(std::move(v).value());
+          continue;
+        }
         // Every argument, left to right.
         if (f.step > 0) {
           Value* slot = f.step == 1 ? &f.a : (f.step == 2 ? &f.b : &f.c);
@@ -645,6 +665,8 @@ Result<Value> Evaluator::run(ExprId root, const Row* row, Use use, bool null_jum
           case sql::Function::kLower: v = sql::lower_function(f.a); break;
           case sql::Function::kUpper: v = sql::upper_function(f.a); break;
           case sql::Function::kTypeof: v = sql::typeof_function(f.a); break;
+          case sql::Function::kQuote: v = sql::quote_function(f.a); break;
+          case sql::Function::kCompileoptionUsed: v = sql::compileoption_used_function(f.a); break;
           case sql::Function::kNullif: v = sql::nullif_function(f.a, f.b, b.comparison.collation); break;
           case sql::Function::kSubstr: v = n == 2 ? sql::substr_function(f.a, f.b) : sql::substr_function(f.a, f.b, f.c); break;
           case sql::Function::kRound: v = n == 1 ? sql::round_function(f.a) : sql::round_function(f.a, f.b); break;

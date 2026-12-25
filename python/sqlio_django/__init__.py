@@ -17,7 +17,7 @@ Reused unchanged from Django's SQLite backend: the introspection, the rest
 of the operations, and the schema editor, whose ``quote_value`` still uses
 the standard library's ``sqlite3.adapt`` until sqlio's adapters come (M6-2).
 
-Status (M6-1): a skeleton. It connects and runs what the engine supports;
-Django's functions, converters and adapters come in M6-2, its PRAGMAs in
-M6-3, and the SQL its migrations need in M6-4 onward.
+Status (M6-2a): it connects, registers Django's functions, and runs what
+the engine supports; converters and adapters come in M6-2b, the PRAGMAs in
+M6-3, and the SQL Django's migrations need in M6-4 onward.
 """

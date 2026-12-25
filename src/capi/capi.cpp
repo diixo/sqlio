@@ -12,6 +12,8 @@
 #include "capi/testing.h"
 #include "schema/table_schema.h"
 #include "core/limits.h"
+#include "exec/evaluator.h"
+#include "sql/user_functions.h"
 #include "sql/value.h"
 #include "sqlio/version.h"
 #include "transaction/database.h"
@@ -87,6 +89,8 @@ struct sqlio_db {
   sqlio::api::SharedOpenOptions deferred_options;
   std::chrono::milliseconds timeout = sqlio::api::SessionOptions{}.timeout;
   sqlio::Status deferred_error;  // the open's NOTADB
+  // Functions registered before a deferred open made the session (M6-2).
+  sqlio::sql::FunctionRegistry deferred_functions;
 
   std::atomic<bool> entered{false};
   // Extended code of the last call and its fixed text (null: errstr). Atomic
@@ -219,6 +223,7 @@ void start_session(sqlio_db* db, Database& engine, bool read_only) {
   options.limits = parse_limits(db->limits);
   options.max_value_size = static_cast<std::uint64_t>(db->limits[SQLIO_LIMIT_LENGTH]);
   db->session = std::make_unique<sqlio::api::Session>(engine, options);
+  db->session->functions() = std::move(db->deferred_functions);
   db->live_session.store(db->session.get(), std::memory_order_release);
 }
 
@@ -235,6 +240,109 @@ void new_row(sqlio_stmt* stmt, bool has_row) {
   stmt->text.resize(columns);
   stmt->has_text.assign(columns, false);
   stmt->has_row = has_row;
+}
+
+}  // namespace
+
+// --- Application-defined functions (M6-2): the types and helpers --------------
+
+struct sqlio_value {
+  const Value* value = nullptr;
+  std::string text;  // a number's text, made by sqlio_value_text or _blob
+  bool has_text = false;
+};
+
+struct sqlio_context {
+  void* user_data = nullptr;
+  Value result;
+  int error = SQLIO_OK;  // SQLIO_ERROR, SQLIO_TOOBIG or SQLIO_NOMEM once set
+};
+
+namespace {
+
+// A function's error, whatever it said (sqlio's messages are fixed texts).
+constexpr Status kFunctionRaised(StatusCode::kError, "user-defined function raised exception");
+constexpr Status kFunctionNoMemory(StatusCode::kNoMemory, "out of memory");
+constexpr int kMaxFunctionArguments = 1000;  // SQLITE_MAX_FUNCTION_ARG
+constexpr std::size_t kMaxFunctionName = 255;
+
+// A C function: xFunc for a scalar one, null for an aggregate (whose
+// xStep and xFinal M6-8b will keep when it evaluates aggregates). Its
+// xDestroy runs when the last statement using it lets go.
+class CFunction final : public sqlio::sql::FunctionImpl {
+ public:
+  CFunction(void (*x_func)(sqlio_context*, int, sqlio_value**), void* app, void (*destroy)(void*)) noexcept
+      : x_func_(x_func), app_(app), destroy_(destroy) {}
+  ~CFunction() override {
+    if (destroy_ != nullptr) destroy_(app_);
+  }
+  CFunction(const CFunction&) = delete;
+  CFunction& operator=(const CFunction&) = delete;
+
+  sqlio::Result<Value> call(const std::vector<Value>& args) override {
+    if (x_func_ == nullptr) return kFunctionRaised;  // an aggregate: the binder does not let it run yet
+    std::vector<sqlio_value> values(args.size());
+    std::vector<sqlio_value*> argv(args.size());
+    for (std::size_t i = 0; i < args.size(); ++i) {
+      values[i].value = &args[i];
+      argv[i] = &values[i];
+    }
+    sqlio_context context;
+    context.user_data = app_;
+    x_func_(&context, static_cast<int>(args.size()), argv.empty() ? nullptr : argv.data());
+    switch (context.error) {
+      case SQLIO_OK: return std::move(context.result);
+      case SQLIO_TOOBIG: return sqlio::exec::kValueTooBig;
+      case SQLIO_NOMEM: return kFunctionNoMemory;
+      default: return kFunctionRaised;
+    }
+  }
+
+ private:
+  void (*x_func_)(sqlio_context*, int, sqlio_value**);
+  void* app_;
+  void (*destroy_)(void*);
+};
+
+const std::string& value_text(sqlio_value* v) {
+  if (v->value->type == Value::Type::kText || v->value->type == Value::Type::kBlob) return v->value->bytes;
+  if (!v->has_text) {
+    v->text = sqlio::sql::to_text(*v->value);
+    v->has_text = true;
+  }
+  return v->text;
+}
+
+}  // namespace
+
+namespace {
+
+void result_bytes(sqlio_context* context, const char* value, int n, sqlio_destructor_type destructor, bool text) {
+  const bool owned = destructor != SQLIO_STATIC && destructor != SQLIO_TRANSIENT;
+  if (context == nullptr) {
+    if (owned && value != nullptr) destructor(const_cast<char*>(value));
+    return;
+  }
+  try {
+    if (value == nullptr) {
+      context->result = Value::null();
+    } else {
+      if (n < 0) {
+        if (!text) {
+          context->error = SQLIO_TOOBIG;  // a blob needs its length (SQLite's API armor: TOOBIG)
+        } else {
+          n = static_cast<int>(std::strlen(value));
+        }
+      }
+      if (n >= 0) {
+        std::string bytes(value, static_cast<std::size_t>(n));
+        context->result = text ? Value::of_text(std::move(bytes)) : Value::of_blob(std::move(bytes));
+      }
+    }
+  } catch (...) {
+    context->error = SQLIO_NOMEM;
+  }
+  if (owned && value != nullptr) destructor(const_cast<char*>(value));
 }
 
 }  // namespace
@@ -695,6 +803,163 @@ int sqlio_db_readonly(sqlio_db* db, const char* name) {
   if (!entered.ok() || !is_main(name)) return -1;
   if (db->session == nullptr) return db->deferred ? (db->read_only ? 1 : 0) : -1;  // from the open flags
   return db->read_only || !db->session->database().writable().ok() ? 1 : 0;
+}
+
+// --- Application-defined functions (M6-2) -------------------------------------
+
+int sqlio_create_function_v2(sqlio_db* db, const char* name, int nArg, int eTextRep, void* pApp,
+                             void (*xFunc)(sqlio_context*, int, sqlio_value**),
+                             void (*xStep)(sqlio_context*, int, sqlio_value**), void (*xFinal)(sqlio_context*),
+                             void (*xDestroy)(void*)) {
+  if (db == nullptr) return SQLIO_MISUSE;
+  // As SQLite's createFunctionApi, xDestroy runs when the call fails.
+  const auto refuse = [&](int code) {
+    if (xDestroy != nullptr) xDestroy(pApp);
+    return code;
+  };
+  Entered entered(db);
+  if (!entered.ok()) return refuse(SQLIO_MISUSE);
+  if (name == nullptr || (xFunc != nullptr && xFinal != nullptr) || ((xFinal == nullptr) != (xStep == nullptr)) ||
+      nArg < -1 || nArg > kMaxFunctionArguments || std::strlen(name) > kMaxFunctionName) {
+    return refuse(set_error(db, SQLIO_MISUSE, nullptr));
+  }
+  sqlio::sql::FunctionRegistry* registry = nullptr;
+  if (db->session != nullptr) {
+    registry = &db->session->functions();
+  } else if (db->deferred) {
+    registry = &db->deferred_functions;
+  } else {
+    return refuse(set_error(db, SQLIO_MISUSE, nullptr));
+  }
+  const bool removing = xFunc == nullptr && xStep == nullptr;
+  // What sqlite3CreateFunc checks with sqlite3FindFunction(..., 0): the
+  // function a call with nArg arguments would use now, if it has exactly
+  // nArg and an implementation (a removed entry wins the lookup and counts
+  // as none; with no entry of the connection, a built-in one).
+  const std::shared_ptr<const sqlio::sql::FunctionDef> current = registry->find(name, nArg);
+  const bool builtin = current == nullptr && sqlio::sql::is_builtin_function(name, nArg);
+  const bool existing = builtin || (current != nullptr && current->impl != nullptr && current->arguments == nArg);
+  if (existing) {
+    if (db->session != nullptr && db->session->has_active_statement()) {
+      return refuse(set_error(db, SQLIO_BUSY, "unable to delete/modify user-function due to active statements"));
+    }
+  } else if (removing) {
+    return refuse(set_error(db, SQLIO_OK, nullptr));  // nothing to remove: a no-op, as in SQLite
+  }
+  try {
+    if (removing) {
+      // An entry without an implementation stays and hides any built-in
+      // (SQLite's removed FuncDef); the old definition's xDestroy runs
+      // once no statement uses it.
+      if (builtin) {
+        registry->hide(name, nArg);
+      } else {
+        registry->remove(name, nArg);
+      }
+      return refuse(set_error(db, SQLIO_OK, nullptr));
+    }
+    sqlio::sql::FunctionDef def;
+    def.name = name;
+    def.arguments = nArg;
+    def.deterministic = (eTextRep & SQLIO_DETERMINISTIC) != 0;
+    def.keeps_retry = (eTextRep & (SQLIO_DETERMINISTIC | SQLIO_INNOCUOUS)) != 0;  // ADR-0008
+    def.aggregate = xStep != nullptr;
+    def.impl = std::make_shared<CFunction>(xFunc, pApp, xDestroy);
+    registry->put(std::move(def));
+  } catch (...) {
+    return refuse(no_memory(db));
+  }
+  return set_error(db, SQLIO_OK, nullptr);
+}
+
+void* sqlio_user_data(sqlio_context* context) { return context == nullptr ? nullptr : context->user_data; }
+
+int sqlio_value_type(sqlio_value* value) {
+  if (value == nullptr) return SQLIO_NULL;
+  switch (value->value->type) {
+    case Value::Type::kInteger: return SQLIO_INTEGER;
+    case Value::Type::kReal: return SQLIO_FLOAT;
+    case Value::Type::kText: return SQLIO_TEXT;
+    case Value::Type::kBlob: return SQLIO_BLOB;
+    case Value::Type::kNull: break;
+  }
+  return SQLIO_NULL;
+}
+
+sqlio_int64 sqlio_value_int64(sqlio_value* value) {
+  return value == nullptr ? 0 : sqlio::sql::to_int64(*value->value);
+}
+
+double sqlio_value_double(sqlio_value* value) {
+  if (value == nullptr) return 0.0;
+  try {
+    return sqlio::sql::to_double(*value->value);
+  } catch (...) {
+    return 0.0;
+  }
+}
+
+const unsigned char* sqlio_value_text(sqlio_value* value) {
+  if (value == nullptr || value->value->type == Value::Type::kNull) return nullptr;
+  try {
+    return reinterpret_cast<const unsigned char*>(value_text(value).c_str());
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+const void* sqlio_value_blob(sqlio_value* value) {
+  if (value == nullptr || value->value->type == Value::Type::kNull) return nullptr;
+  try {
+    const std::string& bytes = value_text(value);
+    return bytes.empty() ? nullptr : bytes.data();  // a zero-length BLOB is NULL
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+int sqlio_value_bytes(sqlio_value* value) {
+  if (value == nullptr || value->value->type == Value::Type::kNull) return 0;
+  try {
+    return static_cast<int>(value_text(value).size());
+  } catch (...) {
+    return 0;
+  }
+}
+
+void sqlio_result_null(sqlio_context* context) {
+  if (context != nullptr) context->result = Value::null();
+}
+
+void sqlio_result_int64(sqlio_context* context, sqlio_int64 value) {
+  if (context != nullptr) context->result = Value::of_integer(value);
+}
+
+void sqlio_result_double(sqlio_context* context, double value) {
+  if (context == nullptr) return;
+  // A NaN is stored as NULL (sqlite3VdbeMemSetDouble).
+  context->result = std::isnan(value) ? Value::null() : Value::of_real(value);
+}
+
+
+void sqlio_result_text(sqlio_context* context, const char* value, int n, sqlio_destructor_type destructor) {
+  result_bytes(context, value, n, destructor, true);
+}
+
+void sqlio_result_blob(sqlio_context* context, const void* value, int n, sqlio_destructor_type destructor) {
+  result_bytes(context, static_cast<const char*>(value), n, destructor, false);
+}
+
+void sqlio_result_error(sqlio_context* context, const char* /*message*/, int /*n*/) {
+  if (context != nullptr) context->error = SQLIO_ERROR;
+}
+
+void sqlio_result_error_toobig(sqlio_context* context) {
+  if (context != nullptr) context->error = SQLIO_TOOBIG;
+}
+
+void sqlio_result_error_nomem(sqlio_context* context) {
+  if (context != nullptr) context->error = SQLIO_NOMEM;
 }
 
 int sqlio_busy_timeout(sqlio_db* db, int milliseconds) {

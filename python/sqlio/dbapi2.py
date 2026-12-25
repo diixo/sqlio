@@ -32,7 +32,7 @@ __all__ = [
     "OperationalError", "IntegrityError", "InternalError", "ProgrammingError",
     "NotSupportedError",
     "Date", "Time", "Timestamp", "DateFromTicks", "TimeFromTicks",
-    "TimestampFromTicks", "Binary", "complete_statement",
+    "TimestampFromTicks", "Binary", "complete_statement", "enable_callback_tracebacks",
 ]
 
 apilevel = "2.0"
@@ -722,6 +722,15 @@ def _c_int(value):
     return value
 
 
+def enable_callback_tracebacks(enable, /):
+    """Print the tracebacks of exceptions raised in functions registered
+    with create_function, rather than drop them (module.c; an int, as
+    CPython's converter takes)."""
+    if not isinstance(enable, int):
+        raise TypeError(f"'{_type_name(enable)}' object cannot be interpreted as an integer")
+    _sqlio.enable_callback_tracebacks(bool(enable))
+
+
 def complete_statement(statement):
     """Whether the text ends with a complete SQL statement (a semicolon
     outside strings and comments), as sqlite3.complete_statement."""
@@ -1056,6 +1065,55 @@ class Connection:
     def getlimit(self, category, /):
         """A run-time limit's value (connection.c, getlimit_impl)."""
         return self.setlimit(category, -1)
+
+    def create_function(self, name, narg, func, *, deterministic=False):
+        """Registers func as an SQL function of narg arguments (-1: any)
+        (connection.c, create_function_impl). As in CPython, func None is
+        registered as it is: the function then fails when called (it is not
+        removed). A deterministic function counts as constant
+        and does not stop an autocommit statement from being retried after
+        a conflict. OperationalError "Error creating function" when the
+        engine refuses (an argument count out of range, a function replaced
+        while a statement of the connection runs)."""
+        if not isinstance(name, str):
+            raise TypeError(f"create_function() argument 'name' must be str, not {_type_name(name)}")
+        narg = _c_int(narg)
+        self._check_thread()
+        with self._lock:
+            self._check_open()
+            self._check_arguments(narg, "narg")
+            with _translate:
+                rc = self._engine().create_function(name, narg, func, bool(deterministic))
+        if rc != 0:  # SQLITE_OK
+            raise OperationalError("Error creating function")
+
+    def create_aggregate(self, name, n_arg, aggregate_class):
+        """Registers an aggregate (connection.c, create_aggregate_impl) with
+        the engine, which evaluates aggregates from M6-8b: until then a
+        query calling it fails with "aggregate functions are not supported",
+        while it already hides a function of that name and count, as in
+        SQLite."""
+        if not isinstance(name, str):
+            raise TypeError(f"create_aggregate() argument 'name' must be str, not {_type_name(name)}")
+        n_arg = _c_int(n_arg)
+        self._check_thread()
+        with self._lock:
+            self._check_open()
+            self._check_arguments(n_arg, "n_arg")
+            with _translate:
+                rc = self._engine().create_aggregate(name, n_arg, aggregate_class)
+        if rc != 0:  # SQLITE_OK
+            raise OperationalError("Error creating aggregate")
+
+    def _check_arguments(self, n, parameter):
+        # CPython 3.14 checks an argument count against the connection's
+        # SQLITE_LIMIT_FUNCTION_ARG first (check_num_params); before 3.14
+        # SQLite decides (-1 to 1000: "Error creating function").
+        if sys.version_info >= (3, 14):
+            with _translate:
+                limit = self._engine().limit(SQLITE_LIMIT_FUNCTION_ARG, -1)
+            if not -1 <= n <= limit:
+                raise ProgrammingError(f"'{parameter}' must be between -1 and {limit}, not {n}")
 
     def interrupt(self):
         # No lock: it must reach a statement running in another thread.

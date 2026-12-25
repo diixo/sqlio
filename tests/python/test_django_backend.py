@@ -122,6 +122,15 @@ def test_atomic_commits_and_rolls_back(table):
         assert cursor.fetchall() == [("kept",)]
 
 
+def test_djangos_functions_are_registered_on_each_connection():
+    # Django's _functions.register (M6-2a): its own functions, and its math
+    # functions too, as sqlio reports no ENABLE_MATH_FUNCTIONS.
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT REVERSE('abc'), MD5('a'), POWER(2, 10), SIGN(-3), "
+                       "django_date_extract('year', '2024-05-06')")
+        assert cursor.fetchone() == ("cba", "0cc175b9c0f1b6a831c399e269772661", 1024.0, -1, 2024)
+
+
 def test_dbshell_is_refused():
     with pytest.raises(ImproperlyConfigured, match="dbshell"):
         connection.client.settings_to_cmd_args_env(connection.settings_dict, [])

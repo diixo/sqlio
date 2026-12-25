@@ -84,6 +84,11 @@ class Evaluator {
   // NULL instead (OP_Blob). No limit by default.
   void set_max_value_size(std::uint64_t bytes) noexcept { max_value_size_ = bytes; }
 
+  // Set to true when a function the connection registered without
+  // SQLITE_DETERMINISTIC is called: such a call stops an autocommit
+  // statement from being retried (ADR-0001, ADR-0008). Null: not tracked.
+  void set_nondeterministic_flag(bool* flag) noexcept { nondeterministic_ = flag; }
+
  private:
   // How a frame's value is used: as a value, or as SQLite's jumps
   // (sqlite3ExprIfFalse / sqlite3ExprIfTrue, with `null_jumps` as their
@@ -103,6 +108,7 @@ class Evaluator {
     Value c;
     bool null_seen = false;
     std::vector<Value> set;  // an IN lookup's values
+    std::vector<Value> args;  // a registered function's arguments
   };
 
   Result<Value> run(sql::ExprId id, const Row* row, Use use, bool null_jumps);
@@ -124,6 +130,7 @@ class Evaluator {
   const std::vector<sql::ResultItem>* results_;
   std::uint64_t max_value_size_ = ~std::uint64_t{0};
   bool oversized_ = false;  // a frame finished with a value over max_value_size_
+  bool* nondeterministic_ = nullptr;
   std::vector<Frame> stack_;
   std::vector<sql::ExprId> simplified_;
 };

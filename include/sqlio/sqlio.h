@@ -256,6 +256,75 @@ SQLIO_API const char* sqlio_libversion(void);
 SQLIO_API int sqlio_libversion_number(void);
 SQLIO_API const char* sqlio_sourceid(void);
 
+/* Application-defined functions (M6-2; sqlite3_create_function_v2).
+** A function is registered on one connection under a name (ASCII
+** case-insensitive, at most 255 bytes) and an argument count (-1: any,
+** else 0 to 1000); a call of the name uses the one registered with that
+** count, else the one registered with -1, before any built-in function.
+** Give xFunc for a scalar function, or xStep and xFinal for an aggregate
+** (registered, evaluated from M6-8b), or none of them to remove the
+** function. eTextRep is SQLIO_UTF8 (SQLite's UTF-16 encodings are taken as
+** UTF-8, as sqlio has no UTF-16), with these flags:
+**   SQLIO_DETERMINISTIC: the same result for the same arguments; such a
+**     function counts as constant (a WHERE term calling one is evaluated
+**     once, before the scan) and does not stop an autocommit statement
+**     from being retried after a conflict (ADR-0008); any other function
+**     is called for each row;
+**   SQLIO_INNOCUOUS: does not stop the retry either (ADR-0008);
+**   SQLIO_DIRECTONLY: accepted (sqlio has no schema that calls functions).
+** Replacing or removing the function a call of that name and count would
+** use now, a built-in one included, while a statement of the connection is
+** running (returned a row, not reset) is SQLIO_BUSY; otherwise statements
+** use the new definition from their next run. Removing a function (or a
+** built-in one) leaves an entry that hides any built-in of that name and
+** count on the connection, as in SQLite. xDestroy(pApp) is called once no
+** statement uses the definition any more after it is replaced or removed,
+** when the connection closes, and when the call fails (a removal's own
+** pApp at once). A function may not use its own connection: any call on
+** it from inside the function is SQLIO_MISUSE (SQLite allows it).
+** A function's error (sqlio_result_error) fails the statement with
+** SQLIO_ERROR and the fixed text "user-defined function raised exception"
+** (NFR-SEC-03: sqlio's messages are fixed texts). */
+typedef struct sqlio_context sqlio_context;
+typedef struct sqlio_value sqlio_value;
+#define SQLIO_UTF8 1
+#define SQLIO_UTF16LE 2
+#define SQLIO_UTF16BE 3
+#define SQLIO_UTF16 4
+#define SQLIO_ANY 5
+#define SQLIO_DETERMINISTIC 0x000000800
+#define SQLIO_DIRECTONLY 0x000080000
+#define SQLIO_INNOCUOUS 0x000200000
+
+SQLIO_API int sqlio_create_function_v2(sqlio_db* db, const char* name, int nArg, int eTextRep, void* pApp,
+                                       void (*xFunc)(sqlio_context*, int, sqlio_value**),
+                                       void (*xStep)(sqlio_context*, int, sqlio_value**),
+                                       void (*xFinal)(sqlio_context*), void (*xDestroy)(void*));
+
+/* Inside a function: its pApp, and its arguments (valid until it returns),
+** read as sqlite3_value_* reads them. */
+SQLIO_API void* sqlio_user_data(sqlio_context* context);
+SQLIO_API int sqlio_value_type(sqlio_value* value);
+SQLIO_API sqlio_int64 sqlio_value_int64(sqlio_value* value);
+SQLIO_API double sqlio_value_double(sqlio_value* value);
+SQLIO_API const unsigned char* sqlio_value_text(sqlio_value* value);
+SQLIO_API const void* sqlio_value_blob(sqlio_value* value);
+SQLIO_API int sqlio_value_bytes(sqlio_value* value);
+
+/* A function's result (NULL if it sets none); text and blob as bind_text
+** and bind_blob take them (n < 0: text up to its NUL). An error result
+** fails the statement: sqlio_result_error with SQLIO_ERROR,
+** sqlio_result_error_toobig with SQLIO_TOOBIG, sqlio_result_error_nomem
+** with SQLIO_NOMEM. */
+SQLIO_API void sqlio_result_null(sqlio_context* context);
+SQLIO_API void sqlio_result_int64(sqlio_context* context, sqlio_int64 value);
+SQLIO_API void sqlio_result_double(sqlio_context* context, double value);
+SQLIO_API void sqlio_result_text(sqlio_context* context, const char* value, int n, sqlio_destructor_type destructor);
+SQLIO_API void sqlio_result_blob(sqlio_context* context, const void* value, int n, sqlio_destructor_type destructor);
+SQLIO_API void sqlio_result_error(sqlio_context* context, const char* message, int n);
+SQLIO_API void sqlio_result_error_toobig(sqlio_context* context);
+SQLIO_API void sqlio_result_error_nomem(sqlio_context* context);
+
 /* Frees memory sqlio gave to the caller (none of the functions above
 ** does yet). NULL is ignored. */
 SQLIO_API void sqlio_free(void* memory);

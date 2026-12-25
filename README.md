@@ -30,7 +30,7 @@ print(con.execute("SELECT a, b FROM t").fetchall())
 con.close()
 ```
 
-One `cp311-abi3` wheel per platform serves CPython 3.11 to 3.14 on Windows x64, Linux x86_64 and aarch64 and macOS arm64 and x86_64, published by each tagged version on GitHub Releases and PyPI (none yet); `python -m sqlio` is a small SQL shell like `python -m sqlite3`. What differs from `sqlite3`: connections write at once, so a commit can fail with a conflict (`OperationalError`, `SQLITE_BUSY_SNAPSHOT`) that the application retries, as SQLite applications retry `SQLITE_BUSY`; statements in autocommit are retried by the engine; `threadsafety = 1` (connections are not meant to be shared, though `check_same_thread=False` works); user functions, adapters and converters, backup and extensions are not there yet. The [Python guide](docs/python.md) has the transaction modes, a retry loop and the full list of differences.
+One `cp311-abi3` wheel per platform serves CPython 3.11 to 3.14 on Windows x64, Linux x86_64 and aarch64 and macOS arm64 and x86_64, published by each tagged version on GitHub Releases and PyPI (none yet); `python -m sqlio` is a small SQL shell like `python -m sqlite3`. What differs from `sqlite3`: connections write at once, so a commit can fail with a conflict (`OperationalError`, `SQLITE_BUSY_SNAPSHOT`) that the application retries, as SQLite applications retry `SQLITE_BUSY`; statements in autocommit are retried by the engine; `threadsafety = 1` (connections are not meant to be shared, though `check_same_thread=False` works); adapters and converters, aggregates, backup and extensions are not there yet. The [Python guide](docs/python.md) has the transaction modes, a retry loop and the full list of differences.
 
 ## Performance
 

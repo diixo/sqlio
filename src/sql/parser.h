@@ -29,6 +29,7 @@
 
 #include "core/status.h"
 #include "sql/ast.h"
+#include "sql/user_functions.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -74,8 +75,12 @@ enum class ParseMode : std::uint8_t { kStatement, kSchema };
 
 // Parses the first statement of `sql`, which ends at its first NUL byte if
 // it has one.
+// `functions`: the connection's own functions (M6-2). A call of one of
+// their names parses (the binder checks its argument count), and a
+// deterministic one counts as constant, as SQLite's constant test looks the
+// connection's functions up (exprNodeIsConstantFunction).
 ParseResult parse_statement(std::string_view sql, const ParseLimits& limits = ParseLimits{},
-                            ParseMode mode = ParseMode::kStatement);
+                            ParseMode mode = ParseMode::kStatement, const FunctionRegistry* functions = nullptr);
 
 }  // namespace sql
 }  // namespace sqlio

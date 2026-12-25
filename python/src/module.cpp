@@ -376,6 +376,180 @@ PyObject* connection_limit(PyObject* self, PyObject* args) {
   });
 }
 
+// --- Application-defined functions (M6-2) -------------------------------------
+
+// enable_callback_tracebacks(): print a function's exception rather than
+// drop it (CPython's sqlite3 module flag).
+std::atomic<bool> callback_tracebacks{false};
+
+// A function's argument, as CPython's sqlite3 gives it (_pysqlite_build_py_params).
+PyObject* value_to_python(sqlio_value* v) {
+  switch (sqlio_value_type(v)) {
+    case SQLIO_INTEGER:
+      return PyLong_FromLongLong(sqlio_value_int64(v));
+    case SQLIO_FLOAT:
+      return PyFloat_FromDouble(sqlio_value_double(v));
+    case SQLIO_TEXT: {
+      const char* text = reinterpret_cast<const char*>(sqlio_value_text(v));
+      const int n = sqlio_value_bytes(v);
+      return PyUnicode_DecodeUTF8(text != nullptr ? text : "", text != nullptr ? n : 0, "strict");
+    }
+    case SQLIO_BLOB: {
+      const void* blob = sqlio_value_blob(v);
+      const int n = sqlio_value_bytes(v);
+      return PyBytes_FromStringAndSize(blob != nullptr ? static_cast<const char*>(blob) : "", blob != nullptr ? n : 0);
+    }
+    default:
+      return Py_NewRef(Py_None);
+  }
+}
+
+// A function's result, as CPython's sqlite3 sets it (_pysqlite_set_result):
+// None, an int within 64 bits, a float, a str, a buffer. False for any
+// other value or a failed conversion (with or without a Python error).
+bool set_result(sqlio_context* ctx, PyObject* r) {
+  if (r == Py_None) {
+    sqlio_result_null(ctx);
+    return true;
+  }
+  if (PyLong_Check(r)) {
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(r, &overflow);
+    if (overflow != 0) {
+      // As CPython: an OverflowError, which the call reports as
+      // SQLITE_TOOBIG (DataError "string or blob too big").
+      PyErr_SetString(PyExc_OverflowError, "Python int too large to convert to SQLite INTEGER");
+      return false;
+    }
+    if (v == -1 && PyErr_Occurred() != nullptr) return false;
+    sqlio_result_int64(ctx, v);
+    return true;
+  }
+  if (PyFloat_Check(r)) {
+    const double d = PyFloat_AsDouble(r);
+    if (d == -1.0 && PyErr_Occurred() != nullptr) return false;
+    sqlio_result_double(ctx, d);
+    return true;
+  }
+  if (PyUnicode_Check(r)) {
+    Py_ssize_t n = 0;
+    const char* utf8 = PyUnicode_AsUTF8AndSize(r, &n);
+    if (utf8 == nullptr) return false;
+    if (n > INT_MAX) {
+      sqlio_result_error_toobig(ctx);
+      return true;
+    }
+    sqlio_result_text(ctx, utf8, static_cast<int>(n), SQLIO_TRANSIENT);
+    return true;
+  }
+  if (PyObject_CheckBuffer(r) != 0) {
+    Py_buffer view;
+    if (PyObject_GetBuffer(r, &view, PyBUF_SIMPLE) < 0) return false;
+    if (view.len > INT_MAX) {
+      sqlio_result_error_toobig(ctx);
+    } else {
+      sqlio_result_blob(ctx, view.buf, static_cast<int>(view.len), SQLIO_TRANSIENT);
+    }
+    PyBuffer_Release(&view);
+    return true;
+  }
+  return false;
+}
+
+// The engine calls this while the statement steps, the GIL released: take
+// it, call the Python function, give its result or the error CPython gives.
+void call_function(sqlio_context* ctx, int argc, sqlio_value** argv) {
+  const PyGILState_STATE gil = PyGILState_Ensure();
+  PyObject* func = static_cast<PyObject*>(sqlio_user_data(ctx));
+  PyObject* args = PyTuple_New(argc);
+  bool ok = args != nullptr;
+  for (int i = 0; ok && i < argc; ++i) {
+    PyObject* v = value_to_python(argv[i]);
+    ok = v != nullptr && PyTuple_SetItem(args, i, v) == 0;  // steals v
+  }
+  PyObject* r = ok ? PyObject_CallObject(func, args) : nullptr;
+  Py_XDECREF(args);
+  if (r == nullptr || !set_result(ctx, r)) {
+    // As CPython's set_sqlite_error: an OverflowError is SQLITE_TOOBIG, a
+    // MemoryError SQLITE_NOMEM, anything else the fixed error.
+    int code = SQLIO_ERROR;
+    if (PyErr_Occurred() != nullptr) {
+      if (PyErr_ExceptionMatches(PyExc_OverflowError) != 0) {
+        code = SQLIO_TOOBIG;
+      } else if (PyErr_ExceptionMatches(PyExc_MemoryError) != 0) {
+        code = SQLIO_NOMEM;
+      }
+      if (callback_tracebacks.load(std::memory_order_relaxed)) {
+        PyErr_WriteUnraisable(func);
+      } else {
+        PyErr_Clear();
+      }
+    }
+    if (code == SQLIO_TOOBIG) {
+      sqlio_result_error_toobig(ctx);
+    } else if (code == SQLIO_NOMEM) {
+      sqlio_result_error_nomem(ctx);
+    } else {
+      sqlio_result_error(ctx, "user-defined function raised exception", -1);
+    }
+  }
+  Py_XDECREF(r);
+  PyGILState_Release(gil);
+}
+
+// xDestroy: the engine no longer uses the function.
+void release_function(void* app) {
+  if (Py_IsInitialized() == 0) return;  // the interpreter is gone: nothing to release
+  const PyGILState_STATE gil = PyGILState_Ensure();
+  Py_DECREF(static_cast<PyObject*>(app));
+  PyGILState_Release(gil);
+}
+
+// create_function(name: str, narg: int, func, deterministic: bool) -> int:
+// sqlio_create_function_v2's code. func is called as it is, None included:
+// CPython's sqlite3 registers None too, so the function fails when called
+// (it does not remove the function, whatever its documentation says).
+PyObject* connection_create_function(PyObject* self, PyObject* args) {
+  ConnectionObject* c = as_connection(self);
+  const char* name = nullptr;
+  int narg = 0;
+  PyObject* func = nullptr;
+  int deterministic = 0;
+  if (!PyArg_ParseTuple(args, "siO|p:create_function", &name, &narg, &func, &deterministic)) return nullptr;
+  Enter enter(c);
+  if (!enter) return enter.refuse();
+  if (c->db == nullptr) return raise_closed();
+  const int flags = SQLIO_UTF8 | (deterministic != 0 ? SQLIO_DETERMINISTIC : 0);
+  Py_INCREF(func);  // released by release_function, also when the call fails
+  const int rc =
+      sqlio_create_function_v2(c->db, name, narg, flags, func, call_function, nullptr, nullptr, release_function);
+  return PyLong_FromLong(rc);
+}
+
+// An aggregate's xStep and xFinal until M6-8b evaluates aggregates: the
+// engine refuses a query calling one, so these never run.
+void aggregate_step(sqlio_context* /*ctx*/, int /*argc*/, sqlio_value** /*argv*/) {}
+void aggregate_final(sqlio_context* /*ctx*/) {}
+
+// create_aggregate(name: str, n_arg: int, aggregate_class) -> int: registers
+// the aggregate with the engine (so it hides a function of that name and
+// count, and is BUSY while a statement runs, as in SQLite); the class is
+// kept as its pApp for M6-8b.
+PyObject* connection_create_aggregate(PyObject* self, PyObject* args) {
+  ConnectionObject* c = as_connection(self);
+  const char* name = nullptr;
+  int n_arg = 0;
+  PyObject* cls = nullptr;
+  if (!PyArg_ParseTuple(args, "siO:create_aggregate", &name, &n_arg, &cls)) return nullptr;
+  Enter enter(c);
+  if (!enter) return enter.refuse();
+  if (c->db == nullptr) return raise_closed();
+  Py_INCREF(cls);  // released by release_function, also when the call fails
+  const int rc = sqlio_create_function_v2(c->db, name, n_arg, SQLIO_UTF8, cls, nullptr, aggregate_step,
+                                          aggregate_final, release_function);
+  return PyLong_FromLong(rc);
+}
+
 PyObject* new_statement(ConnectionObject* c, sqlio_stmt* stmt);
 
 // prepare(sql: str) -> (Statement | None, tail: str): the first statement of
@@ -472,6 +646,10 @@ PyMethodDef kConnectionMethods[] = {
     {"readonly", connection_readonly, METH_NOARGS, "Whether the database is read-only for this connection."},
     {"busy_timeout", connection_busy_timeout, METH_O, "Set the busy timeout in milliseconds."},
     {"limit", connection_limit, METH_VARARGS, "limit(category, new_value) -> previous value."},
+    {"create_function", connection_create_function, METH_VARARGS,
+     "create_function(name, narg, func, deterministic) -> result code."},
+    {"create_aggregate", connection_create_aggregate, METH_VARARGS,
+     "create_aggregate(name, n_arg, aggregate_class) -> result code."},
     {nullptr, nullptr, 0, nullptr},
 };
 
@@ -537,8 +715,10 @@ void statement_dealloc(PyObject* self) {
   // connection's lock; were the GIL released, that thread would find the
   // lock taken and fail with "the connection is in use by another thread"
   // where it should only have waited for its own lock. (Keeping the GIL
-  // cannot deadlock: no engine call waits for the GIL while it holds an
-  // engine lock, as the GIL is taken back only after a call returns.)
+  // cannot deadlock: an engine call that takes the GIL back before it
+  // returns, a registered function's call (M6-2), holds no engine latch or
+  // mutex then, only its own connection's lock, which this dealloc did
+  // not get: it queues the statement instead.)
   if (c != nullptr) {
     Enter enter(c, /*keep_gil=*/true);
     if (enter) {
@@ -953,6 +1133,13 @@ PyObject* errstr(PyObject* /*module*/, PyObject* arg) {
   return PyUnicode_FromString(sqlio_errstr(static_cast<int>(code)));
 }
 
+PyObject* enable_callback_tracebacks(PyObject* /*module*/, PyObject* flag) {
+  const int on = PyObject_IsTrue(flag);
+  if (on < 0) return nullptr;
+  callback_tracebacks.store(on != 0, std::memory_order_relaxed);
+  Py_RETURN_NONE;
+}
+
 PyMethodDef kMethods[] = {
     {"connect", connect, METH_VARARGS, "connect(path, flags, timeout_ms) -> Connection."},
     {"libversion", libversion, METH_NOARGS, "The engine's version, as sqlio_libversion()."},
@@ -960,6 +1147,8 @@ PyMethodDef kMethods[] = {
     {"errstr", errstr, METH_O, "The English text of a result code (sqlio_errstr)."},
     {"complete", complete, METH_O, "complete(sql) -> whether it ends with a complete statement."},
     {"is_sequence", is_sequence, METH_O, "is_sequence(obj) -> PySequence_Check(obj)."},
+    {"enable_callback_tracebacks", enable_callback_tracebacks, METH_O,
+     "enable_callback_tracebacks(flag): print the exceptions of functions."},
 #if defined(SQLIO_TEST_POINTS) && SQLIO_TEST_POINTS
     {"_test_fail_syncs", test_fail_syncs, METH_VARARGS,
      "_test_fail_syncs(count, hold_ms=0): fail the next count WAL syncs, hold each (tests)."},

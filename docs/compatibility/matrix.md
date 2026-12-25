@@ -14,14 +14,14 @@
 | SELECT | ✅ | M4 | One table or none; WHERE; expressions; ORDER BY (COLLATE, NULLS FIRST/LAST, result numbers and aliases); LIMIT/OFFSET and `LIMIT m, n`; `sqlite_schema`/`sqlite_master` read as the transaction sees it |
 | UPDATE / DELETE | ✅ | M4 | WHERE; an UPDATE may move a row by its rowid |
 | Expressions | 🟡 | M4 | Arithmetic, comparison, logical, bitwise and `\|\|` operators; CAST; CASE; IN lists; BETWEEN; LIKE/ESCAPE; `IS [NOT] DISTINCT FROM`; integer overflow to REAL; NULL logic, as SQLite. ❌: GLOB, REGEXP, MATCH, `->`/`->>`, `IN (SELECT ...)`, `EXISTS` |
-| Functions | 🟡 | M4 | `abs`, `coalesce`, `ifnull`, `length`, `lower`, `upper`, `nullif`, `round`, `substr`/`substring`, `typeof` (LIKE only as an operator); any other function is ❌ until M6 |
+| Functions | 🟡 | M4, M6-2 | `abs`, `coalesce`, `ifnull`, `length`, `lower`, `upper`, `nullif`, `round`, `substr`/`substring`, `typeof` (LIKE only as an operator); `quote`, `sqlite_compileoption_used` (M6-2); functions the connection registers, scalar ones (M6-2; aggregates from M6-8b); any other function is ❌ until M6 |
 | Collations BINARY, NOCASE, RTRIM | ✅ | M4 | Other collations ❌ |
 | Bound parameters `?`, `?NNN`, `:name`, `@name`, `$name`, `#name` | ✅ | M4, M5-5 | Named parameters numbered and named as SQLite (`bind_parameter_name`, `_index`) |
 | INTEGER, REAL, TEXT, BLOB, NULL with SQLite affinity rules | ✅ | M4 | SQL on a UTF-16 database is ❌ in M4; such files open read-only |
 | BEGIN [DEFERRED / IMMEDIATE / EXCLUSIVE], COMMIT/END, ROLLBACK | ✅ | M4 | `BEGIN IMMEDIATE`/`EXCLUSIVE`: an exclusive transaction that never conflicts; other writers' commits wait while it runs, readers are not blocked (ADR-0008) |
 | Tables SQLite wrote | 🟡 | M4 | Read, except `WITHOUT ROWID` and `STRICT` tables, tables with generated columns, `sqlite_sequence` and `sqlite_stat*` (❌ until M6). INSERT and UPDATE refused (M6) for tables with indexes, `NOT NULL` beyond the rowid or `CHECK`, and an INSERT that leaves out a column with a `DEFAULT`; writes to `sqlite_sequence` and `sqlite_stat*` refused. `WITHOUT ROWID`, `STRICT`, generated columns, virtual tables, views and triggers make the whole file read-only (`SQLITE_READONLY`) |
 | Limits | ✅ | M4 | `SQLITE_LIMIT_LENGTH` checked where SQLite checks it; SQLite's defaults for the SQL text and a value (1,000,000,000 bytes, since M5-5), a lower parser nesting (200 levels); a statement's buffers bounded by `max_result_buffer` (1 GiB) |
-| C ABI (`sqlio_*`) and C++ façade | ✅ | M4 | 42 functions mirroring SQLite's (ADR-0010); result codes per ADR-0008 |
+| C ABI (`sqlio_*`) and C++ façade | ✅ | M4, M5-5, M6-2 | 61 functions mirroring SQLite's (ADR-0010), with `sqlio_create_function_v2`, `sqlio_value_*`, `sqlio_result_*` and `sqlio_user_data` since M6-2; result codes per ADR-0008 |
 | Joins, subqueries, compound selects, aggregates, GROUP BY/HAVING, DISTINCT, window functions, `VALUES` as a select | ❌ | M6 | |
 | Secondary indexes, UNIQUE, NOT NULL, CHECK, FOREIGN KEY, DEFAULT, COLLATE on a column, a PRIMARY KEY that is not the rowid | ❌ | M6 | |
 | Conflict clauses, `REPLACE`, upsert, `RETURNING` | ❌ | M6+ | |
@@ -76,7 +76,8 @@ The C++ façade prepares ROLLBACK before BEGIN. A limit that prevents preparing 
 | A connection shared by threads (`check_same_thread=False`), calls waiting their turn | ✅ | M5-3, M5-10 |
 | `sqlite_version`, `sqlite_version_info` | ❌ | — |
 | `datetime` values, `detect_types`, adapters and converters | ❌ | — |
-| `create_function`, `create_aggregate`, `create_window_function`, `set_progress_handler`, `set_trace_callback` | ❌ | M6 |
+| `create_function` (with `deterministic`), `enable_callback_tracebacks` | ✅ | M6-2 |
+| `create_aggregate` (registered; evaluated from M6-8b), `create_window_function`, `set_progress_handler`, `set_trace_callback` | ❌ | M6 |
 | `create_collation`, `set_authorizer` | ❌ | — |
 | `backup`, `serialize`/`deserialize`, `blobopen` | ❌ | M9 |
 | `iterdump` | ❌ | — |

@@ -36,10 +36,12 @@
 #include "core/status.h"
 #include "format/compare.h"
 #include "sql/ast.h"
+#include "sql/user_functions.h"
 #include "sql/value.h"
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -98,6 +100,9 @@ enum class Function : std::uint8_t {
   kSubstr,
   kTypeof,
   kUpper,
+  kQuote,              // M6-2
+  kCompileoptionUsed,  // sqlite_compileoption_used, M6-2
+  kUser,               // a function the connection registered (BoundExpr::user)
 };
 
 // How two values compare: the affinity applied and the collation.
@@ -129,6 +134,8 @@ struct BoundExpr {
   // BETWEEN: low then high; CASE x: each WHEN. Each is the comparison of
   // the left operand (or x) with it, as SQLite codes it.
   std::vector<Comparison> elements;
+  // kUser: the definition the call binds to (kept alive by the statement).
+  std::shared_ptr<const FunctionDef> user;
 };
 
 // A column of a SELECT's result.
@@ -188,8 +195,17 @@ struct BoundStatement {
 
 // Binds `statement`, parsed from `sql`. BEGIN, COMMIT, ROLLBACK, CREATE
 // TABLE and DROP TABLE have nothing to bind (OK, only the kind is set).
+// Whether SQLite has a built-in function of that name (ASCII
+// case-insensitive) registered with exactly that many arguments, among
+// those sqlio implements (coalesce, registered for any count from 2, is
+// not): what sqlite3FindFunction finds when the connection has none.
+bool is_builtin_function(std::string_view name, int arguments);
+
+// `functions`: the connection's own functions, looked up before the
+// built-in ones (sqlite3FindFunction); none if null.
 Result<BoundStatement> bind_statement(const Statement& statement, std::string_view sql, const TableLookup& lookup,
-                                      const BindLimits& limits = BindLimits{});
+                                      const BindLimits& limits = BindLimits{},
+                                      const FunctionRegistry* functions = nullptr);
 
 }  // namespace sql
 }  // namespace sqlio

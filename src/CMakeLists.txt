@@ -37,6 +37,7 @@ add_library(sqlio
   sql/binder.cpp
   sql/complete.cpp
   sql/functions.cpp
+  sql/user_functions.cpp
   sql/lexer.cpp
   sql/number.cpp
   sql/parser.cpp

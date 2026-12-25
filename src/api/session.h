@@ -139,6 +139,15 @@ class Session {
   void set_limits(const sql::ParseLimits& limits) noexcept { options_.limits = limits; }
   void set_max_value_size(std::uint64_t bytes) noexcept { options_.max_value_size = bytes; }
 
+  // The connection's own functions (sqlite3_create_function_v2, M6-2):
+  // statements prepared or run from now on see changes (a statement binds
+  // again when they changed since its binding).
+  sql::FunctionRegistry& functions() noexcept { return functions_; }
+  const sql::FunctionRegistry& functions() const noexcept { return functions_; }
+  // Whether a statement of the session is running (SQLite's nVdbeActive):
+  // one that returned a row and was neither reset nor finished.
+  bool has_active_statement() const noexcept;
+
  private:
   friend class Statement;
 
@@ -162,6 +171,7 @@ class Session {
   std::int64_t total_changes_ = 0;
   std::int64_t last_insert_rowid_ = 0;
   TransactionRecord last_transaction_;
+  sql::FunctionRegistry functions_;
 };
 
 class Statement {
@@ -251,6 +261,7 @@ class Statement {
   };
   std::vector<Lookup> lookups_;
   std::int32_t bound_max_columns_ = 0;  // the binder's limit the kept binding was made with
+  std::uint64_t bound_functions_version_ = 0;  // the registry's version it was made with
   std::vector<ResolvedTable> resolved_;  // what this execution's binding resolved (exec::Context::resolved)
   std::uint64_t bindings_ = 0;
   std::unique_ptr<Transaction> own_;  // an autocommit SELECT's

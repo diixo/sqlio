@@ -30,8 +30,9 @@ bool is_space_char(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'
 // The M4 functions (spec §4); any other name is UNSUPPORTED. SQLite marks
 // all of them SQLITE_FUNC_CONSTANT, which its constant test asks for.
 bool is_m4_function(const std::string& lower) {
-  static const char* const kNames[] = {"abs",     "length", "lower",  "upper",  "coalesce", "ifnull",
-                                       "nullif",  "typeof", "substr", "substring", "round"};
+  static const char* const kNames[] = {"abs",     "length", "lower",  "upper",     "coalesce",
+                                       "ifnull",  "nullif", "typeof", "substr",    "substring",
+                                       "round",   "quote",  "sqlite_compileoption_used"};
   for (const char* name : kNames) {
     if (lower == name) return true;
   }
@@ -120,8 +121,8 @@ struct Token {
 
 class Parser {
  public:
-  Parser(std::string_view sql, const ParseLimits& limits, ParseMode mode)
-      : text_(sql.substr(0, sql.find('\0'))), limits_(limits), mode_(mode) {
+  Parser(std::string_view sql, const ParseLimits& limits, ParseMode mode, const FunctionRegistry* functions)
+      : text_(sql.substr(0, sql.find('\0'))), limits_(limits), mode_(mode), functions_(functions) {
     z_ = reinterpret_cast<const unsigned char*>(text_.c_str());
     // The limits stay within what the parser can count: offsets are 32-bit
     // and the nesting guarantee of parser.h holds up to kMaxNesting.
@@ -416,6 +417,19 @@ class Parser {
   // into booleans (sqlite3ExprIdToTrueFalse) and which stay so; qualified
   // names are not; a function call is when its arguments are and SQLite
   // has it with that many arguments (LIKE is like() with 2 or 3).
+  // Whether a call of `lower` with `n` arguments is a constant function
+  // (SQLITE_FUNC_CONSTANT or SLOCHNG): the connection's function of that
+  // name and count first, deterministic and not an aggregate; else as
+  // before M6-2, by the built-in functions' argument counts (in a statement
+  // only those names and the connection's parse at all).
+  bool constant_function(const std::string& lower, std::size_t n) const {
+    if (functions_ != nullptr) {
+      const std::shared_ptr<const FunctionDef> def = functions_->find(lower, static_cast<int>(n));
+      if (def != nullptr) return def->impl != nullptr && def->deterministic && !def->aggregate;
+    }
+    return m4_function_takes(lower, n);
+  }
+
   bool is_constant(ExprId id) {
     // A negative entry -(f + 1) checks function f's arity after its arguments.
     std::vector<ExprId> todo{id};
@@ -424,7 +438,7 @@ class Parser {
       todo.pop_back();
       if (cur < 0) {
         const Expr& f = node(-(cur + 1));
-        if (!m4_function_takes(ascii_lower(f.text), f.list.size())) return false;
+        if (!constant_function(ascii_lower(f.text), f.list.size())) return false;
         continue;
       }
       Expr& e = node(cur);
@@ -950,7 +964,8 @@ class Parser {
   ExprId function_call(std::uint32_t start) {
     std::string name = dequote(token_text());
     const std::string lower = ascii_lower(name);
-    if (!is_m4_function(lower) && mode_ == ParseMode::kStatement) {
+    if (!is_m4_function(lower) && mode_ == ParseMode::kStatement &&
+        (functions_ == nullptr || !functions_->has_name(lower))) {
       unsupported("this function is not supported");
       return kNoExpr;
     }
@@ -1941,6 +1956,7 @@ class Parser {
   const unsigned char* z_ = nullptr;
   ParseLimits limits_;
   ParseMode mode_ = ParseMode::kStatement;
+  const FunctionRegistry* functions_ = nullptr;
   std::int64_t budget_ = 0;
   std::size_t scan_ = 0;
   Token tok_;
@@ -1975,8 +1991,9 @@ class Parser {
 
 }  // namespace
 
-ParseResult parse_statement(std::string_view sql, const ParseLimits& limits, ParseMode mode) {
-  Parser parser(sql, limits, mode);
+ParseResult parse_statement(std::string_view sql, const ParseLimits& limits, ParseMode mode,
+                            const FunctionRegistry* functions) {
+  Parser parser(sql, limits, mode, functions);
   return parser.run();
 }
 

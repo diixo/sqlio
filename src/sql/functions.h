@@ -15,6 +15,18 @@
 namespace sqlio {
 namespace sql {
 
+// quote(x) (quoteFunc, sqlite3QuoteValue): SQL text standing for x: NULL;
+// an INTEGER's digits; a REAL as printf("%!0.17g") gives it (as REAL to
+// TEXT, with an infinity as 9.0e+999); TEXT up to its first NUL in single
+// quotes, each quote doubled; a BLOB as X'..' in upper-case hex (M6-2).
+Value quote_function(const Value& x);
+
+// sqlite_compileoption_used(name): 0 for every name, as sqlio has none of
+// SQLite's compile-time options (an optional "SQLITE_" prefix included);
+// NULL for NULL. Django asks it whether SQLite has its math functions, and
+// registers its own when not (M6-2).
+Value compileoption_used_function(const Value& name);
+
 // SQLite's default SQLITE_LIMIT_LIKE_PATTERN_LENGTH.
 inline constexpr std::size_t kDefaultLikePatternLength = 50000;
 
